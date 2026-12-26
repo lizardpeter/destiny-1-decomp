@@ -1178,6 +1178,9 @@ pub fn profile_baseline() -> FamilyUpdate {
             _ => vec![],
         };
         c.resize(18, None);
+        // member 6 (+0x2C20, 0x808017B9): the activity it is in {index, 0, .., completed}; -1, -1: none
+        let (index, second, completed) = crate::rewards::current_activity(ch.id).map_or((-1, -1, false), |(i, done)| (i as i64, 0, done));
+        c[6] = Some(Struct(vec![Some(Int(index)), Some(Int(second)), Some(Int(0)), Some(Int(0)), Some(Int(0)), Some(Bool(completed))]));
         c[7] = stored_state(ch.client_state.clone(), TYPE_CHARACTER_CLIENT_STATE);
         // +0x3E58 (0x80801755) member 7 (+0x3E80, 0x808017B4 {present, i64 seconds}): the
         // server time the scheduled unlock flags (scope 12: expansions, events, weekly

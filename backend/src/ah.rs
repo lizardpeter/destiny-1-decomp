@@ -406,21 +406,23 @@ pub struct Scenario {
 
 impl Scenario {
     /// The region the mission host starts the activity in: the live host's where a capture shows
-    /// it, else the first phase's slice set, else region 0.
+    /// it, else the first phase's slice set, else the one the mission's script begins in, else 0.
     ///
-    /// Stand-in: a private start in a phase slice set (set 1 of its bubble in all 24 captured
-    /// story missions; the prologue's 113) has no spawn points of its own, because there the
-    /// host plays the phase's cinematic through its sensor rows, which places the player
-    /// (docs/activity-host-sensors.md). Until this host sends those rows the instance starts
-    /// in the bubble's base set instead (the prologue: 112, the highway among the cars).
-    ///
-    /// With scripts on, where neither says: the slice set the mission's script begins in.
+    /// The start of a story mission is a set of its own (set 1 of its bubble in all 24 captured ones; the
+    /// prologue's 113). It has no spawn points: the host plays the set's cinematics there (the prologue: the
+    /// Ghost revives the Guardian) and then moves the group to the bubble's base set (`leave_phase_start`). A
+    /// set that declares no cinematic has nothing to wait for, so the mission starts in the base set.
     pub fn mission_start(&self) -> i32 {
         if let Some(r) = start_slice().filter(|_| crate::script::mission_dir(&self.name).is_some()) {
             return r;
         }
-        let live = self.capture_start.or(self.start_region).or_else(|| if scripts_on() { self.script_start() } else { None }).unwrap_or(0);
-        if self.public_regions.contains(&live) || phase_start() { live } else { live & !7 }
+        let live = self.capture_start.or(self.start_region).or_else(|| self.script_start()).unwrap_or(0);
+        if self.public_regions.contains(&live) || !self.cinematics_of(live).is_empty() { live } else { live & !7 }
+    }
+
+    /// The cinematics a phase set has and its bubble's base set has not.
+    fn cinematics_of(&self, set: i32) -> Vec<crate::sensor::RowKey> {
+        if set & 7 == 0 { Vec::new() } else { crate::sensor::world_tables().map_or(Vec::new(), |t| t.own_cinematics(&self.name, set)) }
     }
 }
 
@@ -701,9 +703,10 @@ pub struct Host {
     /// The player's character and what it did, for the scoreboard.
     character: Option<u64>,
     score: crate::scoreboard::Score,
-    /// The start slice set's cinematics still to play, and the one playing (D1B_PHASE_START).
+    /// The start slice set's cinematics still to play, and the one playing (P0032).
     cinematics: Vec<crate::sensor::RowKey>,
     playing: Option<crate::sensor::RowKey>,
+    opened_with: std::collections::HashSet<crate::sensor::RowKey>,
     logged_bodies: std::collections::HashSet<(u32, String)>,
     /// rows a client incident has named (a trigger: its first report)
     named_rows: std::collections::HashSet<crate::sensor::RowKey>,
@@ -727,7 +730,7 @@ pub struct Host {
     sequences: std::collections::HashMap<crate::sensor::RowKey, crate::sensor::SequenceState>,
     /// what the scripts have done to each object
     objects: std::collections::HashMap<crate::sensor::RowKey, crate::sensor::ObjectState>,
-    /// the mission's scripts (D1B_SCRIPTS), and the cinematic a script started
+    /// the mission's scripts, and the cinematic a script started
     script: Option<crate::script::Shared>,
     script_cinematic: Option<crate::sensor::RowKey>,
     /// a cinematic a script started that is in another slice set, and that set
@@ -777,6 +780,7 @@ impl Default for Host {
             sequences: Default::default(),
             script: None,
             script_cinematic: None,
+            opened_with: Default::default(),
             cinematic_there: None,
             left_for_cinematic: None,
             wiping: Default::default(),
@@ -822,20 +826,20 @@ impl Host {
     }
 
     /// The sensor rows' frame due now, if any (called every sensor::TICK).
-    /// D1B_SCRIPTS=1 (research, P0033): run the mission's scripts (crate::script) on the mission
-    /// host.
+    /// Run the mission's scripts (crate::script, P0033) on the mission host.
     fn start_scripts(&mut self, world: &str) {
-        if !scripts_on() || self.kind == INSTANCE_PUBLIC || self.script.is_some() {
+        if self.kind == INSTANCE_PUBLIC || self.script.is_some() {
             return;
         }
         let Some(dir) = crate::script::mission_dir(world) else {
-            info!("activity host: D1B_SCRIPTS: no scripts for {world}");
+            info!("activity host: no mission scripts for {world}");
+            self.people_the_tower();
             return;
         };
         let mission = match crate::script::Mission::load(world, &dir) {
             Ok(m) => m,
             Err(e) => {
-                warn!("activity host: D1B_SCRIPTS: {world}: {e}");
+                warn!("activity host: scripts: {world}: {e}");
                 return;
             }
         };
@@ -844,11 +848,11 @@ impl Host {
         let names = match crate::script::RowNames::load(&crate::script::rows_file(), &groups) {
             Ok(n) => n,
             Err(e) => {
-                warn!("activity host: D1B_SCRIPTS: rows.tsv: {e}");
+                warn!("activity host: scripts: rows.tsv: {e}");
                 return;
             }
         };
-        info!("activity host: D1B_SCRIPTS: {world}: phases {:?}", mission.phase_names());
+        info!("activity host: scripts: {world}: phases {:?}", mission.phase_names());
         self.script_groups = groups;
         self.declare_squads();
         let shared: crate::script::Shared = Default::default();
@@ -1170,11 +1174,26 @@ impl Host {
     }
 
     fn play_script_cinematic(&mut self, k: crate::sensor::RowKey) -> bool {
+        // the mission's first phase starts it, once the player is ready: here that is after the opening, where it has played
+        if let (true, Some(w)) = (self.opened_with.remove(&k), &self.script) {
+            w.lock().unwrap().cinematics_done.insert(k);
+            return true;
+        }
         let plays = self.rows.as_mut().is_some_and(|t| t.play_cinematic(k, true, std::time::Instant::now()));
         if plays {
             self.script_cinematic = Some(k);
         }
         plays
+    }
+
+    /// The cinematics of the set the instance starts in, where that is a mission's opening (`Scenario::mission_start`).
+    fn opening_cinematics(&self) -> Vec<crate::sensor::RowKey> {
+        let set = instances().lock().unwrap().get(&self.instance).map(|i| i.start_region());
+        let (Some(set), Some(sc)) = (set, self.activity.and_then(|(i, _)| scenario_for(i))) else { return Vec::new() };
+        if self.kind == INSTANCE_PUBLIC || start_slice().is_some() || sc.public_regions.contains(&set) {
+            return Vec::new();
+        }
+        sc.cinematics_of(set)
     }
 
     /// The client's slice set now, as it reports it.
@@ -1380,9 +1399,26 @@ impl Host {
         );
     }
 
+    /// The Tower's vendors and civilians (tower.rs), as the parts of it they are in load.
+    fn people_the_tower(&mut self) {
+        let tower = self.activity.and_then(|(i, _)| scenario_for(i)).is_some_and(|s| crate::tower::is_tower(&s.name));
+        let Some(t) = self.rows.as_ref().filter(|_| tower) else { return };
+        let time = crate::invest::server_time();
+        for k in t.unset(crate::sensor::kind::SQUAD, &t.groups().into_iter().collect()) {
+            let s = self.squad(k);
+            if crate::tower::is_there(k, time) {
+                (s.generation, s.mode) = (1, crate::members::PLACED);
+                s.objective = crate::tower::round(k);
+                s.task = s.objective.and_then(|o| crate::squads::task_at(o, 0));
+                self.send_squad(k);
+            }
+        }
+    }
+
     /// The scripts' squads that are not placed go out as such, as the live host's did: left at the
     /// client's default, some areas' squads spawn without anyone placing them.
     fn declare_squads(&mut self) {
+        self.people_the_tower();
         let Some(t) = self.rows.as_mut() else { return };
         let unset = t.unset(crate::sensor::kind::SQUAD, &self.script_groups);
         for &k in &unset {
@@ -1560,12 +1596,23 @@ impl Host {
         let k = self.cinematics.remove(0);
         if t.play_cinematic(k, true, now) {
             self.playing = Some(k);
+            self.opened_with.insert(k);
         }
     }
 
     /// The phase set's cinematics have played: ask the group to move to the bubble's base set,
     /// where the mission plays (the prologue: 113 -> 112).
     fn leave_phase_start(&mut self) {
+        // An activity without a mission is its cinematics (the reveal of the Traveler, the Speaker): it is over. Live its
+        // lifetime went to results and in the same tick to 8.
+        if self.script.is_none() {
+            self.complete();
+            if let Some(t) = self.rows.as_mut() {
+                t.set_lifetime(crate::sensor::lifetime::ENDED_CINEMATIC);
+            }
+            info!("activity host: the cinematic activity has ended");
+            return;
+        }
         let mut all = instances().lock().unwrap();
         let Some(inst) = all.get_mut(&self.instance) else { return };
         let target = (inst.start_region() & !7) as i64;
@@ -1603,8 +1650,8 @@ impl Host {
     }
 
     /// The row table for the activity's start: every row its world declares at the start slice
-    /// set, the lifetime at pregame. Until the script runtime drives them, the only row written
-    /// is the lifetime (docs/activity-host-sensors.md).
+    /// set, the lifetime at pregame. The mission's scripts drive the others
+    /// (docs/activity-host-sensors.md).
     fn start_rows(&mut self) {
         let Some((index, _)) = self.activity else { return };
         let Some(t) = crate::sensor::world_tables() else { return };
@@ -1612,9 +1659,11 @@ impl Host {
             warn!("activity host: activity {index} is not in the world tables; no sensor rows");
             return;
         };
+        if self.kind != INSTANCE_PUBLIC {
+            crate::rewards::activity_started(index);
+        }
         // The slice set this instance actually starts the client in: the rows the client binds
-        // are that set's bundles. (The tables' start is where Bungie's host started; ours can
-        // differ: Scenario::mission_start starts a story mission in the phase's base set.)
+        // are that set's bundles. (Scenario::mission_start; the tables' start is where Bungie's host started.)
         let start = instances().lock().unwrap().get(&self.instance).map_or(table_start, |i| i.start_region());
         if start != table_start {
             info!("activity host: rows for slice set {start}, where this instance starts (the tables' start is {table_start})");
@@ -1874,14 +1923,15 @@ impl Host {
                         None => w.squad_in_area.remove(&k),
                     };
                 }
+                let own = self.opening_cinematics();
                 if let Some(t) = self.rows.as_mut() {
                     if t.on_sense(m.data) {
                         // stand-in for the scripts' all_players_are_ready(): go live
                         if t.set_lifetime(crate::sensor::lifetime::ACTIVE) {
                             self.live_since.get_or_insert_with(std::time::Instant::now);
-                            if phase_start() && self.kind != INSTANCE_PUBLIC {
-                                self.cinematics = t.cinematics();
-                                info!("activity host: D1B_PHASE_START: {} cinematics to play", self.cinematics.len());
+                            if !own.is_empty() {
+                                self.cinematics = t.cinematics().into_iter().filter(|k| own.contains(k)).collect();
+                                info!("activity host: the mission opens with {} cinematics", self.cinematics.len());
                                 self.next_cinematic();
                             }
                         }
@@ -2058,6 +2108,7 @@ impl Host {
                         w.lock().unwrap().used.extend(rows);
                     }
                 }
+                let ended: Vec<_> = self.rows.as_ref().map_or(Vec::new(), |tb| scan_refs(m.data, &tb.groups())).into_iter().filter(|k| k.kind == crate::sensor::kind::CINEMATIC).collect();
                 for &t in &incidents {
                     if let (Some(w), Some(h)) = (&self.script, incident_hash(t)) {
                         *w.lock().unwrap().incidents.entry(h).or_default() += 1;
@@ -2068,7 +2119,10 @@ impl Host {
                             w.lock().unwrap().ready = true;
                         }
                     }
-                    if t == INCIDENT_CINEMATIC_FINISHED || t == INCIDENT_CINEMATIC_SKIP {
+                    // One that is skipped is stopped by the host, and then reported finished as well: when the next is
+                    // already playing, that report is of the one before.
+                    let of_another = !ended.is_empty() && !ended.iter().any(|k| Some(*k) == self.playing || Some(*k) == self.script_cinematic);
+                    if (t == INCIDENT_CINEMATIC_FINISHED || t == INCIDENT_CINEMATIC_SKIP) && !of_another {
                         if let (Some(k), Some(w)) = (self.script_cinematic.take(), &self.script) {
                             if let Some(tb) = self.rows.as_mut() {
                                 tb.play_cinematic(k, false, std::time::Instant::now());
@@ -2418,10 +2472,9 @@ mod instance_tests {
         let prologue = scenario_for(164).expect("prologue");
         assert_eq!((prologue.name.as_str(), prologue.checksum, prologue.bubbles), ("act_cosmo_m0_highway", 0x8FE0_7299, 22));
         assert_eq!(activity_hash(164), Some(0x6E0D_AE89));
-        // the intro phase's slice set, where the live host started it; this host starts in the
-        // bubble's base set until it plays the phase's cinematic (Scenario::mission_start)
+        // the intro phase's slice set, where the live host started it and the revive plays
         assert_eq!((prologue.start_region, prologue.capture_start), (Some(113), Some(113)));
-        assert_eq!(start_region(INSTANCE_PRIVATE, 164), 112);
+        assert_eq!(start_region(INSTANCE_PRIVATE, 164), 113);
         assert_ne!(INSTANCE_PRIVATE, INSTANCE_PUBLIC);
         assert_eq!(start_region(INSTANCE_PUBLIC, 164), 0);
         // the Tower: no phases; the live host started it in the plaza
@@ -2430,7 +2483,7 @@ mod instance_tests {
         let patrol = scenario_for(93).expect("patrol");
         assert_eq!(patrol.public_regions, vec![0, 48, 56, 88, 96, 160]);
         assert_eq!((patrol.start_region, patrol.capture_start, patrol.mission_start()), (None, Some(56), 56));
-        // a phase set that is not public falls back to its bubble's base set; a public one is kept
+        // a phase set that is not public and has no cinematic falls back to its bubble's base set; a public one is kept
         let mut sc = Scenario { start_region: Some(49), capture_start: None, ..patrol.clone() };
         assert_eq!(sc.mission_start(), 48);
         sc.public_regions.push(49);
@@ -2703,28 +2756,14 @@ fn parse_incidents(data: &[u8]) -> Vec<u32> {
     parse_envelope(data).map(|e| e.incidents).unwrap_or_default()
 }
 
-/// D1B_SCRIPTS=1 (research, off by default): run the mission's scripts (crate::script).
-fn scripts_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("D1B_SCRIPTS").is_ok_and(|v| v.trim() == "1"))
-}
-
-/// D1B_START_SLICE=<slice set> (research, off by default, with D1B_SCRIPTS=1): a mission with
+/// D1B_START_SLICE=<slice set> (research, off by default): a mission with
 /// scripts starts the player in that slice set, and its scripts go from their first phase (which
 /// waits for the player) straight to the first phase of that region. For testing one part of a
 /// mission without playing to it: in A Guardian Rises 24 the Breach, 96 the graveyard, 104 the
 /// hangar.
 fn start_slice() -> Option<i32> {
     static AT: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
-    *AT.get_or_init(|| std::env::var("D1B_START_SLICE").ok().filter(|_| scripts_on())?.trim().parse().ok())
-}
-
-/// D1B_PHASE_START=1 (research, off by default): start a story mission where Bungie's host did,
-/// in its first phase's slice set (the prologue: 113, the revive), and play that set's
-/// cinematics in name order, each on the client's report that the one before finished.
-fn phase_start() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("D1B_PHASE_START").is_ok_and(|v| v.trim() == "1"))
+    *AT.get_or_init(|| std::env::var("D1B_START_SLICE").ok()?.trim().parse().ok())
 }
 
 #[cfg(test)]

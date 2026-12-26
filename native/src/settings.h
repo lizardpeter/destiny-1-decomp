@@ -68,8 +68,6 @@ struct Settings {
     MouseSettings mouse;  // as loaded; mouse_settings() has the current ones
     // aim down sights: false = hold the aim key, true = press to aim, press again to stop
     bool aim_toggle = false;
-    // skip the new-character intro cinematic
-    bool skip_intro = true;
     // button prompts: "auto" (key names while on keyboard and mouse, glyphs on a controller),
     // "keyboard" or "controller"
     std::string prompts = "auto";

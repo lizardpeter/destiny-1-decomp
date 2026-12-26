@@ -432,6 +432,7 @@ void convert_all_shaders(const std::string& app0, const std::string& cache_dir, 
 }
 
 void start_shader_precompile(const std::string& app0, const std::string& cache_dir) {
+    std::remove((cache_dir + "/native_pipelines.bin.specs.v6").c_str());  // (held each pipeline again and again: B0285)
     const std::string marker = cache_dir + "/precompiled";
     const std::string want = gcn::recompiler_build_id() + "|" + ng::gpu_name() + "\n";
     std::thread([app0, cache_dir, marker, want] {

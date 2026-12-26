@@ -34,10 +34,10 @@ struct RenderState {
     uint8_t stencil_writes = 0;              // some op changes the stencil
     uint8_t blend = 0;                       // blending requested (targets 0-3, where the format allows)
     uint8_t color_src = 0, color_dst = 0, color_op = 0, alpha_src = 0, alpha_dst = 0, alpha_op = 0;  // VkBlendFactor / VkBlendOp
-    uint8_t pad[5] = {};
+    uint8_t pad[8] = {};                     // (up to write_mask: no byte may be left unset, states are told apart by their bytes)
     uint32_t write_mask = 0;                 // 4 bits per colour target
 };
-static_assert(sizeof(RenderState) == 36, "RenderState is stored in the pipeline spec file");
+static_assert(sizeof(RenderState) == 36 && std::has_unique_object_representations_v<RenderState>, "stored and compared as bytes");
 // The id of a state (thread-safe; ids are stable for the process).
 uint32_t render_state(const RenderState& s);
 const RenderState& render_state_of(uint32_t id);

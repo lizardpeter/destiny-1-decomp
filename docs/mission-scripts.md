@@ -94,7 +94,7 @@ and objectives (`objective_begin`, `objective_end`), and drives encounters throu
 it names (`sq_fallen_captain`, `pt_entrance_md01`, `tv_entrance_md01`) are data tags in the activity's main
 host-only package (`360_hostonly_venus_00dc`), not script; reading those is next.
 
-## Running D1 Reimagined's scripts in the backend (research, `D1B_SCRIPTS=1`, P0033)
+## Running D1 Reimagined's scripts in the backend (P0033)
 
 D1 Reimagined's `ps4/scripts/56578/<world>/es/<world>/` folders (third_party, GPL) are their own
 scripts for build 56578, written from the content's row names and one live capture of each world
@@ -137,7 +137,7 @@ the host re-sends it with a new arming: at arming 0 the client reports it every 
 player stands in it, and the live host answered the first report with a new arming (D1 Reimagined's
 capture: 0x0707; a trigger fires at most once per arming).
 
-Run (A Guardian Rises, `D1B_SCRIPTS=1`, 640x360, about 1 frame a second on the bench), walking the
+Run (A Guardian Rises, 640x360, about 1 frame a second on the bench), walking the
 highway with the bench's `W@<secs>+<x>/<y>` presses (`D1_STATE_PRESS`: face a point with the right
 stick, walk to it, one point after another; waypoints from D1 Reimagined's recorded route
 `missions/routes/enter_the_wall.json`, given on the command line, not copied): the client reported
@@ -312,7 +312,7 @@ symptom for another cause). The host keeps sending the new rows until the client
 sense or a trigger's incident), per slice set and group. **Per slice set**, because a group's rows are spread over several:
 992BB471 has rows on the highway and in the Breach. Counted by group alone, its highway rows stood for the
 Breach's, the Breach stayed pending, and "Investigate the wall" never ended (a run stood on its marker). With it, a
-walk from the highway went through to the rifle. A slice set the client loads again gets its rows again. Run (A Guardian Rises, `D1B_SCRIPTS=1`): pending cleared after
+walk from the highway went through to the rifle. A slice set the client loads again gets its rows again. Run (A Guardian Rises): pending cleared after
 four traces, the client then sensed FC0E45A3, and the Breach's triggers reported: the hall's 103
 and 105, the light-up 120-122. On 120 our `breach_lights.es` created the control, door and
 gating-light props and moved the control and the gating lights to 1; the scripts went on through
@@ -330,11 +330,11 @@ own pulse rifle, so the starter rifle's drop is not needed to go on. Not seen: F
 reported members, no kills); the walk stuck at the corridor's north turn near (466, -807), where
 D1 Reimagined's route needed hand alignment too.
 
-**Starting further on.** `D1B_START_SLICE=<slice set>` (research, P0100, with `D1B_SCRIPTS=1`) starts the player in that slice
+**Starting further on.** `D1B_START_SLICE=<slice set>` (research, P0100) starts the player in that slice
 set, and the scripts go from their first phase, which waits for the player, to the first phase of that region: 24 the
 Breach, 96 the graveyard, 104 the hangar. The walk from the highway to the Breach took 45 minutes on the bench.
 
-**The script console.** `D1B_SCRIPT_CONSOLE=<file>` (research, with `D1B_SCRIPTS=1`): each line added to the file while a mission
+**The script console.** `D1B_SCRIPT_CONSOLE=<file>` (research): each line added to the file while a mission
 runs, `<encounter or phase>: <statement>`, runs there as if the script had it, and the log has what came of it: `abyss_crossing:
 sq_ogres.kill()`, `bridge_crossing: segment_seconds = 1`.
 

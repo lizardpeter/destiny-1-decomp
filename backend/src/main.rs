@@ -34,6 +34,7 @@ mod psn;
 mod sensor;
 mod signon;
 mod squads;
+mod tower;
 mod wipe;
 mod members;
 

@@ -1129,10 +1129,8 @@ static D1_SYSV void perm_hook(void* prov, uint32_t act, uint8_t* a, uint8_t* b, 
 // exceed settings +0xC4, ...). D1_TRACE_COMPOSITION=1 (research) logs each failure.
 using CompFn = D1_SYSV int32_t (*)(const uint8_t*, const uint8_t*);
 static CompFn g_comp_orig = nullptr;
-static bool g_comp_bypass = false;  // D1_BYPASS=activities: 0xC (settings +0xC4 unset, e.g. the Tower) passes
 static D1_SYSV int32_t comp_hook(const uint8_t* st, const uint8_t* pr) {
-    int32_t r = g_comp_orig(st, pr);
-    if (g_comp_bypass && r == 0xC) r = 0x12;
+    const int32_t r = g_comp_orig(st, pr);
     static const bool trace = getenv("D1_TRACE_COMPOSITION") != nullptr;
     if (trace && r != 0x12 && st && pr)
         log("composition: %d (settings +0x9C %d +0xA0 %d +0xC4 %d; properties +0x14 %d +0x28 %d +0x16C %d)", r,
@@ -2860,19 +2858,6 @@ static D1_SYSV void step_trace_hook(void* h) {
     StepTrace& t = g_step_traces[I];
     auto* f = reinterpret_cast<int32_t*>(static_cast<uint8_t*>(h) + t.field);
     const int32_t a = f[0], b = f[1];
-    // character:prologue (0x7A1470) step 2 plays the intro cinematic on the player object at
-    // 0x295C0A0 (started by 0x33E0D0, playing while 0x33E140). The game stops it itself
-    // (0x33E110) on Square/Triangle once world controller +0x2E39 allows skipping;
-    // skip_intro stops it right away.
-    if (t.off == 0x7A1470 && a == 2 && settings().skip_intro) {
-        static bool done = false;
-        if (!done) {
-            done = true;
-            const uint64_t base = rt().modules[0].base;
-            reinterpret_cast<D1_SYSV void (*)(void*)>(base + 0x33E110)(reinterpret_cast<void*>(base + 0x295C0A0));
-            log("hooks: intro cinematic skipped (skip_intro)");
-        }
-    }
     t.orig(h);
     if (f[0] != a || f[1] != b) log("bootflow: %s step %d.%d -> %d.%d", t.name, a, b, f[0], f[1]);
 }
@@ -3143,8 +3128,7 @@ void install_game_hooks() {
     g_perm_bypass = getenv("D1_BYPASS") && std::strstr(getenv("D1_BYPASS"), "activities");
     if (getenv("D1_TRACE_PERMISSION") || g_perm_bypass)
         g_perm_orig = reinterpret_cast<PermFn>(hook_function(exe.base + 0x2648D0, reinterpret_cast<const void*>(&perm_hook)));
-    g_comp_bypass = getenv("D1_BYPASS") && std::strstr(getenv("D1_BYPASS"), "activities");
-    if (getenv("D1_TRACE_COMPOSITION") || g_comp_bypass)
+    if (getenv("D1_TRACE_COMPOSITION"))
         g_comp_orig = reinterpret_cast<CompFn>(hook_function(exe.base + 0xB0C6D0, reinterpret_cast<const void*>(&comp_hook)));
     if (getenv("D1_TRACE_EQUIP"))
         g_equip_orig = reinterpret_cast<EquipFn>(hook_function(exe.base + 0x269A50, reinterpret_cast<const void*>(&equip_hook)));

@@ -105,6 +105,13 @@ fn name(kind: u16) -> &'static str {
 /// configuration's default record.
 const PUBLIC_SLICE_SET_PLAYERS: u64 = 16;
 
+/// The general block's members 8 and 9 (settings +0xB0 and +0xB4), as the live services sent them for every kind of
+/// activity (D1 Reimagined's captures, ps4/fixtures/56578/matchmaking/configurations.json). 8 is the size from which a
+/// party is a big one (`00b0b580`'s count, properties +0x14): with none, everybody's was, and an activity without teams, which
+/// has room for no big party (+0xC4), was refused for good ("big-party-count-exceeds-teams"): the Tower.
+const BIG_PARTY: u64 = 32;
+const GENERAL_9: u64 = 1;
+
 /// TCP port of the activity host (a second BAP endpoint).
 pub const AH_PORT: u16 = 7500;
 /// Identifier of our (single) activity host instance.
@@ -466,7 +473,11 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                     .uint(5, PUBLIC_SLICE_SET_PLAYERS);
                 // research: D1B_MM_GENERAL=<v1>,<v2>,... fills the general block's fields 1..11
                 let mut general = pb::Msg::new();
-                if let Ok(v) = std::env::var("D1B_MM_GENERAL") {
+                let research = std::env::var("D1B_MM_GENERAL");
+                if research.is_err() {
+                    general = general.uint(8, BIG_PARTY).uint(9, GENERAL_9);
+                }
+                if let Ok(v) = research {
                     for (i, x) in v.split(',').enumerate() {
                         if let Ok(x) = x.trim().parse::<u64>() {
                             general = general.uint(i as u32 + 1, x);
@@ -569,9 +580,12 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                     continue;
                 };
                 send(&mut sock, &mut chan, &response(MSG_WORLD_SERVER_RESPONSE, sequence, STATUS_OK, &body)).await?;
+                if req.id == 0x68 {
+                    crate::rewards::activity_left();
+                }
                 // the profile changed: a client state report (0x2bd, 0x2be), a talent grid
-                // request (0x321, 0x322)
-                if matches!(req.id, 0x2bd | 0x2be | 0x321 | 0x322) && invest::take_profile_dirty() {
+                // request (0x321, 0x322), what comes after an activity (0x68)
+                if matches!(req.id, 0x68 | 0x2bd | 0x2be | 0x321 | 0x322) && invest::take_profile_dirty() {
                     let n = invest::queuez_update(&[invest::profile_baseline()]);
                     notify_seq += 1;
                     send(&mut sock, &mut chan, &notification(MSG_QUEUEZ_UPDATE_NOTIFICATION, notify_seq, &n)).await?;

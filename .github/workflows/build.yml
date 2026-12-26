@@ -67,7 +67,7 @@ jobs:
           cp build/win/d1-native.exe backend/target/x86_64-pc-windows-gnullvm/release/d1-backend.exe dist/
           mkdir -p dist/data/worlds
           cp third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/worlds/{activities,slice-sets,worlds}.tsv analysis/ps4-0133/worlds/{bundles,rows}.tsv dist/data/worlds/
-          # the mission scripts D1B_SCRIPTS=1 runs: D1 Reimagined's, as they are, with their licence, and ours
+          # the mission scripts the backend runs: D1 Reimagined's, as they are, with their licence, and ours
           mkdir -p dist/data/scripts dist/data/missions
           cp -r third_party/p3n1cillin__d1reimagined-source/ps4/scripts/56578/. dist/data/scripts/
           cp third_party/p3n1cillin__d1reimagined-source/LICENSE dist/data/scripts/LICENSE

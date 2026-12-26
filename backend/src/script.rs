@@ -1,4 +1,4 @@
-//! Mission scripts (research, `D1B_SCRIPTS=1`, P0033): runs a mission's BullShcript sources on the
+//! Mission scripts (P0033): runs a mission's BullShcript sources on the
 //! activity host.
 //!
 //! The sources are D1 Reimagined's own scripts for build 56578 (third_party/p3n1cillin__d1reimagined-

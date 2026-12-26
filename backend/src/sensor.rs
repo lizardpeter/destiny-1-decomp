@@ -1243,6 +1243,13 @@ impl WorldTables {
         sets.filter(|set| self.rows(world, *set, activity_group).iter().any(|r| r.key == k)).min_by_key(|set| (set >> 3 != from >> 3, *set))
     }
 
+    /// The cinematics (kind 6) that a slice set of `world` declares and its bubble's base set does not, in name order.
+    pub fn own_cinematics(&self, world: &str, set: i32) -> Vec<RowKey> {
+        let of = |s: i32| self.rows(world, s, 0).into_iter().filter(|r| r.key.kind == kind::CINEMATIC && r.has_a).map(|r| r.key).collect::<Vec<_>>();
+        let base = of(set & !7);
+        of(set).into_iter().filter(|k| !base.contains(k)).collect()
+    }
+
     /// The first slice set of a world whose region has this name hash.
     pub fn slice_set_of(&self, world: &str, region: u32) -> Option<i32> {
         self.regions.iter().filter(|((w, _), r)| w == world && **r == region).map(|((_, set), _)| *set).min()

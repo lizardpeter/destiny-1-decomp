@@ -1221,7 +1221,7 @@ void Renderer::begin_record() {
     sb.ring_begin = ring_head;
     sb.state = Sub::Recording;
     sb.completion_fence=sb.fence;
-    sb.submit_no = rc().submit_no;
+    sb.submit_no = rc().lr ? rc().submit_no : submit_seq.load();  // (the renderer's own work, a present or a latch, is no list: from now on)
     if (!sb.clean) clean_slot(sb);  // (one recorded and never submitted)
     sb.clean = false;
     vkResetFences(ctx.device, 1, &sb.fence);
@@ -2285,7 +2285,7 @@ void Renderer::warm_shader_specs(const uint8_t* obj, bool vs, uint64_t res) {
 
 void Renderer::load_pipeline_specs() {
     if (!opt.pipeline_cache) return;
-    const std::string path = std::string(opt.pipeline_cache) + ".specs.v6";
+    const std::string path = std::string(opt.pipeline_cache) + ".specs.v7";
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return;
     std::fseek(f, 0, SEEK_END);
@@ -4926,7 +4926,7 @@ void Renderer::save_pipeline_cache() {
             if (ok) std::remove(path.c_str()), std::rename(tmp.c_str(), path.c_str());
         }
         if (!specs->empty()) {
-            const std::string sp_path = path + ".specs.v6", sp_tmp = sp_path + ".tmp";
+            const std::string sp_path = path + ".specs.v7", sp_tmp = sp_path + ".tmp";
             if (FILE* sf = std::fopen(sp_tmp.c_str(), "wb")) {
                 const bool sok = std::fwrite(specs->data(), sizeof(DiskPipeSpec), specs->size(), sf) == specs->size();
                 std::fclose(sf);

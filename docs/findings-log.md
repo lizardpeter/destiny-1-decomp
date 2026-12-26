@@ -2937,3 +2937,20 @@ The slots (slot, offset, functions):
   to be made and kept with each codebook (`00f31d90`). The transform is held back by shuffles; values kept in columns (eight blocks or
   groups at once) might take another third off it.
 - Not tested: in the running game, with its own codebooks (the test's are random), on a real CPU of AMD's, on Windows (it compiles for it).
+
+## 2026-12-25: a new player's way into the game: the revive, the mission, the Tower
+
+- Three switches stood between a player and the story, each made for research and never turned round: `D1B_SCRIPTS`, `D1B_PHASE_START` and `skip_intro`
+  (whose default was to skip). None is left. The opening film plays, and the game's own button skips it.
+- A Guardian Rises from its start, no switches (Linux, software rendering, 30 ticks): both cinematics of 113 whole (the Ghost's search, the Fallen, the revive,
+  then the Guardian's eyes), 15 minutes of the bench's time at 1 to 2 frames a second. Skipped (hold Circle): 1726, the host stops it and starts the
+  next, and two seconds later the client's 891 for the first: it names its row, so it is not taken for the next one's. Then 112, `player_spawned`,
+  the first objective with its waypoint, a weapon in hand (an imported character's).
+- **The Tower** (activity 1): refused by matchmaking until the configuration said what a big party is (B0286). In it: walking about, the parts of it load
+  (24, 0, 16), the Silver Dust kiosk opens with its goods. Buying is request 901, which the backend answers without doing anything.
+  Its people are squads and nobody placed them (P0151). The client reports them there and vendors have their markers.
+- `libvulkan_lvp.so+0xfda20` crashed again (its queue thread, the same call chain as on 2026-12-24), as the second cinematic faded: replaying a pushed descriptor
+  set inside lavapipe.
+- The reveal of the Traveler (activity 165): after its cinematics the host ends it (results and 8 in one tick), and the client launches the Tower itself
+  (P0152): nothing the backend sends names the Tower. Not run yet: from A Guardian Rises' rewards screen into 165.
+- The first Moon mission (174), which hung with `D1B_PHASE_START` on 2026-12-12 as region 8 never loaded, opens with its cinematic and goes on into region 8 now.

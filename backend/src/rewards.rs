@@ -55,6 +55,7 @@ pub fn combat_xp(e: ActivityEvent) -> i32 {
 /// A completion also drops gear (drops::completion_drop, placeholder pick).
 pub fn activity_event(e: ActivityEvent) -> Option<Granted> {
     if let ActivityEvent::Completed { activity } = e {
+        set_current(Some((activity, true)));
         match drop_active(activity) {
             Ok(Some(id)) => {
                 tracing::info!("rewards: {e:?}: item {id} dropped");
@@ -103,6 +104,37 @@ fn drop_active(activity: i32) -> Result<Option<i64>, String> {
             id
         }))
     })
+}
+
+/// The activity the active character is in, and whether it has completed it: the profile's member 6 (`0x808017B9`). The
+/// client tells by it what comes next: when `completed` goes from 0 to 1 it picks the story's next activity (after A
+/// Guardian Rises the reveal of the Traveler), and after a cinematic it goes there once the profile names no activity.
+/// The live host: named and not completed at the join, completed with the rewards, none in the push that answers the
+/// client's next 0x68 (D1 Reimagined's captures: ps4-56578-reveal-tower-2026-11-08.md).
+static CURRENT: std::sync::Mutex<Option<(i64, i32, bool)>> = std::sync::Mutex::new(None);
+
+pub fn current_activity(character: i64) -> Option<(i32, bool)> {
+    CURRENT.lock().unwrap().filter(|c| c.0 == character).map(|c| (c.1, c.2))
+}
+
+fn set_current(v: Option<(i32, bool)>) {
+    let Some(id) = crate::account::with(|a| a.active) else { return };
+    let now = v.map(|(activity, completed)| (id, activity, completed));
+    if std::mem::replace(&mut *CURRENT.lock().unwrap(), now) != now {
+        crate::invest::mark_profile_dirty();
+    }
+}
+
+/// The player is in the activity.
+pub fn activity_started(activity: i32) {
+    set_current(Some((activity, false)));
+}
+
+/// The client asks what comes after an activity (0x68): one that is completed is the character's no longer.
+pub fn activity_left() {
+    if CURRENT.lock().unwrap().is_some_and(|c| c.2) {
+        set_current(None);
+    }
 }
 
 /// A Guardian Rises, the prologue (Bungie's manifest hash).

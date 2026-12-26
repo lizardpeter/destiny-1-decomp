@@ -169,9 +169,6 @@ prompts = auto                 # [D1_PROMPTS]
 # pad_l1, pad_r1, pad_l2, pad_r2, pad_l3, pad_r3, pad_options, pad_touchpad, pad_up,
 # pad_down, pad_left, pad_right (e.g. bind_pad_r3 = G).
 
-# Skip the opening cinematic (Mars, the Traveler) that plays before the first mission.
-skip_intro = true              # [D1_SKIP_INTRO=0]
-
 # Research hooks for checks the backend cannot answer yet: prereq/transport (sign-in),
 # localres (load global resources locally), profile (skip the first-start brightness /
 # screen bounds screens: the screen bounds step never finishes yet, and both are in the
@@ -262,7 +259,7 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else if (key == "name") s.name = v;
     else if (key == "language") s.language = v;
     else if (key == "game_log") s.game_log = truthy(v);
-    else if (key == "skip_intro") s.skip_intro = truthy(v);
+    else if (key == "skip_intro") {}  // (gone: the opening plays, and the game's own button skips it)
     else if (apply_mouse_setting(s.mouse, key, v)) {}
     else if (key == "prompts") s.prompts = v;
     else if (key == "aim") s.aim_toggle = v == "toggle";
@@ -410,7 +407,6 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_DISCORD_APP_ID")) s.discord_app_id = v;
     if (const char* v = getenv("D1_NAME")) s.name = v;
     if (const char* v = getenv("D1_LANGUAGE")) s.language = v;
-    if (const char* v = getenv("D1_SKIP_INTRO")) s.skip_intro = truthy(v);
     if (const char* v = getenv("D1_PROMPTS")) s.prompts = v;
     if (const char* v = getenv("D1_AIM")) s.aim_toggle = std::string(v) == "toggle";
     finish_mouse_settings(s.mouse);
