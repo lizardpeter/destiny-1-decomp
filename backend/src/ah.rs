@@ -1621,13 +1621,6 @@ impl Host {
         inst.push_membership(0);
     }
 
-    /// The client reports a cinematic finished or skipped (incidents 891, 1726).
-    fn cinematic_finished(&mut self) {
-        if self.playing.is_some() {
-            self.next_cinematic();
-        }
-    }
-
     /// The client, in slice set `from`, reports loading `regions` (slice sets): add their bundles' rows to the table.
     fn declare_regions(&mut self, regions: &[i32], from: i32) {
         let (Some((index, _)), Some(table), Some(t)) = (self.activity, self.rows.as_mut(), crate::sensor::world_tables()) else { return };
@@ -2119,19 +2112,27 @@ impl Host {
                             w.lock().unwrap().ready = true;
                         }
                     }
-                    // One that is skipped is stopped by the host, and then reported finished as well: when the next is
-                    // already playing, that report is of the one before.
+                    // A cinematic is over when the client says it finished (891). One the player skips (1726) is stopped by
+                    // the host, and the client reports it finished once it has faded and put its camera back: until then
+                    // nothing may move on. A player taken to the mission's own slice set before that stayed behind a
+                    // black screen for good (B0357).
                     let of_another = !ended.is_empty() && !ended.iter().any(|k| Some(*k) == self.playing || Some(*k) == self.script_cinematic);
-                    if (t == INCIDENT_CINEMATIC_FINISHED || t == INCIDENT_CINEMATIC_SKIP) && !of_another {
-                        if let (Some(k), Some(w)) = (self.script_cinematic.take(), &self.script) {
-                            if let Some(tb) = self.rows.as_mut() {
-                                tb.play_cinematic(k, false, std::time::Instant::now());
-                            }
-                            w.lock().unwrap().cinematics_done.insert(k);
-                            self.back_from_cinematic();
-                        } else {
-                            self.cinematic_finished();
-                        }
+                    if of_another || !(t == INCIDENT_CINEMATIC_FINISHED || t == INCIDENT_CINEMATIC_SKIP) {
+                        continue;
+                    }
+                    let Some(k) = self.script_cinematic.or(self.playing) else { continue };
+                    info!("activity host: cinematic {:08X}/{}/{}: {}", k.group, k.kind, k.index, incident_name(t));
+                    if let Some(tb) = self.rows.as_mut() {
+                        tb.play_cinematic(k, false, std::time::Instant::now());
+                    }
+                    if t == INCIDENT_CINEMATIC_SKIP {
+                        continue;
+                    }
+                    if let (Some(k), Some(w)) = (self.script_cinematic.take(), &self.script) {
+                        w.lock().unwrap().cinematics_done.insert(k);
+                        self.back_from_cinematic();
+                    } else {
+                        self.next_cinematic();
                     }
                 }
                 // Row references anywhere in the incidents, found by the groups the rows are

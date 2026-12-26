@@ -1,0 +1,434 @@
+//! What a player does with items outside a fight: buys them, wears them, takes them apart. Each is a world server
+//! request; the client checks first whether it may (price, requirements, room) and shows what the next profile says.
+//! A request the backend refuses is answered like any other (no failure status is known) and changes nothing.
+//!
+//! What a sale is and costs is the client's own data: analysis/ps4-0133/investment/vendor_sales.tsv. D1 Reimagined found
+//! the requests and what a purchase, an equip and a dismantle do to the profile, with this game on a PS4.
+
+use crate::{account::{Account, Item}, gear, inventory, inventory::List, invest, progression::Unlocks};
+
+/// {i8 vendor, i16 sale, i64 the client's time}
+pub const BUY: u16 = 0x385;
+/// {i64 instance}
+pub const EQUIP: u16 = 0x193;
+/// {i64 instance}
+pub const UNEQUIP: u16 = 0x194;
+/// {{bool instanced, i64 instance, i16 item index}, i32}: the item's own action, which is "shard" (a dismantle) for gear
+pub const ACTION: u16 = 0x192;
+
+/// A sale of a vendor's: vendor_sales.tsv.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sale {
+    pub item: usize,
+    /// what it is sold at; 0: the item's own
+    pub level: i32,
+    /// the character level it needs
+    pub needs: i32,
+    pub quantity: i32,
+    /// (item index, quantity)
+    pub price: Vec<(usize, i32)>,
+}
+
+pub fn sale(vendor: i64, sale: i64) -> Option<&'static Sale> {
+    static T: std::sync::OnceLock<std::collections::HashMap<(i64, i64), Sale>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let text = include_str!("../../analysis/ps4-0133/investment/vendor_sales.tsv");
+        text.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| {
+            let c: Vec<&str> = l.split('\t').collect();
+            let n = |i: usize| c[i].parse::<i64>().expect("a number");
+            let price = c[6].split(',').filter(|p| !p.is_empty()).map(|p| {
+                let (item, quantity) = p.split_once(':').expect("item:quantity");
+                (item.parse().expect("item"), quantity.parse().expect("quantity"))
+            });
+            ((n(0), n(1)), Sale { item: n(2) as usize, level: n(3) as i32, needs: n(4) as i32, quantity: n(5) as i32, price: price.collect() })
+        }).collect()
+    }).get(&(vendor, sale))
+}
+
+/// Is the item's action a dismantle (item_actions.tsv)?
+fn can_dismantle(index: i64) -> bool {
+    static T: std::sync::OnceLock<Vec<(i64, i64)>> = std::sync::OnceLock::new();
+    let runs = T.get_or_init(|| {
+        let text = include_str!("../../analysis/ps4-0133/investment/item_actions.tsv");
+        text.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| {
+            let (a, b) = l.split_once('\t').expect("first, last");
+            (a.parse().expect("first"), b.parse().expect("last"))
+        }).collect()
+    });
+    runs.iter().any(|&(a, b)| (a..=b).contains(&index))
+}
+
+fn row(index: usize) -> Result<&'static gear::Item, String> {
+    gear::items().get(index).ok_or_else(|| format!("no item {index}"))
+}
+
+/// Sections whose items are held once ("Can only hold one at a time"): ships, vehicles, emblems, shaders, emotes, horns.
+const COLLECTIONS: [u8; 6] = [12, 13, 25, 27, 28, 30];
+/// Items that stand for something else to be given (a package's contents, a bounty's rewards): one entry, never kept.
+const TEMPORARY: u8 = 19;
+
+/// Take `quantity` of an item from where the client counts it (0026d6e0): its own section, of the account's list or the
+/// character's. An item that is worn is not money.
+fn take(a: &mut Account, k: usize, index: usize, quantity: i32) -> Result<(), String> {
+    let row = row(index)?;
+    let list = inventory::bucket(row.bucket).ok_or_else(|| format!("item {index} is kept nowhere"))?.list;
+    // (an account section's items can be with the account's or with a character's: inventory::account_entries)
+    let mut held: Vec<&mut Vec<Item>> = match list {
+        List::Character => vec![&mut a.characters[k].items],
+        List::Account => std::iter::once(&mut a.vault).chain(a.characters.iter_mut().map(|c| &mut c.items)).collect(),
+    };
+    let is = |i: &Item| i.hash == row.hash && !i.equipped;
+    let have: i64 = held.iter().flat_map(|l| l.iter()).filter(|i| is(i)).map(|i| i.quantity.max(0) as i64).sum();
+    if have < quantity as i64 {
+        return Err(format!("{have} of item {index} there, {quantity} asked"));
+    }
+    let mut left = quantity;
+    for items in &mut held {
+        items.retain_mut(|i| {
+            if left == 0 || !is(i) {
+                return true;
+            }
+            let some = i.quantity.clamp(0, left);
+            i.quantity -= some;
+            left -= some;
+            i.quantity > 0
+        });
+    }
+    Ok(())
+}
+
+/// Give a stack, as many units as fit. Returns how many did.
+fn add(a: &mut Account, k: usize, offset: i64, hash: u32, quantity: i32) -> i32 {
+    let account = gear::by_hash(hash).and_then(|r| inventory::bucket(r.bucket)).is_some_and(|b| b.list == List::Account);
+    let mut items = std::mem::take(if account { &mut a.vault } else { &mut a.characters[k].items });
+    let fit = inventory::add_stack(&mut items, || crate::account::new_item(a, offset, hash), hash, quantity);
+    *(if account { &mut a.vault } else { &mut a.characters[k].items }) = items;
+    fit
+}
+
+fn bought(a: &mut Account, k: usize, state: &Unlocks, offset: i64, sale: &Sale) -> Result<&'static gear::Item, String> {
+    let row = row(sale.item)?;
+    let level = invest::level(&a.characters[k]).0;
+    if level < sale.needs as i64 {
+        return Err(format!("it needs level {}, the character is {level}", sale.needs));
+    }
+    if row.bucket == TEMPORARY || inventory::bucket(row.bucket).is_none() {
+        return Err(format!("item {} stands for rewards the backend does not know", sale.item));
+    }
+    let everywhere = || a.vault.iter().chain(a.characters[k].items.iter());
+    if COLLECTIONS.contains(&row.bucket) && everywhere().any(|i| i.hash == row.hash) {
+        return Err("one at a time, and there is one".to_string());
+    }
+    for &(index, quantity) in &sale.price {
+        take(a, k, index, quantity)?;
+    }
+    if !row.unique {
+        let fit = add(a, k, offset, row.hash, sale.quantity);
+        return if fit == sale.quantity { Ok(row) } else { Err(format!("room for {fit} of {}", sale.quantity)) };
+    }
+    if inventory::bucket(row.bucket).is_some_and(|b| b.list == List::Account) {
+        return Err(format!("item {} is an instance of the account's: not known where it is kept", sale.item));
+    }
+    if inventory::room(&a.characters[k].items, row.hash) < 1 {
+        return Err("no room for it".to_string());
+    }
+    let mut item = crate::account::new_item(a, offset, row.hash);
+    gear::make_instance(&mut item, state)?;
+    let own = if row.level == u8::MAX { 0 } else { row.level as i32 };
+    let instance = item.reported.get_or_insert_default();
+    (instance.item_level, instance.equip_level) = (if sale.level > 0 { sale.level } else { own }, sale.needs);
+    // the slot opens with the first item for it, as with a drop (loot::give)
+    for f in gear::equip_flags(row).0 {
+        a.characters[k].flags.insert(f, 2);
+    }
+    a.characters[k].items.push(item);
+    Ok(row)
+}
+
+/// Put on an item the active character carries; what it wore in that slot goes back to the inventory. The client has
+/// checked the item's requirements (00269a50); the class and the one exotic weapon and one exotic armour are checked again.
+fn put_on(ch: &mut crate::account::Character, instance: i64) -> Result<&'static gear::Item, String> {
+    let at = ch.items.iter().position(|i| i.id == instance).ok_or("not an item the character carries")?;
+    let row = gear::by_hash(ch.items[at].hash).ok_or("no such item")?;
+    let (Some(slot), Some(_)) = (row.slot, row.equipment_row) else { return Err("not an item that is worn".to_string()) };
+    let class = ["titan", "hunter", "warlock"].get(invest::creation_class(&ch.creation) as usize).copied();
+    if row.class.is_some() && row.class.as_deref() != class {
+        return Err(format!("it is a {}'s", row.class.as_deref().unwrap_or("")));
+    }
+    let worn = |i: &&Item| i.equipped && i.id != instance;
+    let exotic = |r: &gear::Item| r.tier == Some(EXOTIC);
+    let other = ch.items.iter().filter(worn).filter_map(|i| gear::by_hash(i.hash))
+        .find(|r| exotic(r) && r.slot != Some(slot) && kind(r).is_some() && kind(r) == kind(row));
+    if let Some(other) = other.filter(|_| exotic(row)) {
+        return Err(format!("{} is worn, and is exotic too", other.name.as_deref().unwrap_or("another")));
+    }
+    for i in &mut ch.items {
+        if gear::by_hash(i.hash).is_some_and(|r| r.slot == Some(slot)) {
+            i.equipped = i.id == instance;
+        }
+    }
+    Ok(row)
+}
+
+/// Take an item off. What a guardian always has (weapons, armour, the subclass, the Ghost) only changes for another.
+fn take_off(ch: &mut crate::account::Character, instance: i64) -> Result<&'static gear::Item, String> {
+    let item = ch.items.iter_mut().find(|i| i.id == instance && i.equipped).ok_or("not an item the character wears")?;
+    let row = gear::by_hash(item.hash).ok_or("no such item")?;
+    if kind(row).is_some() || matches!(row.slot, Some(6 | 14)) {
+        return Err("a guardian is not without one".to_string());
+    }
+    item.equipped = false;
+    Ok(row)
+}
+
+const EXOTIC: u8 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Weapon,
+    Armour,
+}
+
+fn kind(row: &gear::Item) -> Option<Kind> {
+    match row.slot? {
+        2..=4 => Some(Kind::Weapon),
+        7..=11 => Some(Kind::Armour),
+        _ => None,
+    }
+}
+
+const GLIMMER: usize = 869;
+const LEGENDARY_MARKS: usize = 4548;
+const WEAPON_PARTS: usize = 1604;
+const ARMOR_MATERIALS: usize = 4556;
+const EXOTIC_SHARD: usize = 879;
+
+/// What a dismantled item leaves. The amounts were the server's own, and the client's data has none: these are what D1
+/// Reimagined read from a capture of the live game (one to three items of each; uncommon weapons gave 26 to 31 Glimmer).
+/// None was captured for an exotic, which gives the one shard it is known for, or for a common item, which gives nothing here.
+fn left_over(row: &gear::Item) -> Vec<(usize, i32)> {
+    let Some(kind) = kind(row) else { return vec![] };
+    let material = if kind == Kind::Weapon { WEAPON_PARTS } else { ARMOR_MATERIALS };
+    match (row.tier, kind) {
+        (Some(2), Kind::Weapon) => vec![(GLIMMER, 31), (material, 1)],
+        (Some(2), Kind::Armour) => vec![(GLIMMER, 25), (material, 1)],
+        (Some(3), Kind::Weapon) => vec![(material, 1)],
+        (Some(3), Kind::Armour) => vec![(material, 2)],
+        (Some(4), Kind::Weapon) => vec![(LEGENDARY_MARKS, 3), (material, 3), (GLIMMER, 88)],
+        (Some(4), Kind::Armour) => vec![(LEGENDARY_MARKS, 3), (material, 3)],
+        (Some(EXOTIC), _) => vec![(EXOTIC_SHARD, 1)],
+        _ => vec![],
+    }
+}
+
+fn dismantled(a: &mut Account, k: usize, offset: i64, instance: i64, index: i64) -> Result<&'static gear::Item, String> {
+    let items = &mut a.characters[k].items;
+    let at = items.iter().position(|i| i.id == instance).ok_or("not an item the character carries")?;
+    let row = gear::by_hash(items[at].hash).ok_or("no such item")?;
+    if row.index != index || !can_dismantle(index) {
+        return Err(format!("item {} is not one to dismantle (asked for {index})", row.index));
+    }
+    if items[at].equipped {
+        return Err("it is worn".to_string());
+    }
+    items.remove(at);
+    for (item, quantity) in left_over(row) {
+        add(a, k, offset, self::row(item)?.hash, quantity);  // (what does not fit is lost)
+    }
+    Ok(row)
+}
+
+/// Do what a request asks for: all of it, or nothing.
+pub fn answer(id: u16, body: &invest::Value) -> Result<String, String> {
+    let member = |v: &invest::Value, i: usize| if let invest::Value::Struct(f) = v { f.get(i).cloned().flatten() } else { None };
+    let int = |i: usize| member(body, i).map(|v| v.int()).ok_or("a request without its fields");
+    let named = |r: &gear::Item| format!("{} ({})", r.name.as_deref().unwrap_or("an item"), r.hash);
+    let said = crate::loot::with_active(|a, k, state, offset| {
+        let mut work = a.clone();
+        let said = match id {
+            BUY => {
+                let (vendor, n) = (int(0)?, int(1)?);
+                let sale = sale(vendor, n).ok_or_else(|| format!("vendor {vendor} has no sale {n}"))?;
+                let row = bought(&mut work, k, state, offset, sale).map_err(|e| format!("vendor {vendor} sale {n}: {e}"))?;
+                format!("bought {} x{} of vendor {vendor} (sale {n}) for {:?}", named(row), sale.quantity, sale.price)
+            }
+            EQUIP => format!("wears {}", named(put_on(&mut work.characters[k], int(0)?)?)),
+            UNEQUIP => format!("took off {}", named(take_off(&mut work.characters[k], int(0)?)?)),
+            ACTION => {
+                let what = member(body, 0).ok_or("a request without its item")?;
+                let part = |i: usize| member(&what, i).map(|v| v.int()).ok_or("a request without its item");
+                if part(0)? == 0 {
+                    return Err(format!("item {}, a stack: using one is not known", part(2)?));
+                }
+                format!("dismantled {}", named(dismantled(&mut work, k, offset, part(1)?, part(2)?)?))
+            }
+            _ => return Err(format!("no such request {id:#x}")),
+        };
+        *a = work;
+        Ok(said)
+    })?;
+    invest::mark_profile_dirty();
+    Ok(said)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use invest::Value::{Int, Struct};
+
+    fn hash(index: usize) -> u32 {
+        gear::items()[index].hash
+    }
+    /// A new character that carries `items` (index, quantity) with an account that has `glimmer`.
+    fn player<R>(name: &str, items: &[(usize, i32)], glimmer: i32, f: impl FnOnce() -> R) -> R {
+        let _store = crate::account::test_store();
+        crate::account::as_player(name, || {
+            invest::new_character(String::new());
+            assert!(invest::select_character(crate::account::characters()[0].id));
+            let offset = crate::account::id_offset();
+            crate::account::with(|a| {
+                add(a, 0, offset, hash(GLIMMER), glimmer);
+                for &(i, n) in items {
+                    let mut item = crate::account::new_item(a, offset, hash(i));
+                    item.quantity = n;
+                    a.characters[0].items.push(item);
+                }
+            });
+            invest::take_profile_dirty();
+            f()
+        }).unwrap()
+    }
+    fn have(index: usize) -> i32 {
+        crate::account::read(|a| a.vault.iter().chain(&a.characters[0].items).filter(|i| i.hash == hash(index)).map(|i| i.quantity).sum())
+    }
+    fn buy(vendor: i64, sale: i64) -> Result<String, String> {
+        answer(BUY, &Struct(vec![Some(Int(vendor)), Some(Int(sale)), Some(Int(0xB11))]))
+    }
+    fn id_of(index: usize) -> i64 {
+        crate::account::characters()[0].items.iter().find(|i| i.hash == hash(index)).expect("carried").id
+    }
+    fn worn() -> Vec<u32> {
+        crate::account::characters()[0].items.iter().filter(|i| i.equipped).map(|i| i.hash).collect()
+    }
+    fn first(f: impl Fn(&gear::Item) -> bool) -> usize {
+        gear::items().iter().position(|r| r.unique && r.equipment_row.is_some() && f(r)).expect("an item")
+    }
+
+    /// The purchase D1 Reimagined saw a PS4 make: the Guardian Outfitter's Command emblem.
+    #[test]
+    fn an_emblem_costs_its_glimmer_and_is_held_once() {
+        player("buyer", &[], 1000, || {
+            assert_eq!(sale(6, 23), Some(&Sale { item: 840, level: 0, needs: 0, quantity: 1, price: vec![(GLIMMER, 570)] }));
+            buy(6, 23).unwrap();
+            assert_eq!((have(GLIMMER), have(840)), (430, 1));
+            assert!(invest::take_profile_dirty());
+            assert!(buy(6, 23).unwrap_err().contains("one at a time"));
+            assert!(buy(6, 24).unwrap_err().contains("430 of item 869"), "the other emblem is too dear now");
+            assert_eq!((have(GLIMMER), have(840), have(841)), (430, 1, 0));
+            assert!(!invest::take_profile_dirty(), "refused: nothing changed");
+            assert!(buy(6, 9999).is_err() && buy(-1, 0).is_err());
+        });
+    }
+
+    #[test]
+    fn materials_come_by_the_bundle() {
+        player("bundle", &[(LEGENDARY_MARKS, 15)], 0, || {
+            buy(16, 36).unwrap();
+            assert_eq!((have(LEGENDARY_MARKS), have(1594)), (5, 20));
+            assert!(buy(16, 36).is_err());
+            assert_eq!((have(LEGENDARY_MARKS), have(1594)), (5, 20), "all or nothing");
+        });
+    }
+
+    #[test]
+    fn a_sale_needs_its_level() {
+        player("low", &[(870, 200)], 0, || {
+            assert_eq!(sale(16, 0).unwrap().needs, 20);
+            assert!(buy(16, 0).unwrap_err().contains("needs level 20"));
+            assert_eq!(have(870), 200);
+        });
+    }
+
+    #[test]
+    fn wearing_swaps_and_one_exotic_weapon_is_enough() {
+        let rifle = first(|r| r.slot == Some(2) && r.tier == Some(3));
+        let (one, two) = (first(|r| r.slot == Some(2) && r.tier == Some(5)), first(|r| r.slot == Some(3) && r.tier == Some(5)));
+        player("wearer", &[(rifle, 1), (one, 1), (two, 1)], 0, || {
+            let request = |id, index| answer(id, &Struct(vec![Some(Int(id_of(index)))]));
+            let bare = worn();
+            request(EQUIP, rifle).unwrap();
+            assert_eq!(worn().len(), bare.len() + 1);
+            request(EQUIP, one).unwrap();
+            assert!(worn().contains(&hash(one)) && !worn().contains(&hash(rifle)), "one per slot");
+            assert!(request(EQUIP, two).unwrap_err().contains("exotic"));
+            request(EQUIP, rifle).unwrap();
+            request(EQUIP, two).unwrap();
+            assert!(worn().contains(&hash(two)) && worn().contains(&hash(rifle)));
+            assert!(request(UNEQUIP, rifle).is_err(), "a weapon only changes for another");
+            assert!(answer(EQUIP, &Struct(vec![Some(Int(1))])).is_err());
+        });
+    }
+
+    #[test]
+    fn another_classs_armour_stays_off() {
+        let robe = first(|r| r.slot == Some(9) && r.class.as_deref() == Some("warlock"));
+        player("titan", &[(robe, 1)], 0, || {
+            crate::account::with(|a| a.characters[0].creation = String::new());
+            let class = invest::creation_class("");
+            let r = answer(EQUIP, &Struct(vec![Some(Int(id_of(robe)))]));
+            assert_eq!(r.is_ok(), class == 2, "{r:?}");
+        });
+    }
+
+    #[test]
+    fn a_dismantled_rifle_leaves_its_parts() {
+        let rifle = first(|r| r.slot == Some(2) && r.tier == Some(4) && can_dismantle(r.index));
+        player("breaker", &[(rifle, 1)], 0, || {
+            let id = id_of(rifle);
+            let request = |index: usize| answer(ACTION, &Struct(vec![Some(Struct(vec![Some(Int(1)), Some(Int(id)), Some(Int(index as i64))])), Some(Int(0))]));
+            answer(EQUIP, &Struct(vec![Some(Int(id))])).unwrap();
+            assert!(request(rifle).unwrap_err().contains("worn"));
+            crate::account::with(|a| a.characters[0].items.iter_mut().for_each(|i| i.equipped = false));
+            assert!(request(rifle + 1).is_err(), "another item's index");
+            request(rifle).unwrap();
+            assert_eq!((have(rifle), have(LEGENDARY_MARKS), have(WEAPON_PARTS), have(GLIMMER)), (0, 3, 3, 88));
+            assert!(request(rifle).is_err());
+        });
+    }
+
+    /// Every sale whose item is kept can be bought by someone who has the price and an empty inventory.
+    #[test]
+    fn every_kept_sale_can_be_made() {
+        let state = crate::rewards::unlock_state(&[], 0);
+        let mut made = 0;
+        let mut refused = std::collections::BTreeMap::new();
+        for vendor in 0..124 {
+            for n in 0.. {
+                let Some(s) = sale(vendor, n) else { break };
+                let mut a = Account::default();
+                invest::add_character(&mut a, 0, String::new());
+                let row = &gear::items()[s.item];
+                for &(i, q) in &s.price {
+                    // (as many entries as it takes: the price is what is tested, not the room for money)
+                    let account = inventory::bucket(gear::items()[i].bucket).is_some_and(|b| b.list == List::Account);
+                    let units = if gear::items()[i].unique { q } else { 1 };
+                    for _ in 0..units {
+                        let mut item = crate::account::new_item(&mut a, 0, hash(i));
+                        item.quantity = q / units;
+                        if account { &mut a.vault } else { &mut a.characters[0].items }.push(item);
+                    }
+                }
+                match bought(&mut a, 0, &state, 0, &Sale { needs: 0, ..s.clone() }) {
+                    Ok(_) => {
+                        made += 1;
+                        let kept: i32 = a.vault.iter().chain(&a.characters[0].items).filter(|i| i.hash == row.hash).map(|i| i.quantity).sum();
+                        assert!(kept >= s.quantity, "vendor {vendor} sale {n}");
+                    }
+                    Err(e) => *refused.entry((row.bucket, e.split(|c: char| c.is_ascii_digit()).next().unwrap_or("").to_string())).or_insert(0) += 1,
+                }
+            }
+        }
+        println!("{made} made; refused, by section: {refused:?}");
+        assert!(made > 8000, "{made} made; {refused:?}");
+    }
+}

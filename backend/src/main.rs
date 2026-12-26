@@ -36,6 +36,7 @@ mod sensor;
 mod signon;
 mod squads;
 mod tower;
+mod trade;
 mod wipe;
 mod members;
 

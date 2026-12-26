@@ -31,6 +31,8 @@ sys.path.insert(0, str(HERE))
 import tiger  # noqa: E402
 import activity_table  # noqa: E402
 import item_table  # noqa: E402
+import item_actions  # noqa: E402
+import vendor_sales  # noqa: E402
 import vendor_table  # noqa: E402
 import talent_grids  # noqa: E402
 import package_index  # noqa: E402
@@ -317,6 +319,36 @@ def items():
     assert len(derived) > 3000 and all(names.get(manifest[h]["class"]) == c for h, c in derived)
     print(f"items: synthetic definition ok; {len(committed) - 1} committed rows match the item map, "
           f"{len(derived)} classes match Bungie's manifest")
+
+
+def sales():
+    """vendor_sales.py and item_actions.py on synthetic definitions, then the committed sales D1 Reimagined saw bought."""
+    blob = bytearray(0x140)
+    struct.pack_into("<qq", blob, 0x28, 1, 0x10)                   # the list's head at 0x30 + 0x10 = 0x40, a sale at 0x50
+    struct.pack_into("<q", blob, 0x40, 1)
+    struct.pack_into("<qq", blob, 0x50 + 0x18, 2, 0x60)            # the price's head at 0x70 + 0x60 = 0xd0
+    struct.pack_into("<ii", blob, 0x50 + 0x28, 40, 0)
+    struct.pack_into("<iHHi", blob, 0x50 + 0x38, -0x80000000, 840, 0, 20)
+    struct.pack_into("<q", blob, 0xd0, 2)
+    struct.pack_into("<iHHiHH", blob, 0xe0, 570, 869, 0, 5, 872, 0)
+    assert vendor_sales.sales(bytes(blob)) == [(840, 40, 0, 20, [(869, 570), (872, 5)])]
+    struct.pack_into("<q", blob, 0xd0, 3)                          # a list that doesn't repeat its count
+    try:
+        vendor_sales.sales(bytes(blob))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a list with two counts was accepted")
+    item = bytearray(0x80)
+    assert item_actions.action(bytes(item)) is None
+    struct.pack_into("<q", item, 8, 0x20)
+    struct.pack_into("<I", item, 8 + 0x20 + 0x38, item_actions.SHARD)
+    assert item_actions.action(bytes(item)) == item_actions.SHARD
+    assert item_actions.runs([1, 2, 3, 7]) == [[1, 3], [7, 7]]
+    committed = (vendor_table.INVESTMENT / "vendor_sales.tsv").read_text().splitlines()[1:]
+    assert committed[0].split("\t") == vendor_sales.COLUMNS
+    assert {"6\t23\t840\t0\t0\t1\t869:570", "6\t24\t841\t0\t0\t1\t869:570"} <= set(committed)
+    print(f"sales: synthetic definitions ok; {len(committed) - 1} committed")
 
 
 def vendors():
@@ -790,6 +822,7 @@ if __name__ == "__main__":
     synthetic()
     items()
     vendors()
+    sales()
     grids()
     packages()
     activities()

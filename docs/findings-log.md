@@ -2961,3 +2961,11 @@ The slots (slot, offset, functions):
   locks that the loader points at the PC's (P0123) were no longer reached, and the C++ called `scePthreadMutexLock`, which is retired: abort at startup.
 - **A function that `src/` reconstructs and that calls the console's mutexes or condition variables needs its PC version in the same commit.**
   `python3 tools/lock_sites.py --check` lists those that lack one; CI runs it. The replay tests cannot see it: they stub those calls.
+
+## 2026-12-26: a brand-new character, from its creation
+
+- The creation screens work with the pad's cursor (Linux, software rendering). The client then starts A Guardian Rises by itself.
+- Two things stopped a new player that an imported character never met: the missing record of progression 118 (B0356, a crash as the mission loads) and
+  the black screen after both opening cinematics are skipped (B0357). The skip takes two presses: the first shows the prompt.
+- Changing gear, buying and dismantling did nothing (P0154).
+- Nine replay tests had no `__main__` part, and `run.py` ran the files: they did nothing and passed. It calls each one's `main` now; all nine pass.

@@ -24,7 +24,8 @@ def main():
     passed, failed = set(), []
     for path in sorted(HERE.glob("verify_*.py")):
         functions = importlib.import_module(path.stem).FUNCTIONS
-        r = subprocess.run([sys.executable, str(path), eboot], cwd=HERE)
+        # main() called here, not left to the file: one without a "__main__" part would do nothing and pass
+        r = subprocess.run([sys.executable, "-c", f"import sys, {path.stem} as t; t.main(sys.argv[1])", eboot], cwd=HERE)
         if r.returncode == 0:
             passed |= {(b, va) for b, va, _ in functions}
         else:

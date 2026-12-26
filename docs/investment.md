@@ -857,3 +857,25 @@ SHA-1 of every stored block, entries across blocks), `oodle.py` (blocks decoded 
 statically linked Oodle LZ decoder, `0126c8c0` / `0126ca00`, as d1-native does) and `eboot.py` (the pinned
 executable mapped at `0x800000000` with its relative relocations applied and only libc's memory functions
 bound). No separate Oodle runtime is needed. Tests: `tools/packages/test_packages.py`, CI `tools.yml`.
+
+## Buying, wearing, dismantling
+
+`backend/src/trade.rs`; the requests and their effects are D1 Reimagined's findings with this game on a PS4.
+
+| request | body | what the backend does |
+|---|---|---|
+| `0x385` (901) | `0x80801777 {i8 vendor, i16 sale, i64 the client's time}` | takes the price, gives the item |
+| `0x193` (403) | `0x80801942 {i64 instance}` | wears it; what was in the slot goes back to the inventory |
+| `0x194` (404) | `0x8080189A {i64 instance}` | takes it off; refused for weapons, armour, the subclass and the Ghost |
+| `0x192` (402) | `0x80801767 {{bool instanced, i64 instance, i16 item index}, i32 action}` | dismantles it, if its action is "shard" |
+
+Each is answered, then the profile and the peer view are pushed. What is refused is answered alike (no failure status is known) and changes nothing.
+
+- **The sales** are the client's: a vendor definition's list at `+0x28`, 0x70 bytes each (`tools/packages/vendor_sales.py` -> `vendor_sales.tsv`, 8,773
+  sales of 124 vendors): item `+0x3c`, quantity `+0x40`, price list `+0x18`, level sold at `+0x28`, level needed `+0x38`. The unlock expressions at the
+  start of a sale are left to the client. A price is taken from the item's own section (account's or character's), as `0026d6e0` counts it.
+- **Not made:** sales whose item is in section 19 (311). They stand for a package's contents or a bounty's rewards, which the client does not name.
+- **What a dismantle leaves** was the server's own: the amounts are from D1 Reimagined's capture of the live game (one to three items of each kind);
+  an exotic gives the one shard it is known for, a common item nothing.
+- Left: using a stack (`0x192` without an instance: ammo syntheses, packages), selling (`0x387`), refunds (`0x389`), what a vendor offers this week (every
+  sale in the list can be bought, the client greys out some), quality of a bought item (0).

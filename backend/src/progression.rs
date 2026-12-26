@@ -108,6 +108,8 @@ pub struct Definitions {
     pub categories: Vec<GrantCategory>,
     /// Definitions globals +0x166: the character level progression.
     pub level_progression: i16,
+    /// Definitions globals +0x16a: what a character's experience goes to after the last level.
+    pub after_level_progression: i16,
 }
 
 /// The progression table is investment root +0x338, the grant categories +0x358, the globals
@@ -188,6 +190,7 @@ pub fn definitions() -> &'static Definitions {
             progressions: rows(p, 0x38).map(|r| parse_progression(p, r)).collect(),
             categories: rows(c, 0x28).map(|r| parse_category(c, r)).collect(),
             level_progression: i16_at(g, 8 + 0x166),
+            after_level_progression: i16_at(g, 8 + 0x16a),
         }
     })
 }
@@ -707,7 +710,7 @@ mod tests {
     #[test]
     fn level_table_from_the_packages() {
         let d = definitions();
-        assert_eq!(d.level_progression, 117);
+        assert_eq!((d.level_progression, d.after_level_progression), (117, 118));
         let lv = d.progression(117).unwrap();
         assert_eq!(lv.scope, 1);
         assert_eq!(lv.steps.len(), 40);

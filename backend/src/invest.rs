@@ -809,6 +809,18 @@ fn starting_state(a: &mut crate::account::Account, offset: i64, index: usize) {
     a.characters[index].items.push(subclass);
 }
 
+/// A character's progression records as the client wants them: with the level's (definitions globals +0x166) and what
+/// experience goes to after the last level (+0x16a, 118), at 0 when the character has none yet. The character's display
+/// (00573950) reads both without a check, and a new character without the second stopped the game as its first mission
+/// loaded (B0356).
+fn served_records(records: &[crate::progression::Record]) -> Vec<crate::progression::Record> {
+    let defs = crate::progression::definitions();
+    let always = [defs.level_progression, defs.after_level_progression];
+    let missing = always.into_iter().filter(|&p| p >= 0 && !records.iter().any(|r| r.progression == p));
+    let missing = missing.map(|progression| crate::progression::Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression });
+    records.iter().cloned().chain(missing).collect()
+}
+
 /// Master flag 2838 (character slot 673): true for a character that has not finished the prologue.
 pub(crate) const NEW_CHARACTER_FLAG: i32 = 2838;
 /// Master flag 836: true once the prologue is done (false gates the prologue).
@@ -1084,7 +1096,7 @@ fn character_with_loadout(ch: &crate::account::Character, at: usize) -> Value {
 
 /// The character's level (the level progression's record walked through its steps, 0x274AF0)
 /// and the progress towards the next level (0..1).
-fn level(ch: &crate::account::Character) -> (i64, f32) {
+pub(crate) fn level(ch: &crate::account::Character) -> (i64, f32) {
     let defs = crate::progression::definitions();
     let Some(r) = ch.records.iter().find(|r| r.progression == defs.level_progression) else { return (0, 0.0) };
     let (done, left, next, _) = crate::progression::walk_steps(defs.progression(r.progression), r.total);
@@ -1215,8 +1227,8 @@ pub fn profile_baseline() -> FamilyUpdate {
         // 127 x 0x8080176B {i32 total, i32, i32, i16 progression index}} (0x275A00, scope 1).
         // The character level is the level progression's (definitions globals +0x166) total
         // walked through its steps (0x274AF0); 0x265C50 recomputes member 17 from it.
-        let records: Vec<Option<Value>> = ch
-            .records
+        // A character always has the records the client takes without looking whether they are there (served_records).
+        let records: Vec<Option<Value>> = served_records(&ch.records)
             .iter()
             .take(127)
             .map(|r| {
@@ -1528,6 +1540,14 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
             }
             empty_response(req.id)
         }
+        // buying, wearing, dismantling (crate::trade); the caller then pushes the profile and the peer view
+        id @ (crate::trade::BUY | crate::trade::EQUIP | crate::trade::UNEQUIP | crate::trade::ACTION) => {
+            match crate::trade::answer(id, req.body.as_ref().unwrap_or(&Struct(vec![]))) {
+                Ok(said) => tracing::info!("trade: {said}"),
+                Err(e) => tracing::warn!("trade: {id:#x}: {e}"),
+            }
+            empty_response(id)
+        }
         // a world drop picked up (crate::loot); the caller then pushes the profile and the peer view
         crate::loot::CLAIM => response(crate::loot::CLAIM, &crate::loot::answer(req.body.as_ref())),
         id => empty_response(id),
@@ -1587,7 +1607,7 @@ mod tests {
         let inv = show(c[3].as_ref().unwrap());
         let free = "{-1}, ".repeat(40);
         assert!(inv.starts_with(&format!("{{1, [{free}{{713, {}, 1}}, {{-1}}", crate::account::FIRST_ITEM_ID)), "{inv}");
-        assert!(show(c[8].as_ref().unwrap()).starts_with("{1, [{0, 0, 0, 117}"), "{}", show(c[8].as_ref().unwrap()));
+        assert!(show(c[8].as_ref().unwrap()).starts_with("{2, [{0, 0, 0, 117}, {0, 0, 0, 118}"), "{}", show(c[8].as_ref().unwrap()));
         assert!(show(c[17].as_ref().unwrap()).starts_with("{1, 0,"), "{}", show(c[17].as_ref().unwrap()));
         let items: Vec<&Object> = profile.objects.iter().filter(|o| o.ty == crate::gear::TYPE_ITEM).collect();
         assert_eq!(items.len(), 1);
