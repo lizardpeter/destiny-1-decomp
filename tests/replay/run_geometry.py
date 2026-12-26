@@ -16,6 +16,8 @@ STRESS_CASES = {
     "mesh_visibility": 100_000,
     "bone_chain": 100_000,
     "object_bounds": 500_000,
+    "sphere_segment": 500_000,
+    "compose": 1_000_000,
 }
 
 
