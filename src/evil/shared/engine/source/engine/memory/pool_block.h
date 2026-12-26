@@ -8,7 +8,9 @@ namespace d1::engine::cortex {
 struct Block {
     uint8_t unknown[0x30];
     uint8_t* base;
-    uint8_t unknown_38[0x18];
+    using Moved = D1_GAME_ABI void(uint32_t, uint64_t, uint64_t, uint64_t);
+    Moved* moved;  // index heap relocation callback, 000b1700
+    uint8_t unknown_40[0x10];
     uint64_t bytes, used, peak;
     uint8_t ready;
     uint8_t unknown_69[3];
@@ -18,6 +20,7 @@ struct Block {
     uint8_t unknown_78[8];
 };
 static_assert(offsetof(Block, base) == 0x30 && offsetof(Block, bytes) == 0x50);
+static_assert(offsetof(Block, moved) == 0x38);
 static_assert(offsetof(Block, used) == 0x58 && offsetof(Block, peak) == 0x60);
 static_assert(offsetof(Block, ready) == 0x68 && offsetof(Block, kind) == 0x6c);
 static_assert(offsetof(Block, access) == 0x74 && sizeof(Block) == 0x80);

@@ -76,7 +76,7 @@ void run(int which, uint64_t seed, void* f) {
     image_global<uint8_t>(kMemoryReady) = next() % 8 ? 0 : 1;
     auto& l = image_global<TidyListeners>(kTidyListeners);
     l.count = int32_t(next() % 5) - 1;
-    ABI void (*const told[])(int32_t) = {s_told<0>, s_told<1>, s_told<2>};
+    const TidyListeners::Listener told[] = {s_told<0>, s_told<1>, s_told<2>};
     std::memcpy(static_cast<void*>(l.told), told, sizeof told);
     MemorySizes sizes;
     for (size_t i = 0; i < sizeof sizes; ++i) reinterpret_cast<uint8_t*>(&sizes)[i] = uint8_t(next() >> 5);

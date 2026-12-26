@@ -28,11 +28,11 @@ struct BlockHeap {
     uint8_t made;  // +0x00
     uint8_t pad_01[7];
     uint8_t heap[0x10];  // +0x08: its memory and size (000b4f30)
-    uint64_t room;       // +0x18
-    uint64_t used;       // +0x20
-    uint8_t unknown_28[0x1a0];
+    uint64_t peak;       // +0x18: maximum reported by heap_handle_used
+    uint64_t used[53];   // +0x20: usable bytes by allocation ID (01009cb0)
     uint64_t mutex;  // +0x1c8
 };
+static_assert(offsetof(BlockHeap, peak) == 0x18 && offsetof(BlockHeap, used) == 0x20);
 static_assert(sizeof(BlockHeap) == 0x1d0 && offsetof(BlockHeap, mutex) == 0x1c8);
 constexpr uint64_t kMainBlockHeap = 0x01afa180, kScratchBlockHeap = 0x01afa350;
 
@@ -99,8 +99,8 @@ void block_heap_make_with(BlockHeap& h, uint64_t bytes, uint64_t name, Make make
     h.made = 1;
     game_function<D1_GAME_ABI void(void*, uint64_t, const char*)>(0x000b4f30)(h.heap, bytes, &image_global<const char>(name));
     const auto exists = game_function<D1_GAME_ABI bool(void*)>(0x000b4f80);
-    h.room = exists(h.heap) ? game_function<D1_GAME_ABI uint64_t(void*)>(0x000b4f90)(h.heap) : 0;
-    h.used = 0;
+    h.peak = exists(h.heap) ? game_function<D1_GAME_ABI uint64_t(void*)>(0x000b4f90)(h.heap) : 0;
+    h.used[0] = 0;  // 000b4b7c and 000b4c8c clear just the first counter.
     make(&h.mutex);
     exists(h.heap);
 }

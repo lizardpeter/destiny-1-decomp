@@ -54,8 +54,13 @@ def compare(mem, lib):
         ids = list(range(cap - reserved))
         rng.shuffle(ids)
         start = len(ids) if exhausted else rng.randrange(1, len(ids))
-        split = rng.randint(start, len(ids))
+        # Only the large arenas can safely exercise the 0xffff stores. A random
+        # split at len(ids) would also exhaust a 64-slot pool.
+        split = len(ids) if exhausted else rng.randrange(start, len(ids))
         src, dst, free = ids[:start], ids[start:split], ids[split:]
+
+        if not free and slots <= END:
+            raise AssertionError("exhausted trial needs storage for the sentinel")
 
         def chain(offset, items):
             struct.pack_into("<HHI", buf, offset, items[0] if items else END, items[-1] if items else END, len(items))

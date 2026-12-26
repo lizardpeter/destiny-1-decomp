@@ -222,4 +222,73 @@ D1_FAITHFUL(000733a0, bitstream_spill);
 
 D1_GAME_ABI bool bitstream_read_bit(Bitstream* s) { return read(*s, 1, false) != 0; }
 D1_FAITHFUL(00073430, bitstream_read_bit);
+
+// Block operations. Full words are transferred in big-endian order. At a partial
+// byte boundary only the high bits participate and the rest of a read is zeroed.
+D1_GAME_ABI void bitstream_write_buffer(Bitstream* s, const uint8_t* src, uint32_t bits) {
+    auto& c = s->cursor;
+    while (bits >= 64) {
+        uint64_t value;
+        std::memcpy(&value, src, sizeof(value));
+        value = __builtin_bswap64(value);
+        if (c.used) {
+            spill(*s, value, 64);
+        } else {
+            c.position += 64;
+            c.used = 64;
+            c.window = value;
+        }
+        src += 8;
+        bits -= 64;
+    }
+    if (bits == 0) return;
+    uint64_t tail = 0;
+    for (uint32_t i = 0; i < bits / 8; ++i) tail = (tail << 8) | *src++;
+    if (const unsigned n = bits & 7) tail = (tail << n) | (*src >> (8 - n));
+    if (64 - c.used < bits) {
+        spill(*s, tail, bits);
+    } else {
+        c.position += bits;
+        c.used += bits;
+        c.window = (c.window << bits) | tail;
+    }
+}
+D1_FAITHFUL(00072e30, bitstream_write_buffer);
+
+D1_GAME_ABI void bitstream_read_buffer(Bitstream* s, uint8_t* dest, uint32_t bits) {
+    using Read = D1_GAME_ABI uint64_t(Bitstream*, uint32_t);
+    while (bits >= 64) {
+        const auto value = __builtin_bswap64(game_function<Read>(0x00073170)(s, 64));
+        std::memcpy(dest, &value, sizeof(value));
+        dest += 8;
+        bits -= 64;
+    }
+    if (bits == 0) return;
+    auto tail = game_function<Read>(0x00073170)(s, bits) << (64 - bits);
+    for (unsigned i = 0; i < (bits + 7) / 8; ++i) {
+        *dest++ = uint8_t(tail >> 56);
+        tail <<= 8;
+    }
+}
+D1_FAITHFUL(000730b0, bitstream_read_buffer);
+
+D1_GAME_ABI void bitstream_append(Bitstream* s, const Bitstream* src) {
+    using Write = D1_GAME_ABI void(Bitstream*, const uint8_t*, uint32_t);
+    game_function<Write>(0x00072e30)(s, src->data, src->cursor.transferred);
+    s->counters[0] += src->counters[0];
+    s->counters[1] += src->counters[1];
+}
+D1_FAITHFUL(00073260, bitstream_append);
+
+D1_GAME_ABI void bitstream_skip(Bitstream* s, int32_t bits) {
+    using Read = D1_GAME_ABI uint64_t(Bitstream*, uint32_t);
+    // The scratch bytes never leave the stack. Keep the call boundaries, since
+    // they determine the window's exact state after an exhausted read.
+    while (bits > 0) {
+        const auto n = bits > 32 ? 32 : bits;
+        game_function<Read>(0x00073170)(s, uint32_t(n));
+        bits -= n;
+    }
+}
+D1_FAITHFUL(000732b0, bitstream_skip);
 }  // namespace d1::engine

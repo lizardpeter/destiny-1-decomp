@@ -2,25 +2,12 @@
 // Proposed path and names; tests/replay/verify_pool_containers.py.
 #include <cstring>
 
+#include "index_heap.h"
 #include "memory_pool.h"
+#include "slot_array.h"
 
 namespace d1::engine::cortex {
 namespace {
-struct SlotBlock {
-    Block block;
-    uint8_t slots[0x20];  // constructed by 00076970
-};
-struct IndexSetup {
-    Block block;
-    uint8_t unknown_80[0x44];
-    uint8_t wide_header, unknown_c5, flag_c6, flag_c7;
-    uint8_t unknown_c8[0x20];
-    VirtualRegion region;
-};
-static_assert(offsetof(SlotBlock, slots) == 0x80);
-static_assert(offsetof(IndexSetup, wide_header) == 0xc4 && offsetof(IndexSetup, flag_c6) == 0xc6);
-static_assert(offsetof(IndexSetup, flag_c7) == 0xc7 && offsetof(IndexSetup, region) == 0xe8);
-
 void lock() { game_function<D1_GAME_ABI void()>(0x000b2a50)(); }
 void unlock() { game_function<D1_GAME_ABI void()>(0x000b2a60)(); }
 uint64_t rounded(uint64_t bytes) { return (bytes + 127) & ~uint64_t(127); }
@@ -48,10 +35,10 @@ uint16_t make_slots(uint32_t kind, uint32_t access, uint64_t stride, uint32_t co
     if (r.base && r.block) {
         r.init(kind, access, bytes, id, name);
         auto& slots = reinterpret_cast<SlotBlock*>(r.block)->slots;
-        std::memset(slots, 0, sizeof(slots));
+        std::memset(&slots, 0, sizeof(slots));
         // B0309: the backing uses the entire count but 00076970 stores only its low word.
         game_function<D1_GAME_ABI void(void*, uint32_t, uint32_t, uint16_t, void*, void*, uint64_t, uint8_t)>(
-            0x00076970)(slots, uint32_t(stride), 0, uint16_t(count), r.base, nullptr, 0, 1);
+            0x00076970)(&slots, uint32_t(stride), 0, uint16_t(count), r.base, nullptr, 0, 1);
         r.block->ready = 1;
     }
     unlock();
@@ -87,7 +74,7 @@ D1_FAITHFUL(000b0730, pool_make_slots);
 D1_GAME_ABI uint8_t pool_destroy_slots(uint16_t index) {
     lock();
     auto* b = block_table().item<SlotBlock>(index);
-    game_function<D1_GAME_ABI void(void*)>(0x00075860)(b->slots);
+    game_function<D1_GAME_ABI void(void*)>(0x00075860)(&b->slots);
     return finish(&b->block, index);
 }
 D1_FAITHFUL(000b0850, pool_destroy_slots);
@@ -129,12 +116,12 @@ D1_GAME_ABI uint16_t pool_make_index_heap(uint32_t access, uint64_t size, uint32
     Reservation r(access, bytes, id, name);
     if (r.block && r.base) {
         r.init(3, access, bytes, id, name);
-        auto* b = reinterpret_cast<IndexSetup*>(r.block);
+        auto* b = reinterpret_cast<IndexHeap*>(r.block);
         b->wide_header = 0;
         b->block.ready = 1;
-        b->flag_c6 = 1;
-        b->flag_c7 = 0;
-        game_function<D1_GAME_ABI void(IndexSetup*)>(0x000affc0)(b);
+        b->immediate_free = 1;
+        b->grow = 0;
+        game_function<D1_GAME_ABI void(IndexHeap*)>(0x000affc0)(b);
     }
     unlock();
     return r.index;
@@ -149,7 +136,7 @@ D1_FAITHFUL(000b23c0, pool_destroy_index_heap);
 
 D1_GAME_ABI uint8_t pool_destroy_region_heap(uint16_t index) {
     lock();
-    game_function<decltype(region_clear)>(0x000b4750)(&block_table().item<IndexSetup>(index)->region);
+    game_function<decltype(region_clear)>(0x000b4750)(&block_table().item<IndexHeap>(index)->region);
     game_function<D1_GAME_ABI void(Block*)>(0x000af380)(block_table().item<Block>(index));
     const auto ok = game_function<D1_GAME_ABI uint8_t(uint64_t, IndexChain*)>(0x000b35b0)(index, nullptr);
     unlock();

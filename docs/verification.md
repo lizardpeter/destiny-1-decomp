@@ -61,7 +61,7 @@ python3 tests/replay/verify_vector_geometry.py "$eboot"
 - Geometry tests compare the returned bits, including all four lanes for vector results, and check that
   the input bytes are unchanged. They include subnormals, signed zero, infinities and NaNs.
 
-The container tests share `index_list_probe.cpp`. The sparse bitset suite uses the original
+The list, bitstream and stack tests share `index_list_probe.cpp`. The sparse bitset suite uses the original
 list operations to isolate the page logic. The bitstream suite checks the entire descriptor
 and buffer as the cursor and width each range from zero to 64. The case conversion tests
 repeat callers after installing both reconstructed wide-character mappings.
@@ -70,6 +70,26 @@ The memory and input tests isolate external calls with deterministic stand-ins a
 the arguments, order and state at those calls. The math suites compare floating-point bits
 and include alias cases where outputs occupy the same memory as inputs. Treat the individual
 suite result as evidence only for the functions listed in its `FUNCTIONS` table.
+
+### Shared code and call boundaries
+
+`verify_constant_initializers.py` covers one math initializer emitted at many addresses.
+It adjusts only the twenty RIP-relative displacements and checks the full 321-byte body
+of each entry against `000790d0`. It executes every original entry against the same C++
+implementation with both uniform and mixed guard states. The reference also covers all
+1,024 guard combinations. The status table counts executable addresses, so those rows
+represent one recovered algorithm.
+
+`verify_tagged_stack.py` compares complete buffers before mixing original and rebuilt
+operations on one stack. Four threads push, then four threads pop. The test checks the
+generation, the count and the identity of every node. It keeps node storage alive for
+both phases and does not test concurrent reclamation.
+
+`verify_ring_buffer.py` checks both directions of a wrapped transfer, including copy
+arguments and the untouched parts of the arena. The file submission, device and ring
+tests use controlled callbacks for queue operations and I/O. They establish the state
+transitions and call order for the covered inputs. They do not measure disk throughput
+or demonstrate that the game boots.
 
 ## Faithful and enhanced
 

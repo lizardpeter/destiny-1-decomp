@@ -1,42 +1,16 @@
 // Single-precision transforms, stored as a uniform scale, three columns and a translation.
 // Names and source path are proposals. The scalar instructions have no alignment requirement.
-#include <cstddef>
+#include "affine_types.h"
 
 #include "d1/image.h"
 
 namespace d1 {
 namespace {
 
-struct Triple {
-    float x, y, z;
-};
-
-struct Basis {
-    Triple first, second, third;
-};
-
-struct Transform {
-    float scale;
-    Basis basis;
-    Triple translation;
-};
-
-static_assert(sizeof(Triple) == 12 && offsetof(Triple, y) == 4 && offsetof(Triple, z) == 8);
-static_assert(sizeof(Basis) == 36 && offsetof(Basis, second) == 12 && offsetof(Basis, third) == 24);
-static_assert(sizeof(Transform) == 52 && offsetof(Transform, basis) == 4 && offsetof(Transform, translation) == 40);
+using namespace affine;
 
 Triple cross(Triple a, Triple b) {
     return {a.y * b.z - b.y * a.z, b.x * a.z - a.x * b.z, a.x * b.y - a.y * b.x};
-}
-
-float dot(Triple a, Triple b) {
-    return (a.x * b.x + a.y * b.y) + a.z * b.z;
-}
-
-Triple apply(const Basis& m, Triple v) {
-    return {(v.x * m.first.x + v.y * m.second.x) + v.z * m.third.x,
-            (v.x * m.first.y + v.y * m.second.y) + v.z * m.third.y,
-            (v.x * m.first.z + v.y * m.second.z) + v.z * m.third.z};
 }
 
 void set_axes(Basis& m, const Triple* first, const Triple* third) {
