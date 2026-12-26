@@ -15,7 +15,7 @@ def benchmark(lib, fn, occlusion):
     samples = (C.c_uint64 * (2 * cases))()
     lib.bench_filter.argtypes = [C.c_void_p, C.c_bool, C.c_int, C.c_uint, C.c_uint, C.c_uint, C.POINTER(C.c_uint64)]
     lib.bench_filter.restype = None
-    for size in (8, 32, 64, 230, 2048):
+    for size in (4, 8, 12, 16, 23, 24, 31, 32, 40, 63, 64, 230, 2048):
         for i, pattern in enumerate(("sequential", "tiny", "random")):
             lib.bench_filter(fn, occlusion, size, i, cases, repeats, samples)
             before, after = samples[:cases], samples[cases:]
