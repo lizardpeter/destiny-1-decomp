@@ -16,19 +16,21 @@ constexpr int32_t kMostPlanes = 22;  // the 6 of the camera and 16 of the caller
 // A camera made ready for a query (00f57de0): its planes, and which corner of a box is farthest along each.
 struct alignas(16) CullCamera {
     float to_clip[4][4];                  // +0x000
-    float unknown_040[4][4];              // +0x040 (an identity until 00f57de0)
+    float clip_columns[4][4];              // +0x040 (an identity until 00f57de0)
     float planes[kMostPlanes][4];         // +0x080
     float test_planes[kMostPlanes][4];    // +0x1e0 the same again, what the tests read
     uint32_t farther[kMostPlanes][4];     // +0x340 per component all ones where the plane is above 0: the box's maximum
     float eye[3];                         // +0x4a0
     int32_t plane_count;                  // +0x4ac
-    uint8_t unknown_4b0[0x24];
+    uint8_t unknown_4b0[0x10];
+    float expansion[4];                   // +0x4c0 padding for occlusion tests
+    uint8_t unknown_4d0[4];
     int32_t order[kMostPlanes];           // +0x4d4 the planes in the order they are tested
     uint8_t unknown_52c[4];
     float bounds_min[4];                  // +0x530 of what the camera sees (or everything)
     float bounds_max[4];                  // +0x540
     uint8_t unknown_550[0x20];
-    int32_t unknown_570[4];
+    int32_t clip_bounds[4];
     uint8_t unknown_580[0x10];
 };
 static_assert(sizeof(CullCamera) == 0x590);
@@ -38,7 +40,7 @@ static_assert(offsetof(CullCamera, farther) == 0x340);
 static_assert(offsetof(CullCamera, plane_count) == 0x4ac);
 static_assert(offsetof(CullCamera, order) == 0x4d4);
 static_assert(offsetof(CullCamera, bounds_min) == 0x530);
-static_assert(offsetof(CullCamera, unknown_570) == 0x570);
+static_assert(offsetof(CullCamera, clip_bounds) == 0x570);
 
 struct ObjectBox { float min[3], max[3]; };
 // What a point's distance to an object is measured to, and the squared distances the object is drawn between.

@@ -13,25 +13,35 @@ BASE = "evil/shared/engine/source/engine/gfx/"
 
 def check_jobs(lib, image, install, bench):
     lib.prepare_job.argtypes = [C.c_uint, C.c_int]
-    lib.prepare_job.restype = None
+    lib.prepare_job.restype = C.c_uint
+    lib.active_query.restype = C.c_void_p
     lib.measure_job.argtypes = [C.c_bool, C.c_uint]
     lib.measure_job.restype = C.c_double
     va = 0x0083d2c0
     original = bytes(image.view[va:va+12])
-    for layout in range(5):
+    query = 0x00f52740
+    old = bytes(image.view[query:query+12])
+    for layout in range(8):
         times = [[], []]
         for seed in range(41):
-            lib.prepare_job(seed, layout)
+            passed = lib.prepare_job(seed, layout)
+            if (layout == 5 and passed != 512) or (layout == 6 and passed) or (layout == 7 and not 0 < passed < 512):
+                raise AssertionError(f"unexpected occlusion {layout=} {passed=}")
             for side in (seed % 2, 1 - seed % 2):
-                if side:
+                # For live depth, isolate the effect of the new query. Both
+                # timed paths use the existing enhanced record filter and walk.
+                if side or layout >= 5:
                     install(va)
+                    if side and layout >= 5:
+                        image.view[query:query+12] = b"\x48\xb8" + struct.pack("<Q", lib.active_query()) + b"\xff\xe0"
                 try:
-                    t = lib.measure_job(side, 80 if bench else 0)
+                    t = lib.measure_job(side or layout >= 5, 80 if bench else 0)
                     if t < 0:
                         raise AssertionError(f"job {seed=} {layout=} {side=} differs")
                     times[side].append(t)
                 finally:
                     image.view[va:va+12] = original
+                    image.view[query:query+12] = old
         if bench:
             ratio = median(a / b for a, b in zip(*times))
             print(f"job {layout=} {median(times[0]):.3f} -> {median(times[1]):.3f} us {ratio:.3f}x", flush=True)
@@ -52,9 +62,13 @@ def benchmark(lib):
 def main(eboot, bench=False):
     files = [prefix + BASE + name + ".cpp" for name in ("visibility_records", "packed_bounds", "visibility_append")
              for prefix in ("", "../enhanced/")]
+    files.append("../enhanced/external_libraries/umbra/occlusion.cpp")
     with replay.tempdir() as tmp, replay.map_image(eboot) as image:
         lib = replay.build("visibility_records_probe.cpp", tmp, files)
         guard = C.c_uint64(188)
+        limits = (C.c_float * 20)()
+        limits[8] = 2**-23
+        struct.pack_into("<Q", image.view, 0x1a1ffa8, C.addressof(limits))
         struct.pack_into("<Q", image.view, 0x1a1f100, C.addressof(guard))
         lib.filter_target.argtypes = [C.c_uint]
         lib.filter_target.restype = C.c_void_p

@@ -51,7 +51,9 @@ on Linux. The standard replay runs three sets of 10,000 spans and
 2. Bind the same enhanced packed test and insertion functions into the
    executable. Compare both loops, then compare 205 three-span jobs with
    the original and enhanced filter entry points. Check the entire job
-   output and guarded item allocation before timing.
+   output and guarded item allocation before timing. Another 123 jobs
+   hold the filter constant and switch the [active depth query](occlusion.md).
+   The original entry lookup resolves a valid handle through a small pool.
 3. Supply deterministic entry liveness and extra-count results, record
    every occlusion box and channel call, and exercise both outcomes of
    occlusion. Verify event order, box coordinate bits, list headers,

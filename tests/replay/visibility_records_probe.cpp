@@ -1,6 +1,7 @@
 // Differential replay for 0083d2c0. Keep the real item lists, mask updates,
 // bounds test and camera lookup in the loop, including rejected insertions.
 #include "engine/gfx/visibility_records.h"
+#include "external_libraries/umbra/occlusion.h"
 #include <algorithm>
 #include <bit>
 #include <ctime>
@@ -305,6 +306,32 @@ struct JobFixture {
             plane = _mm_setr_ps(0, 0, 0, 9);
             plane[j/2] = j & 1 ? -1.f : 1.f;
         }
+        if (layout >= 5) {
+            // Entry zero resolves through a one-element pool in 008387f0.
+            static uint8_t object[32]{}, pool[64]{};
+            static auto* descriptor = pool;
+            put(pool + 0x10, object);
+            put(pool + 0x30, uint32_t(sizeof object));
+            d1::image_global<uint8_t**>(0x01a238a0) = &descriptor;
+            scene.entry = 0;
+            static umbra::occlusion::Buffer depth;
+            depth.active = 1;
+            auto& camera = depth.camera;
+            camera.clip_bounds[2] = camera.clip_bounds[3] = 64;
+            for (int k = 0; k < 4; ++k)
+                camera.to_clip[k][k] = camera.clip_columns[k][k] = k < 2 ? .1f : 1.f;
+            camera.farther[0][2] = ~0u;
+            for (auto& tile : depth.tiles)
+                for (float& z : tile.z) z = layout == 5 ? 1.f : layout == 6 ? .05f : .5f;
+            for (auto& record : s.data) {
+                record.displacement *= .01f;
+                record.bounds.sphere[0] *= .5f;
+                record.bounds.sphere[1] *= .5f;
+                record.bounds.sphere[2] = .25f + (rng() % 512) / 1024.f;
+                record.bounds.extents = _mm_set1_ps(.125f);
+            }
+            initial.occlusion = &depth;
+        }
         initial.flags = 0;
         initial.layers = s.layers;
         initial.channels = s.channels;
@@ -321,13 +348,18 @@ JobFixture& fixture() {
 }
 }  // namespace
 
-extern "C" void prepare_job(unsigned seed, int layout) {
+extern "C" const void* active_query() {
+    return reinterpret_cast<const void*>(implementation<Occlusion>(0x00f52740, true));
+}
+
+extern "C" unsigned prepare_job(unsigned seed, int layout) {
     auto& f = fixture();
     f.prepare(seed, layout);
     f.reset();
     d1::game_function<Walk>(0x0083ceb0)(&f.scene, &f.job, nullptr);
     f.expected = f.job;
     f.expected_items = f.s.items;
+    return f.job.passed;
 }
 
 extern "C" double measure_job(bool enhanced, unsigned repeats) {

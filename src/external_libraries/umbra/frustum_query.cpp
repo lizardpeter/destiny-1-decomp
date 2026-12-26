@@ -80,10 +80,10 @@ uint32_t query_frustum_with(float distance, const Query* query, uint32_t flags, 
         if (uint32_t(parts) - 1u <= 15u && part >= 0 && part < parts) {
             CullCamera c;
             const auto identity = game_function<D1_GAME_ABI void(float (*)[4])>(0x00f65ff0);
-            identity(c.to_clip), identity(c.unknown_040);
+            identity(c.to_clip), identity(c.clip_columns);
             std::memset(c.planes, 0, sizeof c.planes);
             for (float& e : c.eye) e = 0;
-            for (int32_t& u : c.unknown_570) u = 0;
+            for (int32_t& u : c.clip_bounds) u = 0;
             game_function<D1_GAME_ABI void(float, CullCamera*, const void*, int32_t, int32_t)>(0x00f57de0)(distance, &c, aligned(camera, 4), part, parts);
             if (flags & 0x200) game_function<D1_GAME_ABI void(QueryScope*, const CullCamera*)>(0x00f56cb0)(&scope, &c);
             QueryOutput output;
