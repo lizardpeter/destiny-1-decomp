@@ -1,5 +1,6 @@
 """Run the geometry replay suites in separate processes, optionally with larger workloads."""
 import argparse
+import ctypes as C
 import importlib
 from pathlib import Path
 import subprocess
@@ -7,8 +8,11 @@ import sys
 
 import replay
 
+MODES = {"gradual": 0, "daz": 0x40, "ftz": 0x8000, "both": 0x8040}
+
 STRESS_CASES = {
     "frustum_query": 500_000,
+    "visibility_append": 200_000,
     "mesh_draw": 100_000,
     "object_draw": 500_000,
     "havok_transform": 1_000_000,
@@ -20,8 +24,11 @@ STRESS_CASES = {
     "compose": 1_000_000,
     "polygon_batch": 50_000,
     "sphere_nine": 300_000,
+    "packed_render_bounds": 500_000,
     "render_bounds": 500_000,
+    "havok_transformed_hull": 65_536,
     "havok_convex": 500_000,
+    "world_bones": 100_000,
     "bone_remap": 100_000,
 }
 
@@ -31,11 +38,22 @@ def main():
     parser.add_argument("eboot", type=Path)
     parser.add_argument("--stress", action="store_true", help="use larger case counts")
     parser.add_argument("--o3", action="store_true", help="compile probes at -O3 instead of -O2")
+    parser.add_argument("--cxx", choices=("clang++", "g++"), help="select the replay compiler")
+    parser.add_argument("--denormals", choices=MODES, help="initial MXCSR mode in each worker")
     parser.add_argument("--only", choices=STRESS_CASES)
     args = parser.parse_args()
     if args.only:
         if args.o3:
             replay.OPTIMIZATION = "-O3"
+        replay.CXX = args.cxx
+        if args.denormals:
+            with replay.tempdir() as tmp:
+                mode = replay.build("geometry_mode.cpp", tmp)
+                mode.geometry_denormals.argtypes = [C.c_uint]
+                mode.geometry_denormals.restype = C.c_uint
+                bits = MODES[args.denormals]
+                if mode.geometry_denormals(bits) != bits:
+                    raise RuntimeError(f"cannot select {args.denormals}")
         suite = importlib.import_module("verify_" + args.only)
         if args.stress:
             suite.CASES = STRESS_CASES[args.only]

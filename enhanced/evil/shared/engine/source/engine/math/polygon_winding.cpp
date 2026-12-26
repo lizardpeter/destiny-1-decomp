@@ -1,6 +1,7 @@
 // P0165. Keep the original four result lanes, using the upper half of an AVX2
 // vector for the next edge. The closing edge still goes first.
 #include "d1/image.h"
+#include "engine/math/ordered.h"
 #include <immintrin.h>
 
 namespace d1 {
@@ -23,7 +24,8 @@ POLY_INLINE V winding(const V* point, const V* vertices, int count, const V* tol
         const V step = table(mask_va + 16);
         const Pair p = _mm256_and_ps(both(*point), mask);
         const Pair margin = with_margin ? both(*tolerance) : zero;
-        const Pair upper = _mm256_add_ps(y(p), margin);
+        // P0180. Keep the addition even for a zero margin, as FTZ can affect the result.
+        const Pair upper = engine::ordered::add(y(p), margin);
         const Pair lower = with_margin ? _mm256_sub_ps(y(p), margin) : y(p);
         const Pair margin2 = _mm256_mul_ps(margin, margin);
         const Pair sign = both(table(0x01ac6380)), limit = both(table(0x01ac6330));

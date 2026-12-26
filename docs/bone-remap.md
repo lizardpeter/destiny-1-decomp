@@ -2,7 +2,7 @@
 
 The function table at `01919b00` is registered at `00357793`–`003577fd`
 with 31 entries. The relocation at `01919c08` points to `00319f90`. Its
-record carries the same key (`3785594c`) as the neighboring root operation
+record carries the same key (`3785594c`) as the neighboring [world pose provider](world-bones.md)
 `003197a0` and the other bone provider `0031dad0`. The proposed name
 `remap_bones` describes what the code at `00319f90` does. The exact set of
 components that select this provider in gameplay is unknown.

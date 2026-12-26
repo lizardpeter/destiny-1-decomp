@@ -44,6 +44,7 @@ def main(eboot, bench=False):
         if not lib.math_entry(0x93220):
             raise AssertionError("missing or duplicate strided polygon override")
         calls = compare(lib, image)
+        winding.check_boundary(lib, image)
         image[0x1ac6380:0x1ac6390] = struct.pack("<4f", *([-1.] * 4))
         image[0x1ac6320:0x1ac6330] = struct.pack("<4f", *([1e-5] * 4))
         image[0x1ac6330:0x1ac6340] = struct.pack("<4f", *([1e-10] * 4))

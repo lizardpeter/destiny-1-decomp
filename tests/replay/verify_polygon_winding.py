@@ -77,6 +77,32 @@ def compare(lib, image):
     return test.calls * 3
 
 
+def check_boundary(lib, image):
+    # A triangle with a subnormal endpoint distinguishes FTZ from DAZ.
+    lib.winding_boundary.argtypes = [P, C.c_uint]
+    lib.winding_boundary.restype = C.c_int
+    va = 0xa3cc0
+    entry = lib.math_entry(va)
+    if not entry:
+        raise AssertionError("missing winding mask")
+    regions = [(0x16122e0, 0x1612300), (0x1ac6320, 0x1ac6330)]
+    saved = [bytes(image[a:b]) for a, b in regions]
+    try:
+        image[0x16122e0:0x1612300] = struct.pack("<4I4f", 0xffffffff, 0xffffffff, 0xffffffff, 0, 1., 1., 1., 1.)
+        image[0x1ac6320:0x1ac6330] = struct.pack("<4f", *([1.e-5] * 4))
+        results = set()
+        for mode in (0, 0x40, 0x8000, 0x8040):
+            want = lib.winding_boundary(image.addr + va, mode)
+            results.add(want)
+            if lib.winding_boundary(entry, mode) != want:
+                raise AssertionError(f"winding boundary differs under MXCSR mode {mode:#x}")
+        if len(results) < 2:
+            raise AssertionError("boundary fixture did not distinguish denormal modes")
+    finally:
+        for (a, b), data in zip(regions, saved):
+            image[a:b] = data
+
+
 def main(eboot):
     with replay.tempdir() as tmp, replay.map_image(eboot) as image:
         lib = replay.build("polygon_winding_probe.cpp", tmp, ["evil/shared/engine/source/engine/math/polygon_winding.cpp",
@@ -84,6 +110,7 @@ def main(eboot):
         regions = [(0x16122e0, 0x1612330), (0x1612400, 0x1612450), (0x1ac62b0, 0x1ac6390)]
         before = [bytes(image[a:b]) for a, b in regions]
         calls = compare(lib, image)
+        check_boundary(lib, image)
         if before != [bytes(image[a:b]) for a, b in regions]:
             raise AssertionError("polygon data changed")
         try:

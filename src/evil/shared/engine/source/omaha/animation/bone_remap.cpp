@@ -3,23 +3,6 @@
 #include "bone_math.h"
 
 namespace d1::omaha {
-namespace {
-__attribute__((target("avx"))) Pose inverse(Pose t) {
-    const V xyz = image_global<V>(0x0162a710), one = image_global<V>(0x0162a720);
-    const V half = image_global<V>(0x01ac63c0), w = image_global<V>(0x01ac62b0);
-    const V zero = _mm_setzero_ps(), q = select(w, _mm_sub_ps(zero, t.rotation), t.rotation);
-    const V p = _mm_and_ps(t.position_scale, xyz), products = mul(p, q);
-    const V dot = add(shuffle<0xaa>(products), add(shuffle<0>(products), shuffle<0x55>(products)));
-    const V cross = _mm_sub_ps(mul(shuffle<0xd2>(p), shuffle<0xc9>(q)),
-                               mul(shuffle<0xc9>(p), shuffle<0xd2>(q)));
-    const V qw = shuffle<0xff>(q);
-    const V along = mul(p, _mm_sub_ps(mul(qw, qw), half));
-    const V turn = add(mul(qw, cross), add(along, mul(q, dot)));
-    const V scale = _mm_div_ps(one, shuffle<0xff>(t.position_scale));
-    const V moved = mul(_mm_sub_ps(zero, scale), _mm_and_ps(add(turn, turn), xyz));
-    return {q, select(w, scale, _mm_and_ps(moved, xyz))};
-}
-}  // namespace
 
 __attribute__((target("avx"))) D1_GAME_ABI bool remap_bones(
         const MappedPose* pose, const BoneRange* range, uint32_t, Transform* out) {

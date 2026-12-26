@@ -28,6 +28,7 @@ IMAGE_BASE = 0x800000000
 
 # The geometry stress runner sets this in its isolated worker processes.
 OPTIMIZATION = "-O2"
+CXX = None
 
 _libc = ctypes.CDLL(None, use_errno=True)
 _libc.mmap.restype = ctypes.c_void_p
@@ -148,7 +149,7 @@ def build(probe, out_dir, sources=(), trap_native=False):
     such function the probe does not define is made a trap (ud2), so a case that reaches one fails."""
     out_dir = pathlib.Path(out_dir)
     so = out_dir / (pathlib.Path(probe).stem + ".so")
-    cxx = shutil.which("clang++") or "g++"
+    cxx = CXX or shutil.which("clang++") or "g++"
     flags = ["-std=c++20", OPTIMIZATION, "-ffp-contract=off", "-fPIC", "-Wall", "-Wextra", "-Werror",
              f"-I{ROOT / 'include'}", f"-I{ROOT / 'src'}", f"-I{ROOT / 'native' / 'src'}",
              f"-I{ROOT / 'native' / 'gfx'}"]

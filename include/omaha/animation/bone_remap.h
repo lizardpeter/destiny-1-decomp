@@ -7,13 +7,16 @@ namespace d1::omaha {
 
 struct MappedPose {
     SkeletonRef skeleton;
-    uint8_t unknown_10[0x30];
+    uint8_t unknown_10[0x1c];
+    int32_t object;
+    uint8_t unknown_30[0x10];
     int64_t slots_at;
     uint8_t unknown_48[8];
     int64_t sources_at;
     uint8_t unknown_58[8];
     int64_t poses_at;
 };
+static_assert(offsetof(MappedPose, object) == 0x2c);
 static_assert(offsetof(MappedPose, slots_at) == 0x40 && offsetof(MappedPose, sources_at) == 0x50);
 static_assert(offsetof(MappedPose, poses_at) == 0x60);
 

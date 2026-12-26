@@ -5,18 +5,6 @@
 namespace d1::omaha {
 namespace {
 #define REMAP_AVX2 __attribute__((target("avx2")))
-REMAP_AVX2 __attribute__((always_inline)) inline Pair inverse(Pair t, V half) {
-    const V zero = _mm256_setzero_ps(), q = signed_term(t.q);
-    const V p = _mm256_blend_ps(t.p, zero, 0x88), products = mul(p, q);
-    const V dot = add(shuffle<0xaa>(products), add(shuffle<0>(products), shuffle<0x55>(products)));
-    const V cross = _mm256_sub_ps(mul(shuffle<0xd2>(p), shuffle<0xc9>(q)),
-                                  mul(shuffle<0xc9>(p), shuffle<0xd2>(q)));
-    const V qw = shuffle<0xff>(q);
-    const V along = mul(p, _mm256_sub_ps(mul(qw, qw), half));
-    const V turn = add(mul(qw, cross), add(along, mul(q, dot)));
-    const V scale = _mm256_div_ps(_mm256_set1_ps(1), shuffle<0xff>(t.p));
-    return {q, _mm256_blend_ps(mul(_mm256_sub_ps(zero, scale), add(turn, turn)), scale, 0x88)};
-}
 // A pending remap can span any number of plain copies. As in extraction,
 // the destination belongs to the frame and is separate from the pose.
 struct Job { int i, slot, source; };

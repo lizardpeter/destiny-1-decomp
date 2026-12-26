@@ -79,3 +79,36 @@ do not predict frame time.
 | 256 | 1.59× | 1.59× |
 | 512 | 1.73× | 1.73× |
 | 1024 | 1.85× | 1.83× |
+
+## Through the transformed-shape caller
+
+Run `python3 tests/replay/verify_havok_transformed_hull.py /path/to/ps4-0133.elf --bench`.
+The probe calls the original `00c82520`, which transforms the direction,
+dispatches through the child's `+0x48` slot and transforms the returned
+vertex. These two transforms depend on the child query between them, so
+this test leaves the parent unchanged. Replay supplies the missing vtable
+relocations and switches the hull entry among the executable, faithful
+and enhanced versions. It checks the complete 16-byte results for 4,096
+hulls with 64 directions each. Half the cases nest a second transformed
+shape. A separate in-place half-turn test expects vertex 63 at x = −121.
+Zeroing the enhanced vertex ID failed this check.
+
+The following ratios include a single transformed parent and its hull
+child. Timings use the same CPU, Clang version and flags as above, with
+51 interleaved rounds per run on synthetic inputs. Each row reports the
+median of three runs and their range. The small differences at 52 and
+64 vertices were inconsistent across runs.
+
+| Vertices | Original / enhanced | Range |
+|---:|---:|---:|
+| 4 | 1.02× | 1.02× |
+| 8 | 1.01× | 1.01–1.02× |
+| 16 | 1.03× | 1.02–1.03× |
+| 32 | 1.02× | 1.02–1.03× |
+| 48 | 1.01× | 1.01× |
+| 52 | 1.05× | 0.89–1.06× |
+| 64 | 1.04× | 0.89–1.04× |
+| 128 | 1.19× | 1.05–1.19× |
+| 256 | 1.32× | 1.26–1.35× |
+| 512 | 1.48× | 1.42–1.50× |
+| 1024 | 1.61× | 1.53–1.67× |

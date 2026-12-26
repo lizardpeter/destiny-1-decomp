@@ -56,3 +56,20 @@ constants are −1, 0.00001 and 1e−10 respectively. The prism overlaps in Z.
 Strided containment was about 2% slower for nearby triangle queries. It reached
 1.51–1.53× on nearby 16-vertex polygons. The large prism miss gain includes
 eliminating the redundant retries. No gameplay FPS measurement is implied.
+
+## Subnormal crossing boundary (P0180)
+
+The instruction at `000a3ce2` adds a zero margin to the point's Y coordinate
+for the upper crossing bound. The lower bound uses the input directly.
+With flush-to-zero enabled and denormals-are-zero disabled, a subnormal input
+survives the load but the addition produces zero. Clang 19 could fold the
+addition into a direct comparison in both reconstructions. Both now use the
+ordered add helper.
+
+The focused three-vertex fixture checks all four floating-point modes against
+the original and restores MXCSR afterward. To repeat the larger case that
+exposed the difference, run the following command from the repository root.
+
+```sh
+python3 tests/replay/run_geometry.py "$EBOOT" --only polygon_batch --o3 --stress --cxx clang++ --denormals ftz
+```

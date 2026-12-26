@@ -2,6 +2,7 @@
 #include <xmmintrin.h>
 
 #include "d1/image.h"
+#include "engine/math/ordered.h"
 
 namespace d1 {
 namespace {
@@ -26,7 +27,8 @@ V winding(const V* point, const V* vertices, int count, const V* tolerance, uint
         const V mask = table(mask_va), step = table(mask_va + 16);
         const V p = _mm_and_ps(*point, mask);
         const V margin = WithMargin ? *tolerance : zero;
-        const V upper = _mm_add_ps(y(p), margin);
+        // 000a3ce2 adds even a zero margin. FTZ can change a subnormal upper bound.
+        const V upper = engine::ordered::add(y(p), margin);
         const V lower = WithMargin ? _mm_sub_ps(y(p), margin) : y(p);
         const V margin2 = _mm_mul_ps(margin, margin);
         const V sign = table(0x01ac6380), limit = table(0x01ac6330);

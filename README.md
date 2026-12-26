@@ -21,16 +21,20 @@ The production architecture is native x86-64, Vulkan and host platform services.
 
 ### CPU performance in the enhanced build
 
-The AVX2 paths cover [visibility and distance limits](docs/visibility.md),
-[six-plane bounds](docs/render-bounds.md), [bounding sphere fitting](docs/sphere-nine.md),
-[mesh instance filtering](docs/mesh-draw.md), [visibility flags](docs/mesh-visibility.md),
-[bone interpolation](docs/frame-scheduler.md), [bone remapping](docs/bone-remap.md), [missing poses](docs/bone-chain.md),
-[world object bounds](docs/object-bounds.md), [sphere exits](docs/sphere-segment.md),
-[polygon queries](docs/polygon-batch.md), [camera transforms](docs/transform-composition.md),
-[Havok convex hull queries](docs/havok-convex-vertices.md), [Havok collision transforms](docs/havok-transform.md) and [convex shape
-vertices and spheres](docs/havok-support.md). Each page gives
-the workload and comparison method. The timings measure individual CPU routines.
-The [oriented box experiment](docs/packed-bounds.md) explains why that path stayed unchanged.
+The enhanced build uses AVX2 in the following CPU paths. The linked notes
+give caller evidence, replay commands and timings, including slower cases.
+
+| Area | Measured work |
+|---|---|
+| Visibility | [Frustum and distance tests](docs/visibility.md), [six planes](docs/render-bounds.md), [eight packed planes](docs/packed-render-bounds.md), [list insertion](docs/visibility-append.md) |
+| Rendering | [Mesh draws](docs/mesh-draw.md), [visibility and occlusion flags](docs/mesh-visibility.md), [sphere fitting](docs/sphere-nine.md), [camera transforms](docs/transform-composition.md) |
+| Animation | [Interpolation](docs/frame-scheduler.md), [remapping](docs/bone-remap.md), [missing poses](docs/bone-chain.md), [world poses](docs/world-bones.md) |
+| Havok | [Transform chains](docs/havok-transform.md), [vertices and spheres](docs/havok-support.md), [convex hulls through transformed shapes](docs/havok-convex-vertices.md) |
+| World geometry | [Object bounds](docs/object-bounds.md), [sphere exits](docs/sphere-segment.md), [polygon queries](docs/polygon-batch.md) |
+
+The [oriented box experiment](docs/packed-bounds.md) explains why that path
+stayed unchanged. CPU speedups depend on the workload. For a matched gameplay
+comparison, see [frame timing diagnostics](native/README.md#frame-timing-diagnostics).
 In-game FPS still needs a matched scene and real graphics hardware.
 
 The native CTest suite includes `frustum-loop` and `mesh-flags` without any
@@ -41,4 +45,7 @@ To run the geometry checks on Linux with the pinned executable, use
 `python3 tests/replay/run_geometry.py "$EBOOT"`. Add `--o3 --stress` to
 compile at the release optimization level and use larger randomized suites.
 Use `--only mesh_draw` to run a single suite. The harness prefers Clang++
-when available and otherwise uses G++.
+when available and otherwise uses G++. Select a compiler with `--cxx clang++`
+or `--cxx g++`. To reproduce floating-point edge cases, `--denormals` accepts
+`gradual`, `daz` (zero subnormal inputs), `ftz` (flush subnormal results)
+or `both`. Some probes additionally exercise multiple modes themselves.
