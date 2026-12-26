@@ -872,10 +872,21 @@ bound). No separate Oodle runtime is needed. Tests: `tools/packages/test_package
 Each is answered, then the profile and the peer view are pushed. What is refused is answered alike (no failure status is known) and changes nothing.
 
 - **The sales** are the client's: a vendor definition's list at `+0x28`, 0x70 bytes each (`tools/packages/vendor_sales.py` -> `vendor_sales.tsv`, 8,773
-  sales of 124 vendors): item `+0x3c`, quantity `+0x40`, price list `+0x18`, level sold at `+0x28`, level needed `+0x38`. The unlock expressions at the
-  start of a sale are left to the client. A price is taken from the item's own section (account's or character's), as `0026d6e0` counts it.
+  sales of 124 vendors): item `+0x3c`, quantity `+0x40`, price list `+0x18`, level `+0x28`. The unlock expressions at the
+  start of a sale are left to the client. The level is what the item is sold at; `+0x38` replaces the character level it needs. A price is taken from the item's own section (account's or character's), as `0026d6e0` counts it.
 - **Not made:** sales whose item is in section 19 (311). They stand for a package's contents or a bounty's rewards, which the client does not name.
 - **What a dismantle leaves** was the server's own: the amounts are from D1 Reimagined's capture of the live game (one to three items of each kind);
   an exotic gives the one shard it is known for, a common item nothing.
 - Left: using a stack (`0x192` without an instance: ammo syntheses, packages), selling (`0x387`), refunds (`0x389`), what a vendor offers this week (every
-  sale in the list can be bought, the client greys out some), quality of a bought item (0).
+  sale in the list can be bought, the client greys out some).
+
+**An item's level** (`0026e3d0`, which also makes a vendor's preview): definition `+0x30` leads to {level `+0x00`, quality `+0x08`, a rule
+`+0x0c` for the character level it needs: step, add, most, fixed} (`tools/packages/item_actions.py` -> `item_levels.tsv`). The level given with a sale
+or a drop replaces the definition's. The needed level is `fixed`, or the level down to a multiple of `step`, plus `add`, at most `most` (`00270820`).
+
+**A character's stats** (`item_stats::character_stats`): the stat table's rows of kind (`+0x04`) 0 and 1. Kind 1 is the sum over the worn items. Kind 0, Light, is
+an average: each item times its slot's weight, over the weights of the slots that are open. They come to Bungie.net's numbers for the three imported characters.
+The client is told them in the loadout (member 12) and the active character (member 17).
+
+**A new character** wears its class's first armour and mark, bond or cloak, the Generalist Shell and an emblem (`gear::STARTING_GEAR`), and has the flags its
+creation record names (`+0xe8`, tag `80a63a74`: one of 0xb0 bytes for each class and race).

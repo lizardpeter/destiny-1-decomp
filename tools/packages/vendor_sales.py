@@ -9,7 +9,8 @@ offset at +0x30; elements 0x70 bytes, from 0x10 after the offset). Of an element
 
     +0x18  the price: a list (i64 count, relative offset at +0x20) of 8-byte rows {i32 quantity, i16 item index}
     +0x28  i32, the level it is sold at (0: the item's own)
-    +0x38  i32, the character level the sale needs (0x80000000: none)
+    +0x2c  4 x i32, in place of the item's own rule for the character level it needs to be worn (item_actions.py; 0x80000000:
+           the item's own). Only the last, the level itself, is ever given
     +0x3c  i16, the item index
     +0x40  i32, how many units a purchase gives
 
@@ -24,7 +25,7 @@ Writes (default analysis/ps4-0133/investment/vendor_sales.tsv):
     vendor sale   what a purchase names
     item          the item's index (items.tsv)
     level         +0x28
-    needs         +0x38, 0 for none
+    required      +0x38, 0 for the item's own rule
     quantity      +0x40
     price         item index:quantity, comma-separated
 
@@ -38,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tiger  # noqa: E402
 import vendor_table  # noqa: E402
 
-COLUMNS = ["vendor", "sale", "item", "level", "needs", "quantity", "price"]
+COLUMNS = ["vendor", "sale", "item", "level", "required", "quantity", "price"]
 
 
 def rows(data, at, size):

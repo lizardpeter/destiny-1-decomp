@@ -701,6 +701,13 @@ pub fn characters() -> Vec<crate::account::Character> {
         });
         return crate::account::characters();
     }
+    // One made before the backend gave a new character armour wears none, and has no body in the world (B0358).
+    if list.iter().any(|c| !crate::gear::wears_armour(&c.items)) {
+        let offset = crate::account::id_offset();
+        crate::account::with(|a| (0..a.characters.len()).filter(|&i| !crate::gear::wears_armour(&a.characters[i].items)).collect::<Vec<_>>()
+            .into_iter().for_each(|i| starting_gear(a, offset, i)));
+        return crate::account::characters();
+    }
     list
 }
 
@@ -789,9 +796,9 @@ pub fn dress(a: &mut crate::account::Account, offset: i64, n: usize, hash: u32, 
 }
 
 /// What a new character starts with: its class's starting subclass, equipped
-/// (gear::starting_subclass), a level record at 0 (level 1: the level progression's first step
-/// costs nothing) and flag 2838 true (a new character: the prologue holds it; it also gates
-/// joining, 0x546F20). The subclass gets a new talent grid instance (gear::make_instance) for
+/// (gear::starting_subclass), its first armour, Ghost and emblem (starting_gear), a level record at 0
+/// (level 1: the level progression's first step costs nothing) and the flags its creation record names, 2838
+/// among them (a new character: the prologue holds it; it also gates joining, 0x546F20). The subclass gets a new talent grid instance (gear::make_instance) for
 /// the character as it is then.
 fn starting_state(a: &mut crate::account::Account, offset: i64, index: usize) {
     let class = creation_class(&a.characters[index].creation);
@@ -800,13 +807,51 @@ fn starting_state(a: &mut crate::account::Account, offset: i64, index: usize) {
     let level = crate::progression::definitions().level_progression;
     let ch = &mut a.characters[index];
     ch.records.push(crate::progression::Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression: level });
-    ch.flags.insert(NEW_CHARACTER_FLAG, 2);
+    for flag in creation_flags(class, creation_race(&ch.creation)) {
+        match flag_slot(flag as i64) {
+            Some(FlagSlot::Character(_)) | None => a.characters[index].flags.insert(flag, 2),
+            Some(_) => a.flags.insert(flag, 2),
+        };
+    }
     let account: Vec<(i32, i64)> = a.flags.iter().map(|(&f, &v)| (f, v)).collect();
     let state = crate::rewards::unlock_state(&flag_settings_of(account, Some(&a.characters[index])), server_time());
     if let Err(e) = crate::gear::make_instance(&mut subclass, &state) {
         tracing::warn!("item {}: no talent grid instance: {e}", subclass.id);
     }
     a.characters[index].items.push(subclass);
+    starting_gear(a, offset, index);
+}
+
+/// A new character's first armour, class item, Ghost and emblem, worn, and their slots open.
+fn starting_gear(a: &mut crate::account::Account, offset: i64, index: usize) {
+    let class = creation_class(&a.characters[index].creation).clamp(0, 2) as usize;
+    let account: Vec<(i32, i64)> = a.flags.iter().map(|(&f, &v)| (f, v)).collect();
+    let state = crate::rewards::unlock_state(&flag_settings_of(account, Some(&a.characters[index])), server_time());
+    for hash in crate::gear::STARTING_GEAR[class] {
+        let row = crate::gear::by_hash(hash).expect("a starting item");
+        let mut item = crate::account::new_item(a, offset, hash);
+        if let Err(e) = crate::gear::make_instance(&mut item, &state) {
+            tracing::warn!("item {}: no talent grid instance: {e}", item.id);
+        }
+        let ch = &mut a.characters[index];
+        item.equipped = !ch.items.iter().any(|i| i.equipped && crate::gear::by_hash(i.hash).is_some_and(|r| r.slot == row.slot));
+        for f in crate::gear::equip_flags(row).0 {
+            ch.flags.insert(f, 2);
+        }
+        ch.items.push(item);
+    }
+}
+
+/// The flags true for a new character of this class and race: its creation record in the client's data (investment root
+/// +0xe8, tag 80a63a74, class 8080190d: 0xb0-byte records {u8 class, u8 race, .., the flags' list at +0x30: {i16 flag, i8 state}}).
+fn creation_flags(class: i64, race: i64) -> Vec<i32> {
+    use crate::progression::{i16_at, tag_array};
+    let b = crate::progression::tag(0xe8);
+    let (n, records) = tag_array(b, 8);
+    let record = (0..n.max(0) as usize).map(|i| records + 0xb0 * i).find(|&r| (b[r] as i64, b[r + 1] as i64) == (class, race));
+    let Some(r) = record else { return vec![NEW_CHARACTER_FLAG] };
+    let (n, flags) = tag_array(b, r + 0x30);
+    (0..n.max(0) as usize).filter(|i| b[flags + 4 * i + 2] == 2).map(|i| i16_at(b, flags + 4 * i) as i32).collect()
 }
 
 /// A character's progression records as the client wants them: with the level's (definitions globals +0x166) and what
@@ -1080,6 +1125,17 @@ pub(crate) fn creation_class(creation: &str) -> i64 {
     }
 }
 
+/// The race value of a creation request (its {race, gender, class} member 0).
+fn creation_race(creation: &str) -> i64 {
+    match decode(&mut BitReader::new(&unhex(creation)), TYPE_CREATE_REQUEST) {
+        Value::Struct(f) => match f.into_iter().next().flatten() {
+            Some(Value::Struct(rgc)) => rgc.first().cloned().flatten().map_or(0, |v| v.int()),
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
 /// Head plus the equipped loadout at member `at` (peer character 0x808017FD member 3,
 /// character summary 0x80801954 member 4): what the game dresses the character in.
 fn character_with_loadout(ch: &crate::account::Character, at: usize) -> Value {
@@ -1088,15 +1144,20 @@ fn character_with_loadout(ch: &crate::account::Character, at: usize) -> Value {
         v => return v,
     };
     f.resize(at + 2, None);
-    f[at] = Some(crate::gear::loadout_value(&ch.items, level(ch).0, &ch.stats));
+    f[at] = Some(crate::gear::loadout_value(&ch.items, level(ch).0, &character_stats(ch)));
     // next member: 0x80801923 {f32 progress, i32 grimoire, i16}
     f[at + 1] = Some(level_value(ch));
     Value::Struct(f)
 }
 
+/// The character's stats with what it wears now.
+fn character_stats(ch: &crate::account::Character) -> Vec<(i8, i32)> {
+    crate::item_stats::character_stats(&ch.items, &crate::rewards::unlock_state(&flag_settings(Some(ch)), server_time()))
+}
+
 /// The character's level (the level progression's record walked through its steps, 0x274AF0)
 /// and the progress towards the next level (0..1).
-pub(crate) fn level(ch: &crate::account::Character) -> (i64, f32) {
+fn level(ch: &crate::account::Character) -> (i64, f32) {
     let defs = crate::progression::definitions();
     let Some(r) = ch.records.iter().find(|r| r.progression == defs.level_progression) else { return (0, 0.0) };
     let (done, left, next, _) = crate::progression::walk_steps(defs.progression(r.progression), r.total);
@@ -1239,8 +1300,8 @@ pub fn profile_baseline() -> FamilyUpdate {
         c[8] = Some(Struct(vec![Some(Int(records.len() as i64)), Some(Array(records))]));
         // member 17 0x808016F8 {i32 level, i32 light, 0x80801923 {f32 progress, ...}}:
         // recomputed by the game (0x265C50: level from the progression above, Light by
-        // 002661e0 from the equipped items' instance data); sent as the server last had them
-        let light = ch.stats.iter().find(|s| s.0 == crate::gear::LIGHT_STAT).map_or(0, |s| s.1 as i64);
+        // 002661e0 from the equipped items' instance data); sent as what those come to
+        let light = character_stats(&ch).iter().find(|s| s.0 == 0).map_or(0, |s| s.1 as i64);
         c[17] = Some(Struct(vec![Some(Int(level(&ch).0)), Some(Int(light)), Some(level_value(&ch))]));
         let mut st = vec![None; 8];
         st[5] = Some(Struct(vec![Some(Int(overrides.len() as i64)), Some(Array(overrides))]));
@@ -1588,10 +1649,13 @@ mod tests {
         assert!(show(&v).contains(&first_character_id().to_string()), "{}", show(&v));
         let ch = &crate::account::characters()[0];
         assert!(show(&character_head(ch)).starts_with(&format!("{{{}, {{1, 0, 2}}", first_character_id())));
-        // what a new character starts with: the warlock's starting subclass, equipped, a level
-        // record at 0 (level 1) and flag 2838 true; nothing else
+        // what a new character starts with: the warlock's starting subclass and first gear, all worn, a level
+        // record at 0 (level 1) and the flags of its creation record, 2838 true among them
         let sub = &ch.items[..];
-        assert_eq!(sub.len(), 1);
+        assert_eq!(sub.iter().skip(1).map(|i| i.hash).collect::<Vec<_>>(), crate::gear::STARTING_GEAR[2]);
+        assert!(sub.iter().all(|i| i.equipped));
+        assert_eq!(creation_flags(2, 1), [2838, 2859, 931, 932, 864, 883, 894, 898, 843, 1875, 899, 2874, 3740]);
+        assert_eq!(crate::account::read(|a| a.flags.get(&883).copied()), Some(2), "an account flag");
         assert_eq!((sub[0].hash, sub[0].equipped, sub[0].id), (3828867689, true, crate::account::FIRST_ITEM_ID));
         assert_eq!(ch.records, vec![crate::progression::Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression: 117 }]);
         assert_eq!(ch.flags.get(&2838), Some(&2));
@@ -1601,16 +1665,16 @@ mod tests {
         let active = profile.objects.iter().find(|o| o.ty == TYPE_ACTIVE_CHARACTER).expect("active character");
         let Value::Struct(w) = &active.value else { panic!() };
         let Some(Value::Struct(c)) = &w[0] else { panic!() };
-        // equipment entry 0 is the subclass slot; the inventory holds the one item, at the
+        // equipment entry 0 is the subclass slot; the inventory holds it at the
         // first entry of the subclass bucket's section (6: entries 40..43), the rest free
-        assert!(show(c[5].as_ref().unwrap()).starts_with(&format!("[{}, 0,", crate::account::FIRST_ITEM_ID)), "{}", show(c[5].as_ref().unwrap()));
+        assert!(show(c[5].as_ref().unwrap()).starts_with(&format!("[{}, {},", crate::account::FIRST_ITEM_ID, crate::account::FIRST_ITEM_ID + 1)), "{}", show(c[5].as_ref().unwrap()));
         let inv = show(c[3].as_ref().unwrap());
         let free = "{-1}, ".repeat(40);
-        assert!(inv.starts_with(&format!("{{1, [{free}{{713, {}, 1}}, {{-1}}", crate::account::FIRST_ITEM_ID)), "{inv}");
+        assert!(inv.starts_with(&format!("{{8, [{free}{{713, {}, 1}}, {{-1}}", crate::account::FIRST_ITEM_ID)), "{inv}");
         assert!(show(c[8].as_ref().unwrap()).starts_with("{2, [{0, 0, 0, 117}, {0, 0, 0, 118}"), "{}", show(c[8].as_ref().unwrap()));
-        assert!(show(c[17].as_ref().unwrap()).starts_with("{1, 0,"), "{}", show(c[17].as_ref().unwrap()));
+        assert!(show(c[17].as_ref().unwrap()).starts_with("{1, 3,"), "{}", show(c[17].as_ref().unwrap()));
         let items: Vec<&Object> = profile.objects.iter().filter(|o| o.ty == crate::gear::TYPE_ITEM).collect();
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), 8);
         assert_eq!(items[0].soid, crate::account::FIRST_ITEM_ID);
         let summary = account_baseline();
         let s = summary.objects.iter().find(|o| o.ty == TYPE_CHARACTER_SUMMARY).expect("summary");
@@ -1637,6 +1701,23 @@ mod tests {
         assert!(!as_player("Bob", take_profile_dirty).unwrap());
     }
 
+    /// A character made before there was starting gear, with armour it was given since but could not put on.
+    #[test]
+    fn a_bare_character_is_dressed_once() {
+        let _store = crate::account::test_store();
+        new_character(String::new());
+        crate::account::with(|a| {
+            a.characters[0].items.truncate(1);
+            let spare = crate::account::new_item(a, 0, crate::gear::STARTING_GEAR[0][3]);
+            a.characters[0].items.push(spare);
+        });
+        for _ in 0..2 {
+            let items = characters()[0].items.clone();
+            assert_eq!(items.len(), 2 + 7);
+            assert_eq!(items.iter().filter(|i| i.equipped).count(), 1 + 7);
+        }
+    }
+
     /// An account with several characters: nothing is played until the client chooses (0x1F8).
     #[test]
     fn character_selection_and_what_the_screens_show() {
@@ -1649,7 +1730,7 @@ mod tests {
                 items: vec![],
                 records: vec![crate::progression::Record { total: xp, accumulator_a: 0, accumulator_b: 0, progression: 117 }],
                 flags: Default::default(),
-                stats: vec![(crate::gear::LIGHT_STAT, 400), (3897883278, 7)],
+                stats: vec![(crate::gear::LIGHT_STAT, 400)],
                 lost_items: vec![],
                 loot: vec![],
                 loot_received: vec![],
@@ -1682,8 +1763,8 @@ mod tests {
             assert_eq!(active.soid, 71);
             let Value::Struct(w) = &active.value else { panic!() };
             let Some(Value::Struct(c)) = &w[0] else { panic!() };
-            // member 17: level 40 and the stored Light
-            assert!(show(c[17].as_ref().unwrap()).starts_with("{40, 400,"), "{}", show(c[17].as_ref().unwrap()));
+            // member 17: level 40 and the Light of what is worn (the starting gear), not the one reported at the import
+            assert!(show(c[17].as_ref().unwrap()).starts_with("{40, 3,"), "{}", show(c[17].as_ref().unwrap()));
             // the profile's account records, at the definition's account slot
             let Value::Struct(w) = &profile.objects[0].value else { panic!() };
             let Some(Value::Struct(p)) = &w[0] else { panic!() };
@@ -1696,9 +1777,9 @@ mod tests {
             let levels: Vec<String> = summary.objects.iter().filter(|o| o.ty == TYPE_CHARACTER_SUMMARY).map(|o| {
                 let Value::Struct(f) = &o.value else { panic!() };
                 let Some(Value::Struct(l)) = &f[4] else { panic!() };
-                format!("{} {}", show(l[0].as_ref().unwrap()), &show(l[12].as_ref().unwrap())[..18])
+                format!("{} {}", show(l[0].as_ref().unwrap()), &show(l[12].as_ref().unwrap())[..8])
             }).collect();
-            assert_eq!(levels, vec!["40 [{0, 400}, {1, 7},", "2 [{0, 400}, {1, 7},"]);
+            assert_eq!(levels, vec!["40 [{0, 3},", "2 [{0, 3},"]);
             crate::rewards::activity_started(93);
             // sign-in again: the choice is made anew
             respond(&parse_request(&{

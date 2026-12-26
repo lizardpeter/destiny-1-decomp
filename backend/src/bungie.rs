@@ -587,6 +587,24 @@ pub mod tests {
         assert!(a.characters.iter().all(|c| c.stats.contains(&(crate::gear::LIGHT_STAT, 400))));
     }
 
+    /// The stats worked out from what a character wears are the ones Bungie.net computed, Light with them.
+    #[test]
+    fn dattowatto_character_stats_follow_from_the_worn_items() {
+        let (a, _) = import(&dattowatto("stats")).unwrap();
+        for ch in &a.characters {
+            let flags = crate::invest::flag_settings_of(a.flags.iter().map(|(&f, &v)| (f, v)).collect(), Some(ch));
+            let ours = crate::item_stats::character_stats(&ch.items, &crate::rewards::unlock_state(&flags, crate::invest::server_time()));
+            assert_eq!(ours.len(), 12);
+            for &(hash, value) in &ch.stats {
+                let row = crate::gear::stat_index(hash).unwrap() as i8;
+                // (Bungie.net lists a defense, always 0, which is no character's)
+                assert_eq!(ours.iter().find(|s| s.0 == row).map_or(0, |s| s.1), value, "stat row {row}");
+            }
+            // all but the weapon's own, which the reported list leaves out when they are 0
+            assert!(ours.iter().all(|&(row, v)| v == 0 || ch.stats.iter().any(|s| crate::gear::stat_index(s.0) == Some(row as i64))));
+        }
+    }
+
     /// Every rank Bungie.net reports is the rank the client's own step walk gives the same total.
     #[test]
     fn dattowatto_ranks_match_the_step_walk() {

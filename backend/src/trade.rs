@@ -22,8 +22,8 @@ pub struct Sale {
     pub item: usize,
     /// what it is sold at; 0: the item's own
     pub level: i32,
-    /// the character level it needs
-    pub needs: i32,
+    /// the character level the item needs to be worn; 0: what the item's own rule says
+    pub required: i32,
     pub quantity: i32,
     /// (item index, quantity)
     pub price: Vec<(usize, i32)>,
@@ -40,7 +40,7 @@ pub fn sale(vendor: i64, sale: i64) -> Option<&'static Sale> {
                 let (item, quantity) = p.split_once(':').expect("item:quantity");
                 (item.parse().expect("item"), quantity.parse().expect("quantity"))
             });
-            ((n(0), n(1)), Sale { item: n(2) as usize, level: n(3) as i32, needs: n(4) as i32, quantity: n(5) as i32, price: price.collect() })
+            ((n(0), n(1)), Sale { item: n(2) as usize, level: n(3) as i32, required: n(4) as i32, quantity: n(5) as i32, price: price.collect() })
         }).collect()
     }).get(&(vendor, sale))
 }
@@ -108,10 +108,6 @@ fn add(a: &mut Account, k: usize, offset: i64, hash: u32, quantity: i32) -> i32 
 
 fn bought(a: &mut Account, k: usize, state: &Unlocks, offset: i64, sale: &Sale) -> Result<&'static gear::Item, String> {
     let row = row(sale.item)?;
-    let level = invest::level(&a.characters[k]).0;
-    if level < sale.needs as i64 {
-        return Err(format!("it needs level {}, the character is {level}", sale.needs));
-    }
     if row.bucket == TEMPORARY || inventory::bucket(row.bucket).is_none() {
         return Err(format!("item {} stands for rewards the backend does not know", sale.item));
     }
@@ -133,10 +129,7 @@ fn bought(a: &mut Account, k: usize, state: &Unlocks, offset: i64, sale: &Sale) 
         return Err("no room for it".to_string());
     }
     let mut item = crate::account::new_item(a, offset, row.hash);
-    gear::make_instance(&mut item, state)?;
-    let own = if row.level == u8::MAX { 0 } else { row.level as i32 };
-    let instance = item.reported.get_or_insert_default();
-    (instance.item_level, instance.equip_level) = (if sale.level > 0 { sale.level } else { own }, sale.needs);
+    gear::make_instance_at(&mut item, state, sale.level, sale.required)?;
     // the slot opens with the first item for it, as with a drop (loot::give)
     for f in gear::equip_flags(row).0 {
         a.characters[k].flags.insert(f, 2);
@@ -318,7 +311,7 @@ mod tests {
     #[test]
     fn an_emblem_costs_its_glimmer_and_is_held_once() {
         player("buyer", &[], 1000, || {
-            assert_eq!(sale(6, 23), Some(&Sale { item: 840, level: 0, needs: 0, quantity: 1, price: vec![(GLIMMER, 570)] }));
+            assert_eq!(sale(6, 23), Some(&Sale { item: 840, level: 0, required: 0, quantity: 1, price: vec![(GLIMMER, 570)] }));
             buy(6, 23).unwrap();
             assert_eq!((have(GLIMMER), have(840)), (430, 1));
             assert!(invest::take_profile_dirty());
@@ -340,12 +333,17 @@ mod tests {
         });
     }
 
+    /// The Gunsmith's Duke Mk. 21: the shop shows 22 Attack and "Requires Level 4", from the level it is sold at (4) and
+    /// the definition's quality (5).
     #[test]
-    fn a_sale_needs_its_level() {
-        player("low", &[(870, 200)], 0, || {
-            assert_eq!(sale(16, 0).unwrap().needs, 20);
-            assert!(buy(16, 0).unwrap_err().contains("needs level 20"));
-            assert_eq!(have(870), 200);
+    fn what_is_bought_is_what_the_shop_showed() {
+        player("shooter", &[(870, 200)], 150, || {
+            buy(25, 14).unwrap();
+            let made = |i: usize| crate::account::characters()[0].items.iter().find(|x| x.hash == hash(i)).unwrap().reported.clone().unwrap();
+            assert_eq!((made(2030).item_level, made(2030).quality_level, made(2030).equip_level), (4, 5, 4));
+            // sold at level 20 with the level it needs given
+            buy(16, 0).unwrap();
+            assert_eq!((made(2324).item_level, made(2324).equip_level), (20, 20));
         });
     }
 
@@ -418,7 +416,7 @@ mod tests {
                         if account { &mut a.vault } else { &mut a.characters[0].items }.push(item);
                     }
                 }
-                match bought(&mut a, 0, &state, 0, &Sale { needs: 0, ..s.clone() }) {
+                match bought(&mut a, 0, &state, 0, s) {
                     Ok(_) => {
                         made += 1;
                         let kept: i32 = a.vault.iter().chain(&a.characters[0].items).filter(|i| i.hash == row.hash).map(|i| i.quantity).sum();

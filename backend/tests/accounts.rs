@@ -56,7 +56,7 @@ fn a_failed_command_neither_undresses_the_character_nor_spends_an_id() {
     assert_eq!(d.bytes("account.json.bak"), before);
     d.run(&["dress", "--item", "2455559914"], true);
     let saved = d.json("account.json");
-    assert_eq!(saved["items_created"], 2);
+    assert_eq!(saved["items_created"], 9); // a new character's eight, and the one it took
     assert_eq!(saved["characters"][0]["items"][0]["equipped"], true);
     assert_eq!(d.bytes("account.json"), d.bytes("account.json.bak"));
 }

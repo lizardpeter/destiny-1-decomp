@@ -112,8 +112,8 @@ pub struct Character {
     /// unlock flag states kept for this character (master flag index -> 1 false / 2 true)
     #[serde(default)]
     pub flags: BTreeMap<i32, i64>,
-    /// the character's stats as the server last computed them: (stat hash, value), e.g. Light.
-    /// Imported characters carry Bungie.net's values; the backend does not compute them yet.
+    /// The stats Bungie.net reported for an imported character: (stat hash, value), e.g. Light. What the game is given is
+    /// worked out from the worn items (item_stats::character_stats); a test holds it to these.
     #[serde(default)]
     pub stats: Vec<(u32, i32)>,
     /// items waiting at the postmaster's Lost Items (bucket 20, inventory.rs): what found its

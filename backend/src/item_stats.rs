@@ -175,6 +175,39 @@ pub fn stat(i: &Instance, stat: i8) -> i32 {
     total
 }
 
+/// What a character's stats are with these items worn: (stat table row, value), for the rows that are a character's
+/// (kind, +0x04, 0 or 1; 2 is a weapon's own or a defense). A stat is the sum of what the worn items have of it (0026fb60).
+/// The ones of kind 0, which is Light, are an average (00281930, 00281d80): each item counts with its slot's weight, and
+/// the sum is divided by the weights of the slots that are open. The game never works this out for the player it spawns: it
+/// takes the loadout's word (gear::loadout_value).
+pub fn character_stats(items: &[crate::account::Item], state: &dyn crate::progression::UnlockState) -> Vec<(i8, i32)> {
+    let b = tag(0x448);
+    let (n, s) = tag_array(b, 8);
+    let open = |slot: i8| {
+        let e = crate::gear::slot_unlock(slot as i64);
+        e.is_empty() || crate::progression::holds(&e, state).unwrap_or(false)
+    };
+    let worn: Vec<_> = items.iter().filter(|i| i.equipped).filter_map(|i| Some((i, crate::gear::by_hash(i.hash)?))).collect();
+    let value = |row: i8, (it, item): &(&crate::account::Item, &'static Item)| {
+        let grid = item.talent_grid.and_then(|g| crate::gear::grids().get(g as usize));
+        let reported = it.reported.as_ref();
+        let (nodes, rolls) = reported.zip(grid).and_then(|(r, g)| crate::gear::instance_of(item, g, r).ok()).unwrap_or(([0; 36], [0; 8]));
+        let (level, quality) = reported.map_or((0, 0), |r| (r.item_level, r.quality_level));
+        stat(&Instance { item, grid, level, quality, nodes, rolls }, row)
+    };
+    let kind = |row: usize| b[s + 16 * row + 4];
+    (0..n.max(0) as usize).filter(|&row| kind(row) < 2).map(|row| {
+        let weights: &[(i8, i16)] = curves()[row].as_ref().map_or(&[], |c| &c.shares);
+        if kind(row) == 1 {
+            return (row as i8, worn.iter().map(|w| value(row as i8, w)).sum());
+        }
+        let weight = |slot: i64| weights.iter().filter(|w| w.0 as i64 == slot && open(w.0)).map(|w| w.1 as i32).sum::<i32>();
+        let sum: i32 = worn.iter().filter_map(|w| Some(weight(w.1.equipment_row?) * value(row as i8, w))).sum();
+        let all: i32 = weights.iter().filter(|w| open(w.0)).map(|w| w.1 as i32).sum();
+        (row as i8, if all > 0 { sum / all } else { sum })
+    }).collect()
+}
+
 /// The instance for the node states and stats Bungie.net reports: node bytes, and roll bytes
 /// that give every node its variant and, where a roll byte weights a stat, the reported value.
 /// Returns the instance's bytes and the stat rows whose reported value no roll byte gives

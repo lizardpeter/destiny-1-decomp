@@ -2969,3 +2969,10 @@ The slots (slot, offset, functions):
   the black screen after both opening cinematics are skipped (B0357). The skip takes two presses: the first shows the prompt.
 - Changing gear, buying and dismantling did nothing (P0154).
 - Nine replay tests had no `__main__` part, and `run.py` ran the files: they did nothing and passed. It calls each one's `main` now; all nine pass.
+- **The whole way**, one new Titan: creation, both cinematics, awake with the Ghost, the walk into the Wall in the Ghost's light, "Grab the rifle" with empty
+  hands (it shows 0 rounds for some seconds, then 25 / 134, as on a PS4). The fights were not played: `D1B_COMPLETE_AFTER` ended the mission. Then the
+  rewards screen, whose Continue is a hold of some 4 seconds, the reveal (165), started by the client, and from it the Tower.
+- **The Tower:** the Postmaster's screen, Banshee-44 at his counter (□ held) and his whole stock. A Duke Mk. 21 bought for 150 Glimmer. On the character
+  screen a pair of boots put on and another dismantled, for its 3 Legendary Marks.
+- The new character had no body (B0358) and no stats (B0359).
+- Bench: the live pad (`D1_PAD_FILE`) drives the creation screens; a program that reads the player's place from memory walks recorded routes.

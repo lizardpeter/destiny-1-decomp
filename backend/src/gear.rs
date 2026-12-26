@@ -329,7 +329,59 @@ pub fn node_states(grid: &Grid, bytes: &[u8; 36], rolls: &[u8; 8]) -> Vec<(bool,
 /// The generator is seeded from the instance id (what Bungie's servers seed it with is not
 /// known). An item without a grid is left as it is.
 pub fn make_instance(item: &mut crate::account::Item, unlocks: &dyn crate::progression::UnlockState) -> Result<(), String> {
+    make_instance_at(item, unlocks, 0, 0)
+}
+
+/// make_instance for an item that comes at a level (0: the definition's own) and, when `required` is given (above 0),
+/// needs that character level instead of the one the definition's rule says: 0026e3d0, which the client also makes a
+/// vendor's preview with.
+pub fn make_instance_at(item: &mut crate::account::Item, unlocks: &dyn crate::progression::UnlockState, level: i32, required: i32) -> Result<(), String> {
     let row = by_hash(item.hash).ok_or_else(|| format!("item {} is not in the client's item table", item.hash))?;
+    make_grid_instance(item, row, unlocks)?;
+    if let Some(l) = item_level(row.index) {
+        let level = if level > 0 { level } else { l.level };
+        let instance = item.reported.get_or_insert_default();
+        (instance.item_level, instance.quality_level) = (level, l.quality);
+        instance.equip_level = if required > 0 { required } else { l.required(level) };
+    }
+    Ok(())
+}
+
+/// What an item's level is made from (item_levels.tsv; definition +0x30).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ItemLevel {
+    level: i32,
+    quality: i32,
+    step: i32,
+    add: i32,
+    most: i32,
+    fixed: i32,
+}
+
+impl ItemLevel {
+    /// The character level an item of `level` needs (00270820).
+    fn required(&self, level: i32) -> i32 {
+        if self.fixed > 0 {
+            return self.fixed;
+        }
+        let from = if self.step > 0 { level - level % self.step } else { 0 } + self.add;
+        if self.most > 0 { from.min(self.most) } else { from }
+    }
+}
+
+fn item_level(index: i64) -> Option<ItemLevel> {
+    static T: OnceLock<Vec<(i64, i64, ItemLevel)>> = OnceLock::new();
+    let runs = T.get_or_init(|| {
+        rows(include_str!("../../analysis/ps4-0133/investment/item_levels.tsv")).map(|r| {
+            let n = |c: &str| r[c].parse::<i32>().expect("a number");
+            (n("first").into(), n("last").into(),
+             ItemLevel { level: n("level"), quality: n("quality"), step: n("step"), add: n("add"), most: n("most"), fixed: n("fixed") })
+        }).collect()
+    });
+    runs.iter().find(|r| (r.0..=r.1).contains(&index)).map(|r| r.2)
+}
+
+fn make_grid_instance(item: &mut crate::account::Item, row: &Item, unlocks: &dyn crate::progression::UnlockState) -> Result<(), String> {
     let Some(g) = row.talent_grid else { return Ok(()) };
     let grid = grids().get(g as usize).ok_or_else(|| format!("item {}: no grid {g}", item.hash))?;
     let mut rng = item.id as u32 ^ (item.id >> 32) as u32;
@@ -650,6 +702,21 @@ pub fn starting_subclass(class: i64) -> u32 {
     STARTING_SUBCLASSES[class.clamp(0, 2) as usize]
 }
 
+/// What a new character of a class (0 Titan, 1 Hunter, 2 Warlock) wears besides its subclass: helmet, gauntlets, chest,
+/// legs, class item, Ghost and emblem. The Warlock's is what the live servers granted at a creation, in a capture D1
+/// Reimagined read; the client's own default gear list (00576150) has each class's, in pairs of the same name, and the
+/// other two are its same half of the pairs. Without armour the client draws no body: a head, boots and a rifle.
+pub const STARTING_GEAR: [[u32; 7]; 3] = [
+    [1503445621, 179288772, 2310156732, 2109934830, 4062024497, 2751204699, 1723894001], // Lightmail, Mark of the Risen
+    [1302458343, 3544127854, 271923586, 1332238696, 3790886867, 2751204699, 855333071], // Prototype 0.9, Makeshift Scarf
+    [532325552, 330109185, 2489524183, 1824954739, 322876326, 2751204699, 776529032],    // Born Spark, Potential Bond
+];
+
+/// Is any armour worn (every character wears some from its creation on: it only changes for other armour)?
+pub fn wears_armour(items: &[crate::account::Item]) -> bool {
+    equipped(items).any(|(_, r)| matches!(r.slot, Some(7..=11)))
+}
+
 /// The equipped items of a character, with their table rows (items whose hash the table
 /// does not know are skipped).
 fn equipped(items: &[crate::account::Item]) -> impl Iterator<Item = (&crate::account::Item, &'static Item)> {
@@ -700,7 +767,7 @@ pub fn abilities(items: &[crate::account::Item]) -> Abilities {
 
 /// A loadout value (0x80801855) with the character's equipped items, in equipment slot order;
 /// each entry names its inventory item by instance id (item_values).
-pub fn loadout_value(items: &[crate::account::Item], level: i64, stats: &[(u32, i32)]) -> Value {
+pub fn loadout_value(items: &[crate::account::Item], level: i64, stats: &[(i8, i32)]) -> Value {
     use Value::*;
     // entry p is equipment slot p (EQUIPMENT_SLOTS): the player configuration (0x912240)
     // reads the subclass, weapons, ... at fixed entries
@@ -748,10 +815,10 @@ pub fn loadout_value(items: &[crate::account::Item], level: i64, stats: &[(u32, 
     m[5] = options(&own, 32);
     m[6] = Some(Array(entries));
     // member 12 (+0x808, 0x80804703: 16 x {i8 stat index, i32 value}, -1 = unused): the
-    // character's own stats (Light, defense, armor, ...), by their row in the stat table
+    // character's own stats (Light, armor, ...), by their row in the stat table (item_stats::character_stats)
     let mut list: Vec<Option<Value>> = stats
         .iter()
-        .filter_map(|&(hash, value)| stat_index(hash).map(|i| Some(Struct(vec![Some(Int(i)), Some(Int(value as i64))]))))
+        .map(|&(row, value)| Some(Struct(vec![Some(Int(row as i64)), Some(Int(value as i64))])))
         .take(16)
         .collect();
     list.resize(16, Some(Struct(vec![Some(Int(-1)), Some(Int(0))])));
@@ -868,6 +935,7 @@ pub fn owned_item_values(owner: i64, scope: i64, items: &[crate::account::Item])
 }
 
 /// Light's hash (stat table row 0).
+#[cfg(test)]
 pub const LIGHT_STAT: u32 = 2391494160;
 
 /// Equipment slot order (definitions manager vtable +0x100: 17 rows {bucket hash, item slot

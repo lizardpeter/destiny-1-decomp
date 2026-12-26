@@ -1545,6 +1545,8 @@ impl Host {
             if !self.completed && self.kind != INSTANCE_PUBLIC && since.elapsed() >= after {
                 info!("activity host: D1B_COMPLETE_AFTER: completing {:.0} s after going active (research)", after.as_secs_f32());
                 self.complete();
+                // (its scripts end a mission with end_game(30); 8 has ended one that is only its cinematics)
+                self.ends_at = self.script.is_some().then(|| std::time::Instant::now() + std::time::Duration::from_secs(10));
             }
         }
         let frame = self.rows.as_mut().and_then(|t| t.tick(std::time::Instant::now()));

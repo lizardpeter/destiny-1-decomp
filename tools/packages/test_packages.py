@@ -344,6 +344,10 @@ def sales():
     struct.pack_into("<q", item, 8, 0x20)
     struct.pack_into("<I", item, 8 + 0x20 + 0x38, item_actions.SHARD)
     assert item_actions.action(bytes(item)) == item_actions.SHARD
+    assert item_actions.level(bytes(item)) is None
+    struct.pack_into("<q", item, 0x30, 0x20)
+    struct.pack_into("<i4xh2x4i", item, 0x50, 0, 5, 1, -4, 20, 0)
+    assert item_actions.level(bytes(item)) == (0, 5, 1, -4, 20, 0)
     assert item_actions.runs([1, 2, 3, 7]) == [[1, 3], [7, 7]]
     committed = (vendor_table.INVESTMENT / "vendor_sales.tsv").read_text().splitlines()[1:]
     assert committed[0].split("\t") == vendor_sales.COLUMNS
