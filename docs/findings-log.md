@@ -2954,3 +2954,10 @@ The slots (slot, offset, functions):
 - The reveal of the Traveler (activity 165): after its cinematics the host ends it (results and 8 in one tick), and the client launches the Tower itself
   (P0152): nothing the backend sends names the Tower. Not run yet: from A Guardian Rises' rewards screen into 165.
 - The first Moon mission (174), which hung with `D1B_PHASE_START` on 2026-12-12 as region 8 never loaded, opens with its cinematic and goes on into region 8 now.
+
+## 2026-12-26: main did not start (B0355, P0153)
+
+- `47d4dfd9` gave the engine heap's four functions C++ (`engine_heap.cpp`). C++ in `src/` runs in the game in place of the original, so the inline
+  locks that the loader points at the PC's (P0123) were no longer reached, and the C++ called `scePthreadMutexLock`, which is retired: abort at startup.
+- **A function that `src/` reconstructs and that calls the console's mutexes or condition variables needs its PC version in the same commit.**
+  `python3 tools/lock_sites.py --check` lists those that lack one; CI runs it. The replay tests cannot see it: they stub those calls.

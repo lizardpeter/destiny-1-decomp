@@ -14,6 +14,8 @@ jobs:
         with:
           fetch-depth: 0
       - run: python3 tools/status.py --check
+      # A function in src/ that calls the console's mutexes needs its PC version, or the game stops at startup (P0153)
+      - run: python3 tools/lock_sites.py --check
       # The translator may only shrink, and every code commit answers the native check (AGENTS.md)
       - name: translation ratchet
         run: |

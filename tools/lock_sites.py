@@ -4,6 +4,8 @@ condition variables, for the loader to make a direct call of the PC's (native/sr
 native/src/lock_sites.inc from analysis/ps4-0133/disasm; --check only compares. It stops at anything it doesn't
 understand: a stub named in another way than by a call or a jump, a mutex whose kind isn't plain in the code before it, an
 attribute used for anything else.
+Both also stop at a function whose C++ in src/ holds such a call and that has no PC version in enhanced/: the C++ runs in
+the game in place of the code the loader changed, and would call the console's mutex, which is gone.
 --results follows what each call answers: whoever reads it other than to see whether it is zero.
 """
 import collections
@@ -148,8 +150,18 @@ def results(c, all_sites):
     return found, unknown
 
 
+def without_pc_version(c, all_sites):
+    """The functions with such a call that src/ replaces and enhanced/ doesn't."""
+    def named(where, macro):
+        return {int(m, 16) for p in (ROOT / where).rglob("*.cpp") for m in re.findall(r"^\s*%s\w*\((?:0x)?([0-9a-f]{8})" % macro, p.read_text(), re.M)}
+    calling = {c.function[a] for a, *_ in all_sites if a in c.function}
+    return sorted((calling & named("src", "D1_FAITHFUL")) - named("enhanced", "D1_ENHANCED"))
+
+
 if __name__ == "__main__":
     c = Code(); all_sites = sites(c); out = ROOT / "native/src/lock_sites.inc"; t = text(c, all_sites)
+    bare = without_pc_version(c, all_sites)
+    if bare: stop("no PC version in enhanced/ of", *("%08x" % f for f in bare), "(their C++ calls the console's mutexes: P0123)")
     if "--results" in sys.argv:
         found, unknown = results(c, all_sites)
         for x, w in sorted(set(found)): print("%08x in %08x takes the answer of %s for more than zero or not: %s %s" % (x, c.function[x], w, *c.at[x][:2]))
