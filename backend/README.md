@@ -2,10 +2,11 @@
 
 Runs the services the game talks to, so d1-native can sign in without Bungie's or
 Sony's servers. Same machine for now; to serve another machine, bind to `0.0.0.0`
-and set `--public-ip` to the address clients use.
+and set `--public-ip` to the address clients use. Use a trusted network. Players
+supply their own names and the local server doesn't verify ownership of a name.
 
 ```bash
-cargo run --release -- --packages /path/packages.txt --packages-dir /path/app0/packages
+cargo run --release -- --data-dir data/backend --packages /path/packages.txt --packages-dir /path/app0/packages
 # game side
 D1_BACKEND=127.0.0.1 D1_BYPASS=prereq,transport d1-native --eboot ... --app0 /path/app0 ...
 ```
@@ -15,11 +16,12 @@ D1_BACKEND=127.0.0.1 D1_BYPASS=prereq,transport d1-native --eboot ... --app0 /pa
 | PSN OAuth token | `POST https://auth.api.sp-int.ac.playstation.net/2.0/oauth/token` | `psn.rs` |
 | Bungie sign-on | `POST https://www*.signon.{deadorbit,gravityshavings}.net/SignOn` (protobuf) | `signon.rs` |
 | content manifest | URL from the sign-on client config (id 100) | `content.rs` |
-| BAP | TCP address from the sign-on response (stub: logs traffic) | `bap.rs` |
+| BAP | TCP address from the sign-on response | `bap.rs`, `account_ids.rs`, `invest.rs` |
+| Activity host | Second BAP connection on TCP port 7500 | `ah.rs` |
+| Presence, friends, sessions and invitations | `/npwebapi/` | `npwebapi.rs`, `invitations.rs` |
 
-Status: the game signs on, passes `content_check` and `package_registration`, and
-reaches `bootflow:bap_signin`. The protocol notes live in each module and in
-`docs/findings-log.md`.
+Use current stable Rust. Run `cargo test --release --locked` in `backend/` for the
+server tests, including account commands run against temporary data directories.
 
 ## Progression (`progression.rs`)
 
@@ -48,20 +50,19 @@ grants combat experience at every character state report.
 
 ## Accounts
 
-Each player's characters, item instances, progression records, unlock flags and grimoire score are stored in
-the data directory, and every family the backend serves is built from them (docs/backend-accounts.md). A new
-character starts with its class's starting subclass and level 1; the rest comes from play.
+Pass `--data-dir <dir>` to keep progress across runs. Without it the server keeps accounts in memory.
+One server or account command can use the directory at a time. Stop the server before running a command.
+All three take `--player <online id>` after the command. Omitting it selects the first account.
 
-Two commands change the stored account and exit (run them while the server is stopped):
+| Command after `d1-backend --data-dir <dir>` | Effect |
+|---|---|
+| `import-bungie <membership folder>` | Replace the account with characters, progressions, equipment and stats from a saved Bungie.net archive. |
+| `new-character --race R --gender G --class C` | Create a level 1 character with the starting subclass for that class. |
+| `dress --character N --item HASH [--node INDEX]` | Equip a generated item for headless testing. Character numbers start at zero. |
 
-- `d1-backend --data-dir <dir> import-bungie <membership folder>`: replace the account with one saved from
-  Bungie.net's Destiny 1 API (the layout of `analysis/research/bungie-accounts`): characters with their
-  appearance, progressions, equipped items and stats.
-- `d1-backend --data-dir <dir> new-character --race R --gender G --class C`: add a new character without the
-  creation screens (headless tests).
-
-`--starter-account <folder>` does the import by itself when the data directory has no characters yet;
-d1-native passes it for `account = <name>` in `d1-native.cfg` (docs/backend-accounts.md).
+`--starter-account <folder>` imports only when the first account has no characters. The native client
+uses this for `account = <name>` in `d1-native.cfg`. Copy the entire data directory when moving a save,
+including `players.json`, `accounts/` and the `.bak` files. See [account storage and recovery](../docs/backend-accounts.md#saving-and-recovery).
 
 The client chooses the character to play on the character screen (0x1F8).
 

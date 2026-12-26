@@ -365,6 +365,9 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
         let sequence = u32::from_be_bytes([body[2], body[3], body[4], body[5]]);
         let payload = &body[6..];
         let enc = if env.kind == 1 { "encrypted " } else { "" };
+        if chan.is_none() && !matches!(kind, MSG_CHANNEL_STARTUP_REQUEST | MSG_SECURE_HELLO_REQUEST) {
+            return Err(std::io::Error::other("missing player hello"));
+        }
         match kind {
             MSG_CHANNEL_STARTUP_REQUEST => {
                 info!("bap: channel startup request (seq {sequence}, {} bytes): {}", payload.len(),
@@ -375,12 +378,10 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
             MSG_SECURE_HELLO_REQUEST => {
                 info!("bap: secure hello (seq {sequence})\n{}", pb::dump(payload, 2));
                 // field 1: the sign-on security token, "d1-backend:<online id>"
-                if let Some(name) = crate::pb::first_bytes(payload, 1)
-                    .and_then(|t| String::from_utf8(t).ok())
-                    .and_then(|t| t.strip_prefix("d1-backend:").map(str::to_string))
-                {
-                    crate::account::set_current(&name);
-                }
+                let token = crate::pb::first_bytes(payload, 1).and_then(|t| String::from_utf8(t).ok());
+                let name = token.as_deref().and_then(|t| t.strip_prefix("d1-backend:"))
+                    .ok_or_else(|| std::io::Error::other("missing player in hello"))?;
+                crate::account::set_current(name)?;
                 let mut nonce = [0u8; 12];
                 let mut key = [0u8; 16];
                 rand::thread_rng().fill_bytes(&mut nonce);
@@ -528,34 +529,15 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                 send(&mut sock, &mut chan, &response(kind + 1, sequence, STATUS_OK, &m.into_bytes())).await?;
             }
             MSG_ACCOUNT_ID_TRANSLATION_REQUEST => {
-                // bitstream (0x55B220): u16 count, u8 from type, u8 to type, `count` ids of the
-                // from type (7 = platform id record, 0xFF = 64-bit membership id). The response
-                // (0x55B620) repeats header and from list, then the to list. Every platform id
-                // maps to our one account.
-                let mut out = payload.to_vec();
-                let count = if payload.len() >= 4 { u16::from_be_bytes([payload[0], payload[1]]) } else { 0 };
-                let to = payload.get(3).copied().unwrap_or(0);
-                info!("bap: account id translation ({count} ids, {:#x} -> {to:#x})", payload.get(2).copied().unwrap_or(0));
-                info!("bap: translation request {}", pb::hex(payload));
-                if to == 0xff {
-                    // Each platform id record names a PSN online id: map it to that player's
-                    // account (slot n: base + n << 32), in the order the names appear.
-                    let mut found: Vec<(usize, i64)> = crate::account::players()
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(slot, name)| {
-                            payload.windows(name.len()).position(|w| w == name.as_bytes())
-                                .map(|at| (at, invest::ACCOUNT_ID_BASE + ((slot as i64) << 32)))
-                        })
-                        .collect();
-                    found.sort();
-                    for i in 0..count as usize {
-                        let id = found.get(i).map(|f| f.1).unwrap_or_else(invest::account_id);
-                        info!("bap: translation {i} -> {id:#x}");
-                        out.extend_from_slice(&id.to_be_bytes());
+                // Always answer the queue, even if the client sent a malformed batch.
+                let reply = match crate::account_ids::translate(payload, &crate::account::players()) {
+                    Some(out) => response(kind + 1, sequence, STATUS_OK, &out),
+                    None => {
+                        warn!("bap: malformed account id translation (seq {sequence}, {} bytes)", payload.len());
+                        response(kind + 1, sequence, 400, &[])
                     }
-                }
-                send(&mut sock, &mut chan, &response(kind + 1, sequence, STATUS_OK, &out)).await?;
+                };
+                send(&mut sock, &mut chan, &reply).await?;
             }
             MSG_CLIENT_CONFIG_REQUEST => {
                 // request: u64 BE config cookie (the one from sign-on field 4.1). Response
@@ -636,7 +618,7 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                             _ => None,
                         }));
                         info!("bap: xetrov: {} is in session {sid:?} (net version {ver:?})", crate::account::current());
-                        crate::account::with(|a| {
+                        crate::account::transient(|a| {
                             a.session_id = sid;
                             a.net_version = ver;
                         });

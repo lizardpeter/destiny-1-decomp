@@ -64,12 +64,7 @@ pub fn session_data(name: &str) -> Option<Vec<u8>> {
 
 fn friend_list(me: &str) -> Value {
     let p = presence().lock().unwrap();
-    let mut names = crate::account::players();
-    for id in p.keys() {
-        if !names.contains(id) {
-            names.push(id.clone());
-        }
-    }
+    let names = crate::account::players();
     let empty = String::new();
     let friends: Vec<Value> = names
         .iter()
@@ -153,8 +148,8 @@ fn caller(headers: &HeaderMap) -> String {
     headers
         .get("authorization")
         .and_then(|h| h.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(|t| t.trim_start_matches("d1b-").trim_start_matches("D1NATIVE-").to_string())
+        .and_then(|v| v.strip_prefix("Bearer d1b-D1NATIVE-"))
+        .map(str::to_string)
         .unwrap_or_default()
 }
 
@@ -360,24 +355,37 @@ pub async fn request(method: Method, Path((group, path)): Path<(String, String)>
             }
         }
         ("userProfile", "PUT", p) if p.starts_with("/v1/users/") && p.ends_with("/presence/gameData") => {
-            let user = p.trim_start_matches("/v1/users/").trim_end_matches("/presence/gameData").to_string();
+            let Some(user) = p.strip_prefix("/v1/users/").and_then(|u| u.strip_suffix("/presence/gameData")) else {
+                return json_reply(StatusCode::BAD_REQUEST, json!({}));
+            };
+            if user != me {
+                return json_reply(StatusCode::FORBIDDEN, json!({}));
+            }
             // The game sends the JSON padded with NULs/whitespace to its buffer size.
             let end = body.iter().rposition(|&b| b != 0 && !b.is_ascii_whitespace()).map_or(0, |i| i + 1);
             match serde_json::from_slice::<Value>(&body[..end]).ok().and_then(|v| v["gameData"].as_str().map(str::to_string)) {
                 Some(gd) => {
+                    if let Err(status) = crate::psn::register(user) {
+                        return json_reply(status, json!({}));
+                    }
                     info!("npwebapi: presence game data for {user} ({} chars)", gd.len());
-                    presence().lock().unwrap().insert(user, gd);
+                    presence().lock().unwrap().insert(user.to_string(), gd);
                 }
                 None => warn!("npwebapi: unparsable presence game data for {user}"),
             }
             json_reply(StatusCode::OK, json!({}))
         }
         ("userProfile", "GET", p) if p.starts_with("/v1/users/") && p.contains("/friendList") => {
-            let user = p.trim_start_matches("/v1/users/").split('/').next().unwrap_or("").to_string();
+            let user = p["/v1/users/".len()..].split('/').next().unwrap_or("");
+            if user != me {
+                return json_reply(StatusCode::FORBIDDEN, json!({}));
+            }
             // the asking player becomes known right away (not only once its BAP connection
             // comes up), so a friend who signs in a moment later already lists it
-            crate::account::slot_of(&user);
-            let v = friend_list(&user);
+            if let Err(status) = crate::psn::register(user) {
+                return json_reply(status, json!({}));
+            }
+            let v = friend_list(user);
             info!("npwebapi: friend list for {user}: {}", v["totalResults"]);
             json_reply(StatusCode::OK, v)
         }
@@ -388,6 +396,26 @@ pub async fn request(method: Method, Path((group, path)): Path<(String, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_and_friends_use_the_same_player_as_sign_on() {
+        let _guard = crate::account::test_store();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let profile = |me: &str, method, path: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", format!("Bearer d1b-D1NATIVE-{me}").parse().unwrap());
+            let body = Bytes::from_static(br#"{"gameData":"YWJj"}"#);
+            runtime.block_on(request(method, Path(("userProfile".into(), path.into())), headers, body)).status()
+        };
+        assert_eq!(profile("D1NATIVE-Test", Method::PUT, "v1/users/D1NATIVE-Test/presence/gameData"), StatusCode::OK);
+        assert_eq!(session_data("D1NATIVE-Test"), Some(b"abc".to_vec()));
+        assert_eq!(profile("Other", Method::PUT, "v1/users/D1NATIVE-Test/presence/gameData"), StatusCode::FORBIDDEN);
+        assert_eq!(profile("Other", Method::GET, "v1/users/Other/friendList"), StatusCode::OK);
+        assert_eq!(profile("other", Method::PUT, "v1/users/other/presence/gameData"), StatusCode::BAD_REQUEST);
+        assert_eq!(crate::account::players(), ["D1NATIVE-Test", "Other"]);
+        assert_eq!(friend_list("Other")["friendList"][0]["onlineId"], "D1NATIVE-Test");
+        presence().lock().unwrap().remove("D1NATIVE-Test");
+    }
 
     async fn ask(me: &str, method: Method, path: &str, body: &str) -> (StatusCode, Value) {
         let mut headers = HeaderMap::new();

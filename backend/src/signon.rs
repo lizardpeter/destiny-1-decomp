@@ -3,7 +3,7 @@
 //!
 //! Response schema (eboot table 0x1910CC0; handler 0x2AA420, success path 0x2AADA0):
 //! ```text
-//!  1  int     response type: 0 success, 1 denied, 2 queued, 3 server offline
+//!  1  int     response type: 0 success, 1 queued, 2 denied, 3 user action required
 //!  2  msg     success (schema 0x1910DF0):
 //!       1,2,3 bytes[16]  (2 and 3 are kept as session keys)
 //!       4     bytes[<=512] security token
@@ -12,7 +12,7 @@
 //!             (127.0.0.1 = 0x0100007F)
 //!       7     uint32 port of the next server
 //!       9     msg {1,2,3 float}
-//!  3  msg     denial (0x15BA200): reason, message[256], ...
+//!  3  msg     queue (002ab100)
 //!  4  msg     client_config (0x15B67E0): 1 cookie int64, 2 social_matchmaking_id int32,
 //!             3 bytes: engine configuration stream (decoded by callback 0x2AAD90 ->
 //!             0x1DB190 -> 0x1033F80): u32 magic 0x123456, then {u32 id, value}... ending
@@ -20,6 +20,7 @@
 //!             URL suffix (strings: varint length + bytes).
 //!  5  int64   silo id
 //!  6  string  content build version
+//!  7  msg     denial (002ab340): 1 reason, 4 message, ...
 //!  8  int     flags (bits copied to sign-on state)
 //! 10  msg     {1 repeated int32}
 //! 12  int64   server clock (seconds) — client logs its clock offset
@@ -41,6 +42,11 @@ pub const SESSION_HMAC_KEY: [u8; 16] = [0x33; 16];
 pub async fn sign_on(State(st): State<Shared>, headers: HeaderMap, body: Bytes) -> Vec<u8> {
     let host = headers.get("host").and_then(|h| h.to_str().ok()).unwrap_or("?");
     info!("signon: request via {host}, {} bytes\n{}", body.len(), pb::dump(&body, 2));
+    let Some(name) = player(&body).filter(|name| crate::psn::register(name).is_ok()) else {
+        // 002aa420 case 2 checks that the denial message is present. Reason 0
+        // takes 002ab340's generic denial path. Keep filesystem details in the log.
+        return pb::Msg::new().uint(1, 2).msg(7, pb::Msg::new().uint(1, 0)).into_bytes();
+    };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     // The client stores field 6 as the address's bytes in memory order (127.0.0.1 must be
     // sent as 0x0100007F; 0x7F000001 shows up as 1.0.0.127 in its BAP status).
@@ -49,7 +55,7 @@ pub async fn sign_on(State(st): State<Shared>, headers: HeaderMap, body: Bytes) 
         .bytes(1, &[0x11; 16])
         .bytes(2, &SESSION_AES_KEY)
         .bytes(3, &SESSION_HMAC_KEY)
-        .bytes(4, format!("d1-backend:{}", player(&body)).as_bytes())
+        .bytes(4, format!("d1-backend:{name}").as_bytes())
         .int(5, (now + 86400) as i64)
         .uint(6, u64::from(ip))
         .uint(7, u64::from(st.bap_port));
@@ -66,17 +72,12 @@ pub async fn sign_on(State(st): State<Shared>, headers: HeaderMap, body: Bytes) 
     out
 }
 
-/// The player named by the request's PSN token (field 2, JSON): the access token is
-/// `d1b-D1NATIVE-<online id>` (psn.rs, d1-native's authorization code). "" if unknown.
-fn player(body: &[u8]) -> String {
-    let token = crate::pb::first_bytes(body, 2).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
-    token
-        .split("\"access_token\":\"d1b-D1NATIVE-")
-        .nth(1)
-        .and_then(|r| r.split('"').next())
-        .filter(|n| *n != "PLACEHOLDER")
-        .unwrap_or("")
-        .to_string()
+/// Field 2 holds the JSON written by native_sign_on_token. A malformed name must
+/// never silently select the first player. PLACEHOLDER is itself a valid online id.
+fn player(body: &[u8]) -> Option<String> {
+    let token = pb::first_bytes(body, 2)?;
+    let json: serde_json::Value = serde_json::from_slice(&token).ok()?;
+    Some(json["access_token"].as_str()?.strip_prefix("d1b-D1NATIVE-")?.to_owned())
 }
 
 /// Engine configuration ("client config") stream carried in sign-on field 4.3.
@@ -100,4 +101,35 @@ fn client_config(st: &Shared) -> Vec<u8> {
     string(101, crate::content::MANIFEST_GUID);
     b.extend_from_slice(&0u32.to_le_bytes());
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_valid_named_player_gets_a_sign_on_token() {
+        let _guard = crate::account::test_store();
+        let st = Shared::new(crate::Config {
+            public_ip: std::net::Ipv4Addr::LOCALHOST,
+            bap_port: 7400,
+            content_version: "test".into(),
+            manifest_url: "test".into(),
+            packages: Default::default(),
+            package_source: Default::default(),
+        });
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let sign = |json: &str| {
+            let request = pb::Msg::new().str(2, json).into_bytes();
+            rt.block_on(sign_on(State(st.clone()), HeaderMap::new(), request.into()))
+        };
+        let response = sign(r#"{"access_token": "d1b-D1NATIVE-PLACEHOLDER"}"#);
+        let success = pb::first_bytes(&response, 2).unwrap();
+        assert_eq!(pb::first_bytes(&success, 4).unwrap(), b"d1-backend:PLACEHOLDER");
+        for invalid in ["{}", "{", r#"{"access_token":"d1b-D1NATIVE-"}"#, r#"{"access_token":"d1b-D1NATIVE-placeholder"}"#] {
+            // Denial (type 2, field 7, generic reason), without a success object.
+            assert_eq!(sign(invalid), [8, 2, 58, 2, 8, 0]);
+        }
+        assert_eq!(crate::account::players(), ["PLACEHOLDER"]);
+    }
 }

@@ -6,6 +6,7 @@
 //! It never talks to the real services.
 
 mod account;
+mod account_ids;
 mod ah;
 mod scoreboard;
 mod script;
@@ -133,13 +134,14 @@ fn run(command: Command) -> Result<(), String> {
     match command {
         Command::ImportBungie { dir, player } => {
             let (a, notes) = bungie::import(&dir)?;
-            for c in &a.characters {
-                println!("character {}: {} items, {} records", c.id, c.items.len(), c.records.len());
+            let counts: Vec<_> = a.characters.iter().map(|c| (c.id, c.items.len(), c.records.len())).collect();
+            account::replace(&player, a)?;
+            for (id, items, records) in counts {
+                println!("character {id}: {items} items, {records} records");
             }
             for n in notes {
                 println!("note: {n}");
             }
-            account::replace(&player, a);
         }
         Command::NewCharacter { race, gender, class, player } => {
             let (rh, gh, ch) = appearance::hashes_of(race, gender, class).ok_or("no such race, gender or class")?;
@@ -148,21 +150,19 @@ fn run(command: Command) -> Result<(), String> {
             let mut w = invest::BitWriter::default();
             invest::encode(&mut w, invest::TYPE_CREATE_REQUEST, &request);
             let creation: String = w.finish().iter().map(|x| format!("{x:02x}")).collect();
-            let id = account::as_player(&player, || {
-                let id = invest::new_character(creation);
-                account::with(|a| a.client_state.get_or_insert_with(invest::seen_everything_state).clone());
-                id
-            });
+            let id = account::edit(&player, |a, offset| {
+                let id = invest::add_character(a, offset, creation);
+                a.client_state.get_or_insert_with(invest::seen_everything_state);
+                Ok(id)
+            })?;
             println!("character {id}");
         }
         Command::Dress { character, item, node, player } => {
-            let id = account::as_player(&player, || {
-                let id = invest::dress(character, item, &node)?;
-                let worn = account::with(|a| a.characters[character].items.clone());
-                let (abilities, own) = gear::abilities(&worn);
-                println!("abilities {abilities:x?}, the character's own {own:x?}");
-                Ok::<i64, String>(id)
+            let (id, (abilities, own)) = account::edit(&player, |a, offset| {
+                let id = invest::dress(a, offset, character, item, &node)?;
+                Ok((id, gear::abilities(&a.characters[character].items)))
             })?;
+            println!("abilities {abilities:x?}, the character's own {own:x?}");
             println!("item {id}");
         }
     }
@@ -191,7 +191,10 @@ async fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
     let args = Args::parse();
-    account::init(args.data_dir.clone());
+    if let Err(e) = account::init(args.data_dir.clone()) {
+        eprintln!("cannot open account store {:?}: {e}", args.data_dir);
+        std::process::exit(1);
+    }
     if let Some(command) = args.command.clone() {
         if args.data_dir.is_none() {
             eprintln!("--data-dir is needed: the account is stored there");
@@ -204,18 +207,25 @@ async fn main() {
         return;
     }
     if let Some(dir) = &args.starter_account {
-        if account::as_player("", || account::characters().is_empty()) {
+        if account::read(|a| a.characters.is_empty()) {
             match membership_folder(dir).ok_or(format!("{}: no summary.json", dir.display())).and_then(|d| bungie::import(&d)) {
                 Ok((a, notes)) => {
-                    info!("account: started from {} ({} characters)", dir.display(), a.characters.len());
+                    let count = a.characters.len();
+                    if let Err(e) = account::replace("", a) {
+                        eprintln!("cannot save starter account: {e}");
+                        std::process::exit(1);
+                    }
+                    info!("account: started from {} ({count} characters)", dir.display());
                     for n in notes {
                         info!("account: import note: {n}");
                     }
-                    account::replace("", a);
                 }
                 Err(e) => warn!("account: starter account not used: {e}"),
             }
         }
+    }
+    if args.data_dir.is_some() {
+        tokio::spawn(account::retry_saves());
     }
     npwebapi::init(args.data_dir.clone());
 
@@ -228,7 +238,7 @@ async fn main() {
         package_source: content::PackageSource { list: args.packages.clone(), dir: args.packages_dir.clone() },
     });
     let bap = tokio::net::TcpListener::bind(format!("{}:{}", args.bind, args.bap_port)).await.expect("bind bap");
-    info!("d1-backend BAP (stub) on {}:{} tcp+udp", args.bind, args.bap_port);
+    info!("d1-backend BAP on {}:{} tcp+udp", args.bind, args.bap_port);
     tokio::spawn(bap::serve(bap));
     let bap_udp = tokio::net::UdpSocket::bind(format!("{}:{}", args.bind, args.bap_port)).await.expect("bind bap udp");
     tokio::spawn(bap::serve_udp(bap_udp));

@@ -144,7 +144,7 @@ fn give(a: &mut crate::account::Account, k: usize, hash: u32, state: &crate::pro
 
 /// Do `f` with the account and the active character's place in it, and what an item is made with.
 fn with_active<R>(f: impl FnOnce(&mut crate::account::Account, usize, &crate::progression::Unlocks, i64) -> Result<R, String>) -> Result<R, String> {
-    let active = crate::account::with(|a| a.active.and_then(|id| a.characters.iter().find(|c| c.id == id).cloned())).ok_or("no active character")?;
+    let active = crate::account::read(|a| a.active.and_then(|id| a.characters.iter().find(|c| c.id == id).cloned())).ok_or("no active character")?;
     let state = crate::rewards::unlock_state(&invest::flag_settings(Some(&active)), invest::server_time());
     let offset = crate::account::id_offset();
     crate::account::with(|a| {

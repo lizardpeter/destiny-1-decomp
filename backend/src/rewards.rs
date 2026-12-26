@@ -55,7 +55,7 @@ pub fn combat_xp(e: ActivityEvent) -> i32 {
 /// A completion also drops gear (drops::completion_drop, placeholder pick).
 pub fn activity_event(e: ActivityEvent) -> Option<Granted> {
     if let ActivityEvent::Completed { activity } = e {
-        set_current(Some((activity, true)));
+        set_current(activity, true);
         match drop_active(activity) {
             Ok(Some(id)) => {
                 tracing::info!("rewards: {e:?}: item {id} dropped");
@@ -82,7 +82,7 @@ pub fn activity_event(e: ActivityEvent) -> Option<Granted> {
 /// The completion drop for the active character, kept with its items. The generator is seeded
 /// from the server time and the account's item count (placeholder: Bungie's is not known).
 fn drop_active(activity: i32) -> Result<Option<i64>, String> {
-    let Some(active) = crate::account::with(|a| a.active.and_then(|id| a.characters.iter().find(|c| c.id == id).cloned())) else {
+    let Some(active) = crate::account::read(|a| a.active.and_then(|id| a.characters.iter().find(|c| c.id == id).cloned())) else {
         return Ok(None);
     };
     let time = crate::invest::server_time();
@@ -111,30 +111,33 @@ fn drop_active(activity: i32) -> Result<Option<i64>, String> {
 /// Guardian Rises the reveal of the Traveler), and after a cinematic it goes there once the profile names no activity.
 /// The live host: named and not completed at the join, completed with the rewards, none in the push that answers the
 /// client's next 0x68 (D1 Reimagined's captures: ps4-56578-reveal-tower-2026-11-08.md).
-static CURRENT: std::sync::Mutex<Option<(i64, i32, bool)>> = std::sync::Mutex::new(None);
-
 pub fn current_activity(character: i64) -> Option<(i32, bool)> {
-    CURRENT.lock().unwrap().filter(|c| c.0 == character).map(|c| (c.1, c.2))
+    crate::account::transient(|a| a.activity.filter(|c| c.0 == character).map(|c| (c.1, c.2)))
 }
 
-fn set_current(v: Option<(i32, bool)>) {
-    let Some(id) = crate::account::with(|a| a.active) else { return };
-    let now = v.map(|(activity, completed)| (id, activity, completed));
-    if std::mem::replace(&mut *CURRENT.lock().unwrap(), now) != now {
-        crate::invest::mark_profile_dirty();
-    }
+fn set_current(activity: i32, completed: bool) {
+    crate::account::transient(|a| {
+        let Some(id) = a.active else { return };
+        let now = (id, activity, completed);
+        if a.activity.replace(now) != Some(now) {
+            a.profile_dirty = true;
+        }
+    });
 }
 
 /// The player is in the activity.
 pub fn activity_started(activity: i32) {
-    set_current(Some((activity, false)));
+    set_current(activity, false);
 }
 
 /// The client asks what comes after an activity (0x68): one that is completed is the character's no longer.
 pub fn activity_left() {
-    if CURRENT.lock().unwrap().is_some_and(|c| c.2) {
-        set_current(None);
-    }
+    crate::account::transient(|a| {
+        if matches!(a.activity, Some((id, _, true)) if Some(id) == a.active) {
+            a.activity = None;
+            a.profile_dirty = true;
+        }
+    });
 }
 
 /// A Guardian Rises, the prologue (Bungie's manifest hash).
@@ -237,7 +240,7 @@ pub struct Granted {
 /// records. None: no active character, or the client would have trapped in an expression (the
 /// records stay as they were).
 pub fn grant_active(category: usize, amount: i32) -> Option<Granted> {
-    let active = crate::account::with(|a| a.active.and_then(|id| a.characters.iter().find(|c| c.id == id).cloned()))?;
+    let active = crate::account::read(|a| a.active.and_then(|id| a.characters.iter().find(|c| c.id == id).cloned()))?;
     let state = unlock_state(&crate::invest::flag_settings(Some(&active)), crate::invest::server_time());
     crate::account::with(|a| {
         let ch = a.characters.iter_mut().find(|c| c.id == active.id)?;
@@ -374,13 +377,57 @@ mod tests {
     }
 
     #[test]
+    fn activities_are_per_player_even_with_the_same_character_id() {
+        use crate::account::{as_player, with};
+        use crate::invest::take_profile_dirty;
+        let _store = crate::account::test_store();
+        // Two players can start from the same imported account.
+        for name in ["Alice", "Bob"] {
+            as_player(name, || with(|a| {
+                a.characters.push(new_character(0));
+                a.active = Some(7);
+            })).unwrap();
+        }
+        as_player("Alice", || {
+            activity_started(164);
+            assert!(take_profile_dirty());
+            activity_started(164);
+            activity_left();
+            assert!(!take_profile_dirty(), "an unfinished activity stays put");
+        }).unwrap();
+        as_player("Bob", || {
+            assert_eq!(current_activity(7), None);
+            activity_started(93);
+            assert!(take_profile_dirty());
+        }).unwrap();
+        as_player("Alice", || {
+            assert_eq!(current_activity(7), Some((164, false)));
+            assert_eq!(current_activity(8), None);
+            set_current(164, true);
+        }).unwrap();
+        as_player("Bob", || {
+            activity_left();
+            assert_eq!(current_activity(7), Some((93, false)));
+            assert!(!take_profile_dirty());
+        }).unwrap();
+        as_player("Alice", || {
+            assert_eq!(current_activity(7), Some((164, true)));
+            assert!(take_profile_dirty());
+            activity_left();
+            assert_eq!(current_activity(7), None);
+            assert!(take_profile_dirty());
+        }).unwrap();
+        assert_eq!(as_player("Bob", || current_activity(7)).unwrap(), Some((93, false)));
+    }
+
+    #[test]
     fn a_completion_sets_story_progress() {
         let _store = crate::account::test_store();
         let row = |hash: u32| (0..2000).find(|&r| crate::drops::activity_hash(r) == Some(hash)).expect("row");
         let mut a: crate::account::Account = serde_json::from_value(serde_json::json!({"characters": [new_character(0)]})).unwrap();
         a.characters[0].flags.insert(crate::invest::NEW_CHARACTER_FLAG, 2);
         a.active = Some(7);
-        crate::account::replace(&crate::account::current(), a);
+        crate::account::replace(&crate::account::current(), a).unwrap();
         // the prologue: its completion flag, and the character past the opening story
         let f = complete_activity(row(PROLOGUE)).expect("the prologue's completion flag");
         assert_eq!(Some(f), crate::bungie::completion_flag(PROLOGUE));

@@ -7,12 +7,23 @@
 //! DemonWare auth step. The token contents are ours to define; the matching backend
 //! service is the only thing that reads them.
 
-use axum::{body::Bytes, http::HeaderMap, Json};
+use axum::{body::Bytes, http::{HeaderMap, StatusCode}, Json};
 use base64::Engine;
 use serde_json::{json, Value};
-use tracing::info;
+use tracing::{info, warn};
 
-pub async fn oauth_token(headers: HeaderMap, body: Bytes) -> Json<Value> {
+/// Register a player for the HTTP services without exposing a filesystem error to clients.
+pub fn register(name: &str) -> Result<(), StatusCode> {
+    crate::account::register(name).map(|_| ()).map_err(|e| {
+        warn!("cannot register player {name:?}: {e}");
+        match e.kind() {
+            std::io::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    })
+}
+
+pub async fn oauth_token(headers: HeaderMap, body: Bytes) -> Result<Json<Value>, StatusCode> {
     let form = String::from_utf8_lossy(&body);
     let field = |k: &str| {
         form.split('&')
@@ -28,23 +39,23 @@ pub async fn oauth_token(headers: HeaderMap, body: Bytes) -> Json<Value> {
         headers.get("host").and_then(|h| h.to_str().ok()).unwrap_or("?")
     );
     // a player is known (a friend of every other) from its sign-in on
-    if let Some(name) = code.strip_prefix("D1NATIVE-").filter(|n| *n != "PLACEHOLDER" && !n.is_empty()) {
-        crate::account::slot_of(name);
+    if let Some(name) = code.strip_prefix("D1NATIVE-") {
+        register(name)?;
     }
     // A JWT-shaped id_token ("header.payload.signature"); nothing verifies the signature.
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let header = b64.encode(br#"{"alg":"none","typ":"JWT"}"#);
     let payload = b64.encode(
         json!({ "iss": "d1-backend", "sub": "d1native-user",
-                "online_id": code.strip_prefix("D1NATIVE-").filter(|n| *n != "PLACEHOLDER").unwrap_or("D1NativeGuardian"),
+                "online_id": code.strip_prefix("D1NATIVE-").unwrap_or("D1NativeGuardian"),
                 "duid": "d1native" })
             .to_string(),
     );
-    Json(json!({
+    Ok(Json(json!({
         "access_token": format!("d1b-{code}"),
         "token_type": "bearer",
         "expires_in": 3600,
         "scope": scope,
         "id_token": format!("{header}.{payload}.d1b"),
-    }))
+    })))
 }

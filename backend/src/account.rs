@@ -1,9 +1,8 @@
 //! Player accounts the backend serves: characters and family versions per player.
 //!
-//! A player is named by their PSN online id, which reaches the backend through the PSN
-//! authorization code (d1-native puts `D1NATIVE-<online id>` in it), the access token,
-//! the sign-on security token and finally the BAP secure hello (`bap.rs`). Code running for
-//! a BAP connection reads the player with [`current`]; everything else uses the first player.
+//! The native client puts its online id in the sign-on request's access token. The
+//! response carries it on to the BAP hello (`bap.rs`). Both the primary connection and
+//! the activity host bind to the player's slot. Commands without --player use slot zero.
 //!
 //! Players get a slot in order of first appearance (kept in `<data>/players.json`). Slot 0 is
 //! the original single account: `<data>/account.json` and ids 0x4D31_0000_0000_0001 (account)
@@ -22,9 +21,10 @@ use crate::saved::Saved;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
+    fs, io,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use tracing::{info, warn};
 
@@ -127,7 +127,7 @@ pub struct Character {
     pub loot_received: Vec<String>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Account {
     pub characters: Vec<Character>,
     /// account-scope progression records (scope 0), by account slot
@@ -156,59 +156,215 @@ pub struct Account {
     /// created. Not kept between runs: the client chooses again after every sign-in.
     #[serde(skip)]
     pub active: Option<i64>,
+    /// A profile change waiting for this player's primary connection.
+    #[serde(skip)]
+    pub profile_dirty: bool,
+    /// Character, activity and completion, shared by this player's host and primary connections.
+    #[serde(skip)]
+    pub activity: Option<(i64, i32, bool)>,
     /// The player's current network session id as reported to Xetrov (request kind 6,
     /// field 43.1, e.g. "FAK_..._000001@orb@<name>@02D100000001"); served to friends in
     /// family 7 so they can join.
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub session_id: Option<String>,
     /// Network compatibility value from the same report (field 43.7; 0x5001 in 01.33), which a
     /// joining friend compares with its own (0x78C210): family 7 slot 1 +0x90.
-    #[serde(default, skip_serializing)]
+    #[serde(skip)]
     pub net_version: Option<u64>,
 }
 
+#[derive(Default)]
+struct Stored {
+    account: Account,
+    file: Option<Saved>,
+}
+
+type SharedAccount = Arc<Mutex<Stored>>;
+
+#[derive(Default)]
 struct Store {
     dir: Option<PathBuf>,
-    /// online id -> slot
+    /// The order in players.json determines the high bits of every new id.
     slots: Vec<String>,
-    accounts: HashMap<usize, Account>,
-    /// players.json, and each loaded account's file
     players: Option<Saved>,
-    files: HashMap<usize, Saved>,
+    accounts: HashMap<usize, SharedAccount>,
+    /// Held until the backend or account command exits. OS locks end even on an abrupt exit.
+    _lock: Option<fs::File>,
 }
+
+fn open<T: serde::de::DeserializeOwned + Default>(path: PathBuf) -> io::Result<(Saved, T)> {
+    let (file, value, reason) = Saved::open(path, |b| serde_json::from_slice(b).ok());
+    if let Some(reason) = reason {
+        if !file.is_writable() {
+            return Err(io::Error::other(reason));
+        }
+        warn!("account: {reason}");
+    }
+    Ok((file, value.unwrap_or_default()))
+}
+
+fn save(file: &mut Saved, value: &(impl Serialize + ?Sized), now: bool) -> io::Result<()> {
+    if let Some(e) = file.save(serde_json::to_vec_pretty(value)?, now)? {
+        // The primary is committed. Retrying a command like new-character would apply it twice.
+        warn!("account: saved the primary, but its backup failed: {e}");
+    }
+    Ok(())
+}
+
+fn check_name(name: &str) -> io::Result<()> {
+    // The online id is also a file stem. Keep the same data directory portable to Windows.
+    let upper = name.to_ascii_uppercase();
+    let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(upper.as_bytes(), [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']);
+    if !crate::invitations::is_player_name(name) || device {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid player name {name:?}")));
+    }
+    Ok(())
+}
+
 impl Store {
-    fn empty() -> Store {
-        Store { dir: None, slots: Vec::new(), accounts: HashMap::new(), players: None, files: HashMap::new() }
+    fn open(dir: Option<PathBuf>) -> io::Result<Self> {
+        let mut s = Self::default();
+        if let Some(dir) = dir {
+            fs::create_dir_all(dir.join("accounts"))?;
+            let lock = fs::File::options().create(true).truncate(false).read(true).write(true).open(dir.join(".account.lock"))?;
+            lock.try_lock().map_err(|e| io::Error::other(format!("cannot lock {} (is another backend running?): {e}", dir.display())))?;
+            s._lock = Some(lock);
+
+            let (file, slots) = open::<Vec<String>>(dir.join("players.json"))?;
+            let mut names = HashSet::new();
+            for name in &slots {
+                check_name(name)?;
+                if !names.insert(name.to_ascii_lowercase()) {
+                    return Err(io::Error::other(format!("players.json contains duplicate player {name:?}")));
+                }
+            }
+            // Missing players.json is normal for a legacy single account. With secondary
+            // saves it could reassign a used slot, even after restoring an older backup.
+            let known: HashSet<_> = slots.iter().skip(1).map(String::as_str).collect();
+            for entry in fs::read_dir(dir.join("accounts"))? {
+                let path = entry?.path();
+                let Some(file) = path.file_name().and_then(|n| n.to_str()) else { continue };
+                let Some(name) = file.strip_suffix(".json").or_else(|| file.strip_suffix(".json.bak")) else { continue };
+                if !known.contains(name) {
+                    return Err(io::Error::other(format!("{} has no matching slot; restore players.json before continuing", path.display())));
+                }
+            }
+            s.slots = slots;
+            s.players = Some(file);
+            s.dir = Some(dir);
+        }
+        let first = s.load(0, "")?;
+        s.accounts.insert(0, first);
+        Ok(s)
+    }
+
+    fn load(&self, slot: usize, name: &str) -> io::Result<SharedAccount> {
+        if let Some(stored) = self.accounts.get(&slot) {
+            return Ok(stored.clone());
+        }
+        let stored = if let Some(dir) = &self.dir {
+            let path = if slot == 0 { dir.join("account.json") } else { dir.join("accounts").join(format!("{name}.json")) };
+            let (file, account) = open(path)?;
+            Stored { account, file: Some(file) }
+        } else {
+            Stored::default()
+        };
+        Ok(Arc::new(Mutex::new(stored)))
+    }
+
+    /// An empty name means the first account for a local command. It is never a registry entry.
+    fn slot(&self, name: &str) -> io::Result<usize> {
+        if name.is_empty() {
+            return Ok(0);
+        }
+        check_name(name)?;
+        if let Some(slot) = self.slots.iter().position(|n| n.eq_ignore_ascii_case(name)) {
+            if self.slots[slot] != name {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("player {name:?} conflicts with {:?}", self.slots[slot])));
+            }
+            return Ok(slot);
+        }
+        Ok(self.slots.len())
+    }
+
+    /// Release the last slot only if the registry can also be rolled back on disk.
+    fn release_last_name(&mut self) -> io::Result<()> {
+        if let Some(file) = &mut self.players {
+            save(file, &self.slots[..self.slots.len() - 1], true)?;
+        }
+        self.slots.pop();
+        Ok(())
+    }
+
+    fn add_name(&mut self, name: &str) -> io::Result<()> {
+        self.slots.push(name.to_owned());
+        if let Some(file) = &mut self.players {
+            if let Err(e) = save(file, &self.slots, true) {
+                self.slots.pop();
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 }
 
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
 
-tokio::task_local! {
-    /// The player a BAP connection serves (set from its secure hello).
-    pub static PLAYER: RefCell<Option<String>>;
+pub struct Player {
+    name: String,
+    slot: usize,
+    stored: SharedAccount,
 }
 
-/// Default online id when nothing names the player (the first slot's name, if any).
-const DEFAULT_PLAYER: &str = "";
+tokio::task_local! {
+    /// Both connections for one player use the same slot. The binding follows the task
+    /// across threads and a temporary friend's binding ends even if its callback unwinds.
+    pub static PLAYER: RefCell<Option<Player>>;
+}
 
-pub fn init(dir: Option<PathBuf>) {
-    if let Some(d) = &dir {
-        let _ = std::fs::create_dir_all(d.join("accounts"));
-    }
-    let mut s = Store { dir, ..Store::empty() };
-    if let Some(d) = &s.dir {
-        let (file, slots, why) = Saved::open(d.join("players.json"), |b| serde_json::from_slice(b).ok());
-        if let Some(why) = why {
-            warn!("account: {why}");
-        }
-        s.slots = slots.unwrap_or_default();
-        s.players = Some(file);
-    }
-    let a = load(&mut s, 0);
-    info!("account: {} players known; first account {} characters", s.slots.len(), a.characters.len());
-    s.accounts.insert(0, a);
+pub fn init(dir: Option<PathBuf>) -> io::Result<()> {
+    let s = Store::open(dir)?;
+    info!("account: {} players known; first account {} characters", s.slots.len(), s.accounts[&0].lock().unwrap().account.characters.len());
     *STORE.lock().unwrap() = Some(s);
+    Ok(())
+}
+
+/// Retry from the latest state even after a disconnect. Release the registry
+/// before touching account files. A player who is busy can wait for the next pass.
+fn retry_pending() {
+    fn retry(file: &mut Saved, value: &impl Serialize) {
+        match file.retry(|| Ok(serde_json::to_vec_pretty(value)?)) {
+            Err(e) => warn!("account: cannot save yet: {e}"),
+            Ok(Some(e)) => warn!("account: cannot refresh backup yet: {e}"),
+            Ok(None) => {}
+        }
+    }
+    let accounts: Vec<_> = {
+        let mut g = STORE.lock().unwrap();
+        let Some(s) = g.as_mut() else { return };
+        if let Some(file) = &mut s.players {
+            retry(file, &s.slots);
+        }
+        s.accounts.values().cloned().collect()
+    };
+    for stored in accounts {
+        if let Ok(mut guard) = stored.try_lock() {
+            let Stored { file, account } = &mut *guard;
+            if let Some(file) = file {
+                retry(file, account);
+            }
+        }
+    }
+}
+
+pub async fn retry_saves() {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        if let Err(e) = tokio::task::spawn_blocking(retry_pending).await {
+            warn!("account: save retry failed: {e}");
+        }
+    }
 }
 
 /// For tests that use the store: an empty in-memory store, and a guard that keeps other such
@@ -217,73 +373,60 @@ pub fn init(dir: Option<PathBuf>) {
 pub fn test_store() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    init(None);
+    init(None).unwrap();
     guard
-}
-
-fn file(s: &Store, slot: usize) -> Option<PathBuf> {
-    let d = s.dir.as_ref()?;
-    Some(if slot == 0 { d.join("account.json") } else { d.join("accounts").join(format!("{}.json", s.slots[slot])) })
-}
-
-fn load(s: &mut Store, slot: usize) -> Account {
-    let Some(path) = file(s, slot) else { return Account::default() };
-    let (file, account, why) = Saved::open(path, |b| serde_json::from_slice(b).ok());
-    if let Some(why) = why {
-        warn!("account: {why}");
-    }
-    s.files.insert(slot, file);
-    account.unwrap_or_default()
 }
 
 /// The current player's online id ("" when unknown).
 pub fn current() -> String {
-    if let Some(n) = OVERRIDE.with(|o| o.borrow().clone()) {
-        return n;
-    }
-    PLAYER.try_with(|p| p.borrow().clone()).ok().flatten().unwrap_or_else(|| DEFAULT_PLAYER.to_string())
+    PLAYER.try_with(|p| p.borrow().as_ref().map(|p| p.name.clone())).ok().flatten().unwrap_or_default()
 }
 
-thread_local! {
-    static OVERRIDE: RefCell<Option<String>> = const { RefCell::new(None) };
+/// A connection holds its own account handle. Reading or saving it takes no
+/// registry lock. A disk write holds only that player's account lock.
+fn current_account() -> SharedAccount {
+    PLAYER.try_with(|p| p.borrow().as_ref().map(|p| p.stored.clone())).ok().flatten().unwrap_or_else(|| {
+        STORE.lock().unwrap().as_ref().expect("account store initialized").accounts[&0].clone()
+    })
 }
 
-/// Run `f` as another player (synchronous code only): e.g. building that player's families
-/// for a friend who subscribed to them.
-pub fn as_player<R>(name: &str, f: impl FnOnce() -> R) -> R {
-    let prev = OVERRIDE.with(|o| o.replace(Some(name.to_string())));
-    let r = f();
-    OVERRIDE.with(|o| *o.borrow_mut() = prev);
-    r
+/// Run synchronous code for another player, e.g. a friend whose family was requested.
+pub fn as_player<R>(name: &str, f: impl FnOnce() -> R) -> io::Result<R> {
+    Ok(PLAYER.sync_scope(RefCell::new(Some(register(name)?)), f))
 }
 
-/// Name the player of the current BAP connection.
-pub fn set_current(name: &str) {
-    let _ = PLAYER.try_with(|p| *p.borrow_mut() = Some(name.to_string()));
-    let slot = slot_of(name);
-    info!("account: connection is player {name:?} (slot {slot})");
-}
-
-/// Slot of a player (assigned on first use; "" is slot 0).
-pub fn slot_of(name: &str) -> usize {
-    let mut g = STORE.lock().unwrap();
-    let s = g.get_or_insert_with(Store::empty);
-    if name.is_empty() {
-        return 0;
-    }
-    if let Some(i) = s.slots.iter().position(|n| n == name) {
-        return i;
-    }
-    s.slots.push(name.to_string());
-    let i = s.slots.len() - 1;
-    if let Some(file) = &mut s.players {
-        let saved = serde_json::to_vec_pretty(&s.slots).map_err(std::io::Error::from).and_then(|b| file.save(b, true));
-        if let Err(e) = saved {
-            warn!("account: cannot save the players: {e}");
+/// Never carry pending activity-host work from one player to another.
+pub fn set_current(name: &str) -> io::Result<()> {
+    PLAYER.with(|p| {
+        let mut binding = p.borrow_mut();
+        if let Some(player) = &*binding {
+            if player.name != name {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot change player on a live connection"));
+            }
+        } else {
+            let player = register(name)?;
+            info!("account: connection is player {name:?} (slot {})", player.slot);
+            *binding = Some(player);
         }
+        Ok(())
+    })
+}
+
+/// Publish the slot only after loading the account and saving the player's name.
+pub fn register(name: &str) -> io::Result<Player> {
+    if name.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing online id"));
     }
-    info!("account: new player {name:?} -> slot {i}");
-    i
+    let mut g = STORE.lock().unwrap();
+    let s = g.as_mut().expect("account store initialized");
+    let slot = s.slot(name)?;
+    let stored = s.load(slot, name)?;
+    if slot == s.slots.len() {
+        s.add_name(name)?;
+        info!("account: new player {name:?} -> slot {slot}");
+    }
+    s.accounts.entry(slot).or_insert_with(|| stored.clone());
+    Ok(Player { name: name.to_owned(), slot, stored })
 }
 
 /// Every player the backend knows (slot order).
@@ -294,29 +437,70 @@ pub fn players() -> Vec<String> {
 
 /// Id offset of the current player's slot.
 pub fn id_offset() -> i64 {
-    (slot_of(&current()) as i64) << 32
+    let slot = PLAYER.try_with(|p| p.borrow().as_ref().map(|p| p.slot)).ok().flatten().unwrap_or(0);
+    (slot as i64) << 32
+}
+
+/// Only the offline commands and the starter import use this path. Stage all their changes,
+/// including any allocated ids, and publish the result once the whole command has succeeded.
+pub fn edit<R>(name: &str, f: impl FnOnce(&mut Account, i64) -> Result<R, String>) -> Result<R, String> {
+    let mut g = STORE.lock().unwrap();
+    let s = g.as_mut().expect("account store initialized");
+    let slot = s.slot(name).map_err(|e| e.to_string())?;
+    let handle = s.load(slot, name).map_err(|e| e.to_string())?;
+    let mut stored = handle.lock().unwrap();
+    let mut staged = stored.account.clone();
+    let result = f(&mut staged, (slot as i64) << 32)?;
+
+    // Reserve a new slot first. An interruption may leave an empty slot, but
+    // can never leave an account with ids the next player could be issued.
+    let new = !name.is_empty() && slot == s.slots.len();
+    if new {
+        s.add_name(name).map_err(|e| e.to_string())?;
+    }
+    if let Some(file) = &mut stored.file {
+        if let Err(e) = save(file, &staged, true) {
+            if new {
+                if let Err(rollback) = s.release_last_name() {
+                    return Err(format!("{e}. Could not release slot {slot} in players.json: {rollback}"));
+                }
+            }
+            return Err(e.to_string());
+        }
+    }
+    stored.account = staged;
+    drop(stored);
+    s.accounts.insert(slot, handle);
+    Ok(result)
 }
 
 pub fn with<R>(f: impl FnOnce(&mut Account) -> R) -> R {
-    let slot = slot_of(&current());
-    let mut g = STORE.lock().unwrap();
-    let s = g.get_or_insert_with(Store::empty);
-    if !s.accounts.contains_key(&slot) {
-        let a = load(s, slot);
-        s.accounts.insert(slot, a);
-    }
-    let r = f(s.accounts.get_mut(&slot).unwrap());
-    if let Some(file) = s.files.get_mut(&slot) {
-        let saved = serde_json::to_vec_pretty(&s.accounts[&slot]).map_err(std::io::Error::from).and_then(|b| file.save(b, false));
-        if let Err(e) = saved {
-            warn!("account: cannot save slot {slot} yet: {e}");
+    let stored = current_account();
+    let mut guard = stored.lock().unwrap();
+    let Stored { file, account } = &mut *guard;
+    let r = f(account);
+    if let Some(file) = file {
+        if let Err(e) = save(file, account, false) {
+            if e.kind() != io::ErrorKind::WouldBlock {
+                warn!("account: cannot save yet: {e}");
+            }
         }
     }
     r
 }
 
+/// Only for session state that never goes to disk.
+pub fn transient<R>(f: impl FnOnce(&mut Account) -> R) -> R {
+    f(&mut current_account().lock().unwrap().account)
+}
+
+/// Reading a profile does not write or reserialize it.
+pub fn read<R>(f: impl FnOnce(&Account) -> R) -> R {
+    transient(|a| f(a))
+}
+
 pub fn characters() -> Vec<Character> {
-    with(|a| a.characters.clone())
+    read(|a| a.characters.clone())
 }
 
 /// Next queuez version for a family (baselines start at 1).
@@ -331,8 +515,7 @@ pub fn next_version(family: u32) -> i32 {
 /// First item instance id of slot 0; ids of slot n are offset by n << 32 like every other id.
 pub const FIRST_ITEM_ID: i64 = 0x4D31_0000_1000_0000;
 
-/// A new item instance on an account whose ids are offset by `offset` (id_offset(), read
-/// before `with` takes the store), not yet placed anywhere.
+/// A new item instance with the player's slot offset, not yet placed anywhere.
 pub fn new_item(a: &mut Account, offset: i64, hash: u32) -> Item {
     let id = FIRST_ITEM_ID + offset + a.items_created;
     a.items_created += 1;
@@ -341,11 +524,62 @@ pub fn new_item(a: &mut Account, offset: i64, hash: u32) -> Item {
 
 /// Replace a player's stored account (`d1-backend import-bungie`); the family versions sent so far
 /// are kept, so a client that reconnects sees them increase.
-pub fn replace(name: &str, mut account: Account) {
-    as_player(name, || {
-        with(|a| {
-            account.versions = std::mem::take(&mut a.versions);
-            *a = account;
-        })
+pub fn replace(name: &str, mut account: Account) -> Result<(), String> {
+    edit(name, |a, _| {
+        account.versions = std::mem::take(&mut a.versions);
+        *a = account;
+        Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_keeps_its_own_player_after_nested_subscriptions() {
+        let _guard = test_store();
+        PLAYER.sync_scope(RefCell::new(None), || {
+            set_current("Ann").unwrap();
+            set_current("Ann").unwrap();
+            assert!(set_current("Anna").is_err());
+            assert_eq!(players(), ["Ann"]);
+            with(|a| a.grimoire = 7);
+            as_player("Anna", || {
+                assert_eq!(id_offset(), 1 << 32);
+                assert_eq!(read(|a| a.grimoire), 0);
+                with(|a| a.grimoire = 8);
+                as_player("Ann", || assert_eq!(read(|a| a.grimoire), 7)).unwrap();
+                assert_eq!(current(), "Anna");
+                assert_eq!(read(|a| a.grimoire), 8);
+            }).unwrap();
+            assert_eq!(current(), "Ann");
+            assert_eq!(id_offset(), 0);
+            let friend = crate::invest::account_id_for_slot(1);
+            let update = crate::invest::family_baseline(crate::invest::FAMILY_STATUS, friend).unwrap();
+            assert_eq!((update.root, update.version), (friend, 1));
+            assert!(read(|a| a.versions.is_empty()));
+            assert_eq!(read(|a| a.grimoire), 7);
+        });
+    }
+
+    #[test]
+    fn replacement_preserves_versions_but_drops_session_state() {
+        let _guard = test_store();
+        as_player("Ann", || {
+            assert_eq!(next_version(4), 1);
+            transient(|a| {
+                a.activity = Some((7, 164, true));
+                a.profile_dirty = true;
+                a.active = Some(7);
+            });
+            let saved = read(|a| serde_json::to_value(a).unwrap());
+            for key in ["active", "activity", "profile_dirty"] {
+                assert!(saved.get(key).is_none());
+            }
+            replace("Ann", Account::default()).unwrap();
+            assert!(read(|a| a.active.is_none() && a.activity.is_none() && !a.profile_dirty));
+            assert_eq!(next_version(4), 2);
+        }).unwrap();
+    }
 }

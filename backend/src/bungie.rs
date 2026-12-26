@@ -2,9 +2,9 @@
 //!
 //! `<dir>` is one membership's folder of responses as tools/archive saves them (the layout of
 //! analysis/research/bungie-accounts): `summary.json` (Account/Summary) and, per character,
-//! `character-<id>/inventory.json` (Inventory), `progression.json` (Progression) and
-//! `activities.json` (Activities). What is
-//! taken, and where it goes (account.rs):
+//! `character-<id>/inventory.json` (Inventory) and `progression.json` (Progression). Refuse an
+//! empty roster, a character with no level record or equipment, or ambiguous ids before replacing
+//! an account. Activities and individual item pages are optional. What is taken (account.rs):
 //!
 //! | Bungie.net | stored as |
 //! |---|---|
@@ -30,6 +30,7 @@ use crate::account::{Account, Character, Item, Reported};
 use crate::appearance::{creation_request, Look};
 use crate::progression::Record;
 use serde_json::Value as Json;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// The client's flag index of an activity's completion flag (Bungie's manifest,
@@ -53,74 +54,100 @@ pub(crate) fn completion_flag(activity: u32) -> Option<i64> {
 
 fn read(path: &Path) -> Result<Json, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let v: Json = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    match v.pointer("/Response/data") {
-        Some(d) => Ok(d.clone()),
-        None => Err(format!("{}: no Response.data ({})", path.display(), v["ErrorStatus"].as_str().unwrap_or("?"))),
+    let mut v: Json = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    if v.get("ErrorCode").is_some_and(|code| code != 1) || v.get("ErrorStatus").is_some_and(|s| s != "Success") {
+        return Err(format!("{}: ErrorCode {} ({})", path.display(), v["ErrorCode"], v["ErrorStatus"]));
+    }
+    v.pointer_mut("/Response/data").filter(|d| d.is_object()).map(Json::take).ok_or_else(|| format!("{}: no Response.data", path.display()))
+}
+
+/// A missing or oversized number must not silently turn into zero or wrap into a different hash.
+fn field<'a, T: serde::Deserialize<'a>>(object: &'a Json, name: &str) -> Result<T, String> {
+    T::deserialize(&object[name]).map_err(|e| format!("{name}: {e}"))
+}
+
+/// Supplementary fields may be absent. When present they still need to fit.
+fn optional<'a, T: serde::Deserialize<'a> + Default>(object: &'a Json, name: &str) -> Result<T, String> {
+    Ok(field::<Option<T>>(object, name)?.unwrap_or_default())
+}
+
+fn list<T>(object: &Json, name: &str, parse: impl Fn(&Json) -> Result<T, String>) -> Result<Vec<T>, String> {
+    match &object[name] {
+        Json::Null => Ok(Vec::new()),
+        Json::Array(entries) => entries.iter().map(parse).collect(),
+        _ => Err(format!("{name}: expected an array")),
     }
 }
 
-fn u32_of(v: &Json) -> u32 {
-    v.as_u64().unwrap_or(0) as u32
-}
-fn i32_of(v: &Json) -> i32 {
-    v.as_i64().unwrap_or(0) as i32
-}
 /// Ids come as decimal strings.
 fn id_of(v: &Json, what: &str) -> Result<i64, String> {
-    v.as_str().and_then(|s| s.parse().ok()).ok_or(format!("{what}: not an id: {v}"))
+    v.as_str().and_then(|s| s.parse().ok()).filter(|&id| id >= 0).ok_or_else(|| format!("{what}: not an id: {v}"))
 }
 
-fn look(c: &Json) -> Look {
-    Look {
-        personality: u32_of(&c["personality"]),
-        face: u32_of(&c["face"]),
-        skin_colour: u32_of(&c["skinColor"]),
-        lip_colour: u32_of(&c["lipColor"]),
-        eye_colour: u32_of(&c["eyeColor"]),
-        hair_colour: u32_of(&c["hairColor"]),
-        feature_colour: u32_of(&c["featureColor"]),
-        decal_colour: u32_of(&c["decalColor"]),
-        hair_index: c["hairIndex"].as_i64().unwrap_or(0),
-        feature_index: c["featureIndex"].as_i64().unwrap_or(0),
-        decal_index: c["decalIndex"].as_i64().unwrap_or(0),
-    }
+fn creation(base: &Json) -> Result<crate::invest::Value, String> {
+    let c = &base["customization"];
+    let look = Look {
+        personality: optional(c, "personality")?,
+        face: field(c, "face")?,
+        skin_colour: field(c, "skinColor")?,
+        lip_colour: field(c, "lipColor")?,
+        eye_colour: field(c, "eyeColor")?,
+        hair_colour: field(c, "hairColor")?,
+        feature_colour: field(c, "featureColor")?,
+        decal_colour: field(c, "decalColor")?,
+        hair_index: optional::<i8>(c, "hairIndex")?.into(),
+        feature_index: optional::<i8>(c, "featureIndex")?.into(),
+        decal_index: optional::<i8>(c, "decalIndex")?.into(),
+    };
+    creation_request(field(base, "raceHash")?, field(base, "genderHash")?, field(base, "classHash")?, &look)
+}
+
+fn stat(s: &Json) -> Result<(u32, i32), String> {
+    Ok((field(s, "statHash")?, field(s, "value")?))
 }
 
 /// A progression as a record of the client's table; None when the client has no such progression.
-fn record(p: &Json, index: &std::collections::HashMap<u32, usize>) -> Option<Record> {
-    let i = *index.get(&u32_of(&p["progressionHash"]))?;
-    Some(Record {
-        total: i32_of(&p["currentProgress"]),
+fn record(p: &Json, index: &HashMap<u32, usize>) -> Result<Option<Record>, String> {
+    let hash: u32 = field(p, "progressionHash")?;
+    let Some(&i) = index.get(&hash) else { return Ok(None) };
+    Ok(Some(Record {
+        total: field(p, "currentProgress")?,
         // the two capped accumulators (progression policies' cap_a / cap_b). Inferred from the
         // API's names and its definitions' daily and weekly limits; the order is not traced.
-        accumulator_a: i32_of(&p["dailyProgress"]),
-        accumulator_b: i32_of(&p["weeklyProgress"]),
+        accumulator_a: optional(p, "dailyProgress")?,
+        accumulator_b: optional(p, "weeklyProgress")?,
         progression: i as i16,
-    })
+    }))
 }
 
-fn item(it: &Json, index: &std::collections::HashMap<u32, usize>) -> Result<Item, String> {
+fn item(it: &Json, index: &HashMap<u32, usize>) -> Result<Item, String> {
+    let id = id_of(&it["itemInstanceId"], "itemInstanceId")?;
+    let hash = field(it, "itemHash")?;
+    let equipped = field(it, "isEquipped")?;
+    // Zero is the absence of an instance id on a stack, never the id of a piece of equipment.
+    if id == 0 && (equipped || crate::gear::by_hash(hash).is_some_and(|row| row.unique)) {
+        return Err(format!("item {hash}: missing itemInstanceId"));
+    }
+    let quantity = field::<i32>(it, "stackSize")?;
+    if quantity <= 0 {
+        return Err(format!("item {hash}: invalid stackSize {quantity}"));
+    }
     Ok(Item {
-        id: id_of(&it["itemInstanceId"], "itemInstanceId")?,
-        hash: u32_of(&it["itemHash"]),
-        quantity: i32_of(&it["stackSize"]).max(1),
-        equipped: it["isEquipped"].as_bool().unwrap_or(false),
-        primary: it.get("primaryStat").map(|s| i32_of(&s["value"])),
-        record: it.get("progression").and_then(|p| record(p, index)),
+        id,
+        hash,
+        quantity,
+        equipped,
+        primary: it.get("primaryStat").filter(|s| !s.is_null()).map(|s| field(s, "value")).transpose()?,
+        record: it.get("progression").filter(|p| !p.is_null()).map(|p| record(p, index)).transpose()?.flatten(),
         reported: Some(Reported {
-            item_level: i32_of(&it["itemLevel"]),
-            quality_level: i32_of(&it["qualityLevel"]),
-            equip_level: i32_of(&it["equipRequiredLevel"]),
-            damage_type: i32_of(&it["damageType"]),
-            talent_grid: u32_of(&it["talentGridHash"]),
-            nodes: it["nodes"].as_array().map_or(vec![], |n| {
-                n.iter().map(|n| (n["isActivated"].as_bool().unwrap_or(false), i32_of(&n["stepIndex"]), i32_of(&n["state"]))).collect()
-            }),
-            stats: it["stats"].as_array().map_or(vec![], |s| s.iter().map(|s| (u32_of(&s["statHash"]), i32_of(&s["value"]))).collect()),
-            perks: it["perks"].as_array().map_or(vec![], |p| {
-                p.iter().map(|p| (u32_of(&p["perkHash"]), p["isActive"].as_bool().unwrap_or(false))).collect()
-            }),
+            item_level: optional(it, "itemLevel")?,
+            quality_level: optional::<i16>(it, "qualityLevel")?.into(), // item member 2 in gear::owned_item_values
+            equip_level: optional(it, "equipRequiredLevel")?,
+            damage_type: optional(it, "damageType")?,
+            talent_grid: optional(it, "talentGridHash")?,
+            nodes: list(it, "nodes", |n| Ok((field(n, "isActivated")?, field::<u8>(n, "stepIndex")?.into(), field(n, "state")?)))?,
+            stats: list(it, "stats", stat)?,
+            perks: list(it, "perks", |p| Ok((field(p, "perkHash")?, field(p, "isActive")?)))?,
             materials: vec![],
             rolls: None,
             slots: None,
@@ -129,12 +156,24 @@ fn item(it: &Json, index: &std::collections::HashMap<u32, usize>) -> Result<Item
     })
 }
 
+/// Every bucket must be readable, including those with no items. Silently skipping a malformed
+/// group can drop a whole character's equipment from a seemingly successful import.
+fn inventory_items(inventory: &Json) -> Result<Vec<&Json>, String> {
+    let mut items = Vec::new();
+    for (name, group) in inventory["buckets"].as_object().ok_or("no buckets")? {
+        for bucket in group.as_array().ok_or_else(|| format!("invalid bucket group {name}"))? {
+            items.extend(bucket["items"].as_array().ok_or_else(|| format!("{name}: no items array"))?);
+        }
+    }
+    Ok(items)
+}
+
 /// (node index, [(material item hash, count)]) of the nodes an item page says still cost anything.
 fn materials(nodes: &Json) -> Vec<(usize, Vec<(u32, i32)>)> {
     nodes.as_array().into_iter().flatten()
         .filter_map(|n| {
-            let m: Vec<(u32, i32)> = n["materialsToUpgrade"].as_array()?.iter().map(|m| (u32_of(&m["itemHash"]), i32_of(&m["count"]))).collect();
-            (!m.is_empty()).then(|| (n["nodeIndex"].as_u64().unwrap_or(0) as usize, m))
+            let m = list(n, "materialsToUpgrade", |m| Ok((field(m, "itemHash")?, field(m, "count")?))).ok()?;
+            (!m.is_empty()).then_some((field(n, "nodeIndex").ok()?, m))
         })
         .collect()
 }
@@ -161,12 +200,30 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
     let index = crate::progression::index_by_hash(defs);
     let summary = read(&dir.join("summary.json"))?;
     let mut notes = Vec::new();
-    let mut account = Account { grimoire: i32_of(&summary["grimoireScore"]), client_state: Some(crate::invest::seen_everything_state()), ..Default::default() };
-    for c in summary["characters"].as_array().ok_or("summary.json: no characters")? {
+    let mut account = Account { grimoire: optional(&summary, "grimoireScore")?, client_state: Some(crate::invest::seen_everything_state()), ..Default::default() };
+    let characters = summary["characters"].as_array().filter(|c| !c.is_empty()).ok_or("summary.json: no characters")?;
+    // The account and profile each have ten id slots (invest::character_list).
+    if characters.len() > 10 {
+        return Err("summary.json: too many characters".into());
+    }
+    let mut instances = HashSet::new();
+    for c in characters {
         let base = &c["characterBase"];
         let id = id_of(&base["characterId"], "characterId")?;
-        let request = creation_request(u32_of(&base["raceHash"]), u32_of(&base["genderHash"]), u32_of(&base["classHash"]), &look(&base["customization"]))
-            .map_err(|e| format!("character {id}: {e}"))?;
+        if id == 0 {
+            return Err("summary.json: zero characterId".into());
+        }
+        if account.characters.iter().any(|ch| ch.id == id) {
+            return Err(format!("summary.json: duplicate characterId {id}"));
+        }
+        for key in ["membershipId", "membershipType"] {
+            if let (Some(expected), Some(actual)) = (summary.get(key), base.get(key)) {
+                if actual != expected {
+                    return Err(format!("summary.json: character {id} has a different {key}"));
+                }
+            }
+        }
+        let request = creation(base).map_err(|e| format!("character {id}: {e}"))?;
         let mut w = crate::invest::BitWriter::default();
         crate::invest::encode(&mut w, crate::invest::TYPE_CREATE_REQUEST, &request);
         let mut ch = Character {
@@ -176,17 +233,26 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
             items: vec![],
             records: vec![],
             flags: Default::default(),
-            stats: base["stats"].as_object().map_or(vec![], |m| m.values().map(|s| (u32_of(&s["statHash"]), i32_of(&s["value"]))).collect()),
+            stats: match &base["stats"] {
+                Json::Null => Vec::new(),
+                Json::Object(m) => m.values().map(stat).collect::<Result<_, _>>()?,
+                _ => return Err(format!("character {id}: invalid stats")),
+            },
             lost_items: vec![],
             loot: vec![],
             loot_received: vec![],
         };
         let folder = dir.join(format!("character-{id}"));
-        for p in read(&folder.join("progression.json"))?["progressions"].as_array().ok_or("progression.json: no progressions")? {
-            let Some(r) = record(p, &index) else {
+        let progression = read(&folder.join("progression.json"))?;
+        let mut seen = HashSet::new();
+        for p in progression["progressions"].as_array().ok_or_else(|| format!("character {id}: progression.json: no progressions"))? {
+            let Some(r) = record(p, &index).map_err(|e| format!("character {id}: progression.json: {e}"))? else {
                 notes.push(format!("character {id}: progression {} is not in the client's table", p["progressionHash"]));
                 continue;
             };
+            if !seen.insert(r.progression) {
+                return Err(format!("character {id}: progression.json: duplicate progression {}", p["progressionHash"]));
+            }
             match defs.progressions[r.progression as usize].scope {
                 1 => ch.records.push(r),
                 // account records come with every character; they are the same in each
@@ -198,42 +264,51 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
                 s => notes.push(format!("character {id}: progression {} has scope {s}, which is neither the account's nor a character's", p["progressionHash"])),
             }
         }
+        let level = crate::progression::character_level(defs, &ch.records);
+        if level == 0 {
+            return Err(format!("character {id}: progression.json: missing or invalid level progression"));
+        }
         let inventory = read(&folder.join("inventory.json"))?;
-        for group in inventory["buckets"].as_object().ok_or("inventory.json: no buckets")?.values() {
-            for it in group.as_array().into_iter().flatten().flat_map(|b| b["items"].as_array().into_iter().flatten()) {
-                let mut it = item(it, &index).map_err(|e| format!("character {id}: {e}"))?;
-                // the item's own page, where the account has it: what its nodes still cost
-                if let (Ok(page), Some(rep)) = (read(&folder.join("items").join(format!("{}.json", it.id))), it.reported.as_mut()) {
-                    rep.materials = materials(&page["talentNodes"]);
-                }
-                match crate::gear::by_hash(it.hash) {
-                    None => notes.push(format!("character {id}: item {} is not in the client's item table (kept, not served)", it.hash)),
-                    // the node states must be those of the grid the client gives the item
-                    Some(row) => {
-                        if let Some(e) = grid_problem(row, it.reported.as_ref()) {
-                            notes.push(format!("character {id}: item {}: {e} (served without its talent grid)", it.hash));
-                        } else if let (Some(g), Some(rep)) = (row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)), it.reported.as_ref()) {
-                            if let Err(e) = crate::gear::material_choice(g, &rep.materials) {
-                                notes.push(format!("character {id}: item {}: {e} (served without a material choice)", it.hash));
-                            }
-                        }
-                    }
-                }
-                // Bungie.net has the item equipped, so its servers found the slot unlocked and the
-                // item's requirements met: the flags those name are true. A flag is kept where the
-                // client stores it (the account's or the character's list); one with no stored
-                // slot is derived (the class, the weapon types) and not ours to keep.
-                if let Some(row) = crate::gear::by_hash(it.hash).filter(|_| it.equipped) {
-                    for f in crate::gear::equip_flags(row).0 {
-                        match crate::invest::flag_slot(f as i64) {
-                            Some(crate::invest::FlagSlot::Character(_)) => drop(ch.flags.insert(f, 2)),
-                            Some(_) => drop(account.flags.insert(f, 2)),
-                            None => {}
-                        }
-                    }
-                }
-                ch.items.push(it);
+        let invalid_inventory = |e: String| format!("character {id}: inventory.json: {e}");
+        for it in inventory_items(&inventory).map_err(invalid_inventory)? {
+            let mut it = item(it, &index).map_err(invalid_inventory)?;
+            if it.id != 0 && !instances.insert(it.id) {
+                return Err(invalid_inventory(format!("duplicate itemInstanceId {}", it.id)));
             }
+            // the item's own page, where the account has it: what its nodes still cost
+            if let (Ok(page), Some(rep)) = (read(&folder.join("items").join(format!("{}.json", it.id))), it.reported.as_mut()) {
+                rep.materials = materials(&page["talentNodes"]);
+            }
+            match crate::gear::by_hash(it.hash) {
+                None => notes.push(format!("character {id}: item {} is not in the client's item table (kept, not served)", it.hash)),
+                // the node states must be those of the grid the client gives the item
+                Some(row) => {
+                    if let Some(e) = grid_problem(row, it.reported.as_ref()) {
+                        notes.push(format!("character {id}: item {}: {e} (served without its talent grid)", it.hash));
+                    } else if let (Some(g), Some(rep)) = (row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)), it.reported.as_ref()) {
+                        if let Err(e) = crate::gear::material_choice(g, &rep.materials) {
+                            notes.push(format!("character {id}: item {}: {e} (served without a material choice)", it.hash));
+                        }
+                    }
+                }
+            }
+            // Bungie.net has the item equipped, so its servers found the slot unlocked and the
+            // item's requirements met: the flags those name are true. A flag is kept where the
+            // client stores it (the account's or the character's list); one with no stored
+            // slot is derived (the class, the weapon types) and not ours to keep.
+            if let Some(row) = crate::gear::by_hash(it.hash).filter(|_| it.equipped) {
+                for f in crate::gear::equip_flags(row).0 {
+                    match crate::invest::flag_slot(f as i64) {
+                        Some(crate::invest::FlagSlot::Character(_)) => drop(ch.flags.insert(f, 2)),
+                        Some(_) => drop(account.flags.insert(f, 2)),
+                        None => {}
+                    }
+                }
+            }
+            ch.items.push(it);
+        }
+        if !ch.items.iter().any(|it| it.equipped) {
+            return Err(invalid_inventory("no equipped items".into()));
         }
         // completed activities: the completion flag Bungie's manifest gives each activity, by its
         // hash in the client's flag storage (every one is a character flag)
@@ -241,7 +316,10 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
             Err(e) => notes.push(format!("character {id}: no activity completions ({e})")),
             Ok(acts) => {
                 for a in acts["available"].as_array().into_iter().flatten().filter(|a| a["isCompleted"].as_bool() == Some(true)) {
-                    let hash = u32_of(&a["activityHash"]);
+                    let Ok(hash) = field(a, "activityHash") else {
+                        notes.push(format!("character {id}: completed activity has no valid activityHash"));
+                        continue;
+                    };
                     match completion_flag(hash) {
                         Some(f) => drop(ch.flags.insert(f as i32, 2)),
                         None => notes.push(format!("character {id}: activity {hash} has no completion flag the client stores")),
@@ -249,8 +327,7 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
                 }
             }
         }
-        let level = crate::progression::character_level(defs, &ch.records);
-        if level != i32_of(&c["characterLevel"]) {
+        if level != optional::<i32>(c, "characterLevel")? {
             notes.push(format!("character {id}: level {level} from its record, Bungie.net says {}", c["characterLevel"]));
         }
         if level > 1 {
@@ -277,6 +354,74 @@ pub mod tests {
         let ok = std::process::Command::new("tar").arg("-xJf").arg(archive).arg("-C").arg(&out).status().expect("tar").success();
         assert!(ok, "tar could not unpack {archive}");
         out.join("Dattowatto/2-4611686018428389623")
+    }
+
+    #[test]
+    fn incomplete_archive_is_not_a_replacement_account() {
+        use serde_json::json;
+        use std::fs;
+        let dir = dattowatto("incomplete");
+        let reject = |file: &Path, at: &str, replacement: Json, why: &str| {
+            let bytes = fs::read(file).unwrap();
+            let mut response: Json = serde_json::from_slice(&bytes).unwrap();
+            *response.pointer_mut(at).unwrap() = replacement;
+            fs::write(file, response.to_string()).unwrap();
+            let err = import(&dir).err().unwrap_or_else(|| panic!("accepted {} {at}", file.display()));
+            assert!(err.contains(why), "{at}: {err}");
+            fs::write(file, bytes).unwrap();
+        };
+        let summary = dir.join("summary.json");
+        let chars = &read(&summary).unwrap()["characters"];
+        let first = &chars[0]["characterBase"]["characterId"];
+        reject(&summary, "/ErrorCode", json!(5), "ErrorCode");
+        reject(&summary, "/ErrorStatus", json!("DestinyAccountNotFound"), "DestinyAccountNotFound");
+        reject(&summary, "/Response/data/characters", json!([]), "no characters");
+        reject(&summary, "/Response/data/characters/0/characterBase/characterId", json!("0"), "characterId");
+        reject(&summary, "/Response/data/characters/0/characterBase/membershipId", json!("1"), "membershipId");
+        reject(&summary, "/Response/data/characters/1/characterBase/characterId", first.clone(), "duplicate characterId");
+        reject(&summary, "/Response/data/characters/0/characterBase/customization/hairIndex", json!(261), "hairIndex");
+
+        let folder = dir.join(format!("character-{}", first.as_str().unwrap()));
+        let progression = folder.join("progression.json");
+        reject(&progression, "/Response/data/progressions", json!([]), "level progression");
+        reject(&progression, "/Response/data/progressions/0/currentProgress", json!(1i64 << 32), "currentProgress");
+        let duplicate = read(&progression).unwrap()["progressions"][0].clone();
+        reject(&progression, "/Response/data/progressions/1", duplicate, "duplicate progression");
+        let inventory = folder.join("inventory.json");
+        reject(&inventory, "/Response/data/buckets", json!({}), "equipped");
+        reject(&inventory, "/Response/data/buckets/Equippable", json!({}), "Equippable");
+        reject(&inventory, "/Response/data/buckets/Equippable/0/items", Json::Null, "items");
+        reject(&inventory, "/Response/data/buckets/Equippable/0/items/0/itemHash", json!(1u64 << 32), "itemHash");
+        reject(&inventory, "/Response/data/buckets/Equippable/0/items/0/itemInstanceId", json!("0"), "itemInstanceId");
+        reject(&inventory, "/Response/data/buckets/Equippable/0/items/0/stackSize", json!(-1), "stackSize");
+        reject(&inventory, "/Response/data/buckets/Equippable/0/items/0/nodes/0/stepIndex", json!(-1), "stepIndex");
+        let second = dir.join(format!("character-{}/inventory.json", chars[1]["characterBase"]["characterId"].as_str().unwrap()));
+        let other = read(&second).unwrap()["buckets"]["Equippable"][0]["items"][0]["itemInstanceId"].clone();
+        reject(&inventory, "/Response/data/buckets/Equippable/0/items/0/itemInstanceId", other, "duplicate itemInstanceId");
+        fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn optional_pages_and_items_without_instance_ids() {
+        use serde_json::json;
+        use std::fs;
+        let dir = dattowatto("optional");
+        let folder = dir.join("character-2305843009215854418");
+        fs::remove_file(folder.join("activities.json")).unwrap();
+        fs::remove_dir_all(folder.join("items")).unwrap();
+        let path = folder.join("inventory.json");
+        let mut inventory = read(&path).unwrap();
+        let stack = json!({"itemInstanceId":"0", "itemHash":crate::rewards::GLIMMER, "isEquipped":false, "stackSize":2});
+        let unknown = json!({"itemInstanceId":"1", "itemHash":u32::MAX, "isEquipped":false, "stackSize":1});
+        inventory["buckets"]["Item"][0]["items"] = json!([stack, stack, unknown]);
+        fs::write(path, json!({"Response":{"data":inventory}}).to_string()).unwrap();
+        let (account, notes) = import(&dir).unwrap();
+        let items = &account.characters[0].items;
+        assert_eq!(items.iter().filter(|i| i.id == 0 && i.quantity == 2).count(), 2);
+        assert!(items.iter().any(|i| i.id == 1 && i.hash == u32::MAX));
+        assert!(notes.iter().any(|n| n.contains("no activity completions")));
+        assert!(notes.iter().any(|n| n.contains("kept, not served")));
+        fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -452,13 +597,13 @@ pub mod tests {
         for entry in std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("character-")) {
             let data = read(&entry.path().join("progression.json")).unwrap();
             for p in data["progressions"].as_array().unwrap() {
-                let r = record(p, &index).expect("known progression");
+                let r = record(p, &index).expect("valid record").expect("known progression");
                 let rank = crate::progression::walk_steps(defs.progression(r.progression), r.total).0;
                 // Bungie.net reports -1 for a progression that has no steps
                 if defs.progressions[r.progression as usize].steps.is_empty() {
                     continue;
                 }
-                assert_eq!(rank, i32_of(&p["level"]), "progression {} total {}", p["progressionHash"], r.total);
+                assert_eq!(rank, field::<i32>(p, "level").unwrap(), "progression {} total {}", p["progressionHash"], r.total);
                 checked += 1;
             }
         }

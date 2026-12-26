@@ -706,15 +706,16 @@ pub fn characters() -> Vec<crate::account::Character> {
 
 /// The character the player is playing (account::Account::active), if one is chosen.
 pub fn active_character() -> Option<crate::account::Character> {
-    let id = crate::account::with(|a| a.active)?;
+    let id = crate::account::read(|a| a.active)?;
     characters().into_iter().find(|c| c.id == id)
 }
 
 /// Choose the character to play (0x1F8); false if the account has no such character.
 pub fn select_character(id: i64) -> bool {
-    crate::account::with(|a| {
+    crate::account::transient(|a| {
         let known = a.characters.iter().any(|c| c.id == id);
-        if known {
+        if known && a.active != Some(id) {
+            a.activity = None;
             a.active = Some(id);
         }
         known
@@ -724,66 +725,67 @@ pub fn select_character(id: i64) -> bool {
 /// Store a new character from its creation request (hex of 0x80801860) and make it the one
 /// being played; returns its id.
 pub fn new_character(creation: String) -> i64 {
-    let first = first_character_id();
     let offset = crate::account::id_offset();
-    crate::account::with(|a| {
-        let id = first + a.characters.len() as i64;
-        a.characters.push(crate::account::Character {
-            id,
-            creation,
-            client_state: None,
-            items: vec![],
-            records: vec![],
-            flags: Default::default(),
-            stats: vec![],
-            lost_items: vec![],
-            loot: vec![],
-            loot_received: vec![],
-        });
-        starting_state(a, offset, a.characters.len() - 1);
-        a.active = Some(id);
-        id
-    })
+    crate::account::with(|a| add_character(a, offset, creation))
+}
+
+/// Shared by character creation and a staged new-character command.
+pub fn add_character(a: &mut crate::account::Account, offset: i64, creation: String) -> i64 {
+    let first = FIRST_CHARACTER_ID_BASE + offset;
+    let id = first + a.characters.len() as i64;
+    a.characters.push(crate::account::Character {
+        id,
+        creation,
+        client_state: None,
+        items: vec![],
+        records: vec![],
+        flags: Default::default(),
+        stats: vec![],
+        lost_items: vec![],
+        loot: vec![],
+        loot_received: vec![],
+    });
+    starting_state(a, offset, a.characters.len() - 1);
+    a.activity = None;
+    a.active = Some(id);
+    id
 }
 
 /// Dress character number `n` (from 0) in an item the backend makes, instead of what it wears there (headless tests):
 /// a new instance (gear::make_instance) at the replaced item's level, with every step active that can be. Of an exclusive
 /// set, whose nodes are the choices of a subclass's column, that is the first, or the one in `nodes`.
-pub fn dress(n: usize, hash: u32, nodes: &[usize]) -> Result<i64, String> {
-    let offset = crate::account::id_offset();
-    crate::account::with(|a| {
-        let row = crate::gear::by_hash(hash).ok_or("no such item")?;
-        let ch = a.characters.get(n).ok_or("no such character")?;
-        let class = ["titan", "hunter", "warlock"].get(creation_class(&ch.creation) as usize).copied();
-        if row.slot.is_none() || row.class.is_some() && row.class.as_deref() != class {
-            return Err(format!("item {hash} (slot {:?}, class {:?}) is not for this character ({class:?})", row.slot, row.class));
+pub fn dress(a: &mut crate::account::Account, offset: i64, n: usize, hash: u32, nodes: &[usize]) -> Result<i64, String> {
+    let row = crate::gear::by_hash(hash).ok_or("no such item")?;
+    let ch = a.characters.get(n).ok_or("no such character")?;
+    let class = ["titan", "hunter", "warlock"].get(creation_class(&ch.creation) as usize).copied();
+    if row.slot.is_none() || row.class.is_some() && row.class.as_deref() != class {
+        return Err(format!("item {hash} (slot {:?}, class {:?}) is not for this character ({class:?})", row.slot, row.class));
+    }
+    let account: Vec<(i32, i64)> = a.flags.iter().map(|(&f, &v)| (f, v)).collect();
+    let state = crate::rewards::unlock_state(&flag_settings_of(account, Some(ch)), server_time());
+    let mut item = crate::account::new_item(a, offset, hash);
+    crate::gear::make_instance(&mut item, &state)?;
+    let items = &mut a.characters[n].items;
+    if let Some(i) = items.iter().position(|i| i.equipped && crate::gear::by_hash(i.hash).is_some_and(|r| r.slot == row.slot)) {
+        let old = items.remove(i);
+        item.primary = old.primary;
+        if let (Some(new), Some(old)) = (item.reported.as_mut(), old.reported) {
+            (new.item_level, new.quality_level, new.equip_level) = (old.item_level, old.quality_level, old.equip_level);
         }
-        let account: Vec<(i32, i64)> = a.flags.iter().map(|(&f, &v)| (f, v)).collect();
-        let state = crate::rewards::unlock_state(&flag_settings_of(account, Some(ch)), server_time());
-        let mut item = crate::account::new_item(a, offset, hash);
-        crate::gear::make_instance(&mut item, &state)?;
-        let items = &mut a.characters[n].items;
-        if let Some(i) = items.iter().position(|i| i.equipped && crate::gear::by_hash(i.hash).is_some_and(|r| r.slot == row.slot)) {
-            let old = items.remove(i);
-            item.primary = old.primary;
-            if let (Some(new), Some(old)) = (item.reported.as_mut(), old.reported) {
-                (new.item_level, new.quality_level, new.equip_level) = (old.item_level, old.quality_level, old.equip_level);
-            }
+    }
+    item.equipped = true;
+    // (a step can wait for others: again until nothing more goes)
+    for _ in 0..8 {
+        for node in 0..row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)).map_or(0, |g| g.nodes.len()) {
+            let _ = crate::gear::grid_request(&mut item, 0x321, node);
         }
-        item.equipped = true;
-        // (a step can wait for others: again until nothing more goes)
-        for _ in 0..8 {
-            for node in 0..row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)).map_or(0, |g| g.nodes.len()) {
-                let _ = crate::gear::grid_request(&mut item, 0x321, node);
-            }
-        }
-        for &node in nodes {
-            crate::gear::grid_request(&mut item, 0x322, node)?;
-        }
-        let id = item.id;
-        items.insert(0, item);
-        Ok(id)
-    })
+    }
+    for &node in nodes {
+        crate::gear::grid_request(&mut item, 0x322, node)?;
+    }
+    let id = item.id;
+    items.insert(0, item);
+    Ok(id)
 }
 
 /// What a new character starts with: its class's starting subclass, equipped
@@ -811,14 +813,14 @@ fn starting_state(a: &mut crate::account::Account, offset: i64, index: usize) {
 pub(crate) const NEW_CHARACTER_FLAG: i32 = 2838;
 /// Master flag 836: true once the prologue is done (false gates the prologue).
 pub(crate) const PROLOGUE_DONE_FLAG: i32 = 836;
-/// Set when a client state report changed the profile; the connection then pushes it.
-static PROFILE_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Push the profile at the connection's next chance (a reward changed it).
+
+/// The player's activity host can change the profile between requests. Only that player's
+/// primary connection should take the pending push.
 pub(crate) fn mark_profile_dirty() {
-    PROFILE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::account::transient(|a| a.profile_dirty = true);
 }
 pub fn take_profile_dirty() -> bool {
-    PROFILE_DIRTY.swap(false, std::sync::atomic::Ordering::Relaxed)
+    crate::account::transient(|a| std::mem::take(&mut a.profile_dirty))
 }
 
 const TYPE_ACCOUNT_CLIENT_STATE: &str = "0x80801716";
@@ -864,6 +866,7 @@ fn store_client_state(id: u16, v: &Value) -> bool {
 
 pub const FIRST_CHARACTER_ID_BASE: i64 = 0x4D31_0000_0000_0100;
 /// The current player's first character id (slot n: base + n << 32).
+#[cfg(test)]
 pub fn first_character_id() -> i64 {
     FIRST_CHARACTER_ID_BASE + crate::account::id_offset()
 }
@@ -1000,7 +1003,7 @@ fn profile_flag_overrides(ch: Option<&crate::account::Character>) -> Vec<(i64, i
 /// false and the veteran flags true, bungie.rs); then D1B_FLAGS_TRUE / D1B_FLAGS_FALSE
 /// (comma-separated master flag indices, research).
 pub(crate) fn flag_settings(ch: Option<&crate::account::Character>) -> Vec<(i64, i64)> {
-    let account: Vec<(i32, i64)> = crate::account::with(|a| a.flags.iter().map(|(&f, &v)| (f, v)).collect());
+    let account: Vec<(i32, i64)> = crate::account::read(|a| a.flags.iter().map(|(&f, &v)| (f, v)).collect());
     flag_settings_of(account, ch)
 }
 
@@ -1095,7 +1098,7 @@ fn level(ch: &crate::account::Character) -> (i64, f32) {
 /// the scores of the unlocked grimoire cards) and an index the game sets itself (-1 none).
 fn level_value(ch: &crate::account::Character) -> Value {
     use Value::*;
-    let grimoire = crate::account::with(|a| a.grimoire) as i64;
+    let grimoire = crate::account::read(|a| a.grimoire) as i64;
     Struct(vec![Some(Float(level(ch).1)), Some(Int(grimoire)), Some(Int(-1))])
 }
 
@@ -1131,11 +1134,11 @@ pub fn profile_baseline() -> FamilyUpdate {
     let active = active_character();
     let mut profile: Vec<Option<Value>> = vec![Some(Int(account_id())), Some(character_list()), None, active.as_ref().map(|c| Int(c.id))];
     profile.resize(15, None);
-    profile[5] = stored_state(crate::account::with(|a| a.client_state.clone()), TYPE_ACCOUNT_CLIENT_STATE);
+    profile[5] = stored_state(crate::account::read(|a| a.client_state.clone()), TYPE_ACCOUNT_CLIENT_STATE);
     // member 6 (+0x4C0, 0x80800FE6): the account's inventory list (inventory.rs): the vault's
     // items, each in the vault section the vault vendor transfers its bucket to, and the
     // account-wide currencies (Glimmer, Silver, Legendary Marks), also those a character carries
-    let (entries, errors) = crate::account::with(|a| {
+    let (entries, errors) = crate::account::read(|a| {
         crate::inventory::account_entries(&a.vault, a.characters.iter().flat_map(|c| c.items.iter()))
     });
     for e in errors {
@@ -1146,7 +1149,7 @@ pub fn profile_baseline() -> FamilyUpdate {
     // (scope 0) at their definition's account slot (+0x30)
     let defs = crate::progression::definitions();
     let mut slots: Vec<Option<Value>> = vec![None; 127];
-    for r in crate::account::with(|a| a.records.clone()) {
+    for r in crate::account::read(|a| a.records.clone()) {
         if let Some(slot) = defs.progression(r.progression).map(|d| d.account_slot).filter(|s| (0..127).contains(s)) {
             slots[slot as usize] = Some(Struct(vec![Some(Int(r.total as i64)), Some(Int(r.accumulator_a as i64)),
                                                     Some(Int(r.accumulator_b as i64)), Some(Int(r.progression as i64))]));
@@ -1243,9 +1246,8 @@ pub fn profile_baseline() -> FamilyUpdate {
         }
     }
     // the vault's instanced items, owned by the account
-    // (the account id is read first: account::with holds the store's lock)
     let owner = account_id();
-    for (id, v) in crate::account::with(|a| crate::gear::owned_item_values(owner, crate::gear::OWNER_ACCOUNT, &a.vault)) {
+    for (id, v) in crate::account::read(|a| crate::gear::owned_item_values(owner, crate::gear::OWNER_ACCOUNT, &a.vault)) {
         objects.push(Object { ty: crate::gear::TYPE_ITEM, soid: id, value: v });
     }
     FamilyUpdate { family: FAMILY_PROFILE, root: account_id(), version: crate::account::next_version(FAMILY_PROFILE), flags: 1, objects }
@@ -1281,12 +1283,13 @@ pub fn peer_baseline() -> FamilyUpdate {
 /// family live, which is what the peer-subscription check waits for).
 pub fn family_baseline(family: u32, root: i64) -> Option<FamilyUpdate> {
     // Another player's account root (a friend subscribing): build it as that player.
-    let off = root.wrapping_sub(ACCOUNT_ID_BASE);
-    if off != crate::account::id_offset() && off & 0xFFFF_FFFF == 0 && off >= 0 {
+    if let Some(slot) = account_slot(root).filter(|_| root != account_id()) {
         let players = crate::account::players();
-        if let Some(name) = players.get((off >> 32) as usize) {
-            let name = name.clone();
-            return crate::account::as_player(&name, || own_family_baseline(family, root));
+        if let Some(name) = players.get(slot) {
+            return crate::account::as_player(name, || own_family_baseline(family, root)).unwrap_or_else(|e| {
+                tracing::warn!("cannot load family {family} for {name:?}: {e}");
+                None
+            });
         }
     }
     own_family_baseline(family, root)
@@ -1303,7 +1306,7 @@ pub fn session_baseline() -> FamilyUpdate {
     use Value::*;
     // the 0x4E-byte session data (0x2E94F0 copies it only at exactly that length)
     let sid = crate::npwebapi::session_data(&crate::account::current()).filter(|d| d.len() == 0x4E);
-    let net_version = crate::account::with(|a| a.net_version).unwrap_or(0x5001) as i64;
+    let net_version = crate::account::read(|a| a.net_version).unwrap_or(0x5001) as i64;
     // slot 0 {soid, id of the slot-1 session object} (0x57AA70 follows it; 0 = no session)
     let session_soid = account_id() + 7;
     let mut objects = vec![Object {
@@ -1371,6 +1374,16 @@ pub const FAMILY5_ROOT_SOID: i64 = i64::MAX;
 /// Account id returned by investment sign-in (0x1F7 response +8); the client keeps it in its
 /// account slot (0x586A10) and needs it non-zero.
 pub const ACCOUNT_ID_BASE: i64 = 0x4D31_0000_0000_0001;
+pub fn account_id_for_slot(slot: usize) -> i64 {
+    ACCOUNT_ID_BASE + ((slot as i64) << 32)
+}
+
+/// Only an account root, never a character, item or session object.
+pub fn account_slot(id: i64) -> Option<usize> {
+    let offset = id.checked_sub(ACCOUNT_ID_BASE)?;
+    (offset >= 0 && offset & 0xffff_ffff == 0).then_some((offset >> 32) as usize)
+}
+
 /// The current player's account id (slot n: base + n << 32).
 pub fn account_id() -> i64 {
     ACCOUNT_ID_BASE + crate::account::id_offset()
@@ -1403,7 +1416,11 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
     Some(match req.id {
         // investment sign-in: {status {i8, i32}, i64, i32, i32, family-5 root object}
         0x1f7 => {
-            crate::account::with(|a| a.active = None);
+            crate::account::transient(|a| {
+                a.active = None;
+                a.activity = None;
+                a.profile_dirty = false;
+            });
             response(0x1f7, &Struct(vec![None, Some(Int(account_id())), Some(Int(0)), Some(Int(0)),
                                                Some(Struct(vec![Some(Int(FAMILY5_ROOT_SOID))]))]))
         }
@@ -1451,7 +1468,7 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
             // the character's state changes all the time (it holds where the player is), so
             // only an account state change is pushed back right away
             if state.map_or(false, |v| store_client_state(req.id, &v)) && req.id == 0x2bd {
-                PROFILE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+                mark_profile_dirty();
             }
             // D1B_TEST_XP=<amount> (research): every character state report grants that much
             // combat experience to the active character and pushes the profile, standing in for
@@ -1462,7 +1479,7 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
                     if let Some(g) = crate::rewards::grant_active(crate::rewards::COMBAT_XP, amount) {
                         tracing::info!("rewards: {amount} combat xp to character {}: level {} -> {} ({} events)",
                                        g.character, g.level_before, g.level_after, g.events.len());
-                        PROFILE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+                        mark_profile_dirty();
                     }
                 }
             }
@@ -1483,7 +1500,7 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
             match grid_request(item, req.id, node) {
                 Ok(()) => {
                     tracing::info!("invest: {:#x}: item {item} node {node}", req.id);
-                    PROFILE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+                    mark_profile_dirty();
                 }
                 Err(e) => tracing::warn!("invest: {:#x}: item {item} node {node}: {e}", req.id),
             }
@@ -1505,7 +1522,7 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
             match vendor_transfer(vendor, category, instance, index, quantity) {
                 Ok(()) => {
                     tracing::info!("invest: transfer: vendor {vendor} bucket {category} item {instance} (index {index}) x{quantity}");
-                    PROFILE_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+                    mark_profile_dirty();
                 }
                 Err(e) => tracing::warn!("invest: transfer: vendor {vendor} bucket {category} item {instance} (index {index}) x{quantity}: {e}"),
             }
@@ -1586,6 +1603,20 @@ mod tests {
         crate::progression::definitions().progressions.iter().position(|p| p.scope == 0 && p.account_slot >= 0).expect("account progression") as i16
     }
 
+    #[test]
+    fn profile_pushes_are_per_player() {
+        use crate::account::as_player;
+        let _store = crate::account::test_store();
+        as_player("Alice", mark_profile_dirty).unwrap();
+        assert!(!as_player("Bob", take_profile_dirty).unwrap());
+        as_player("Bob", mark_profile_dirty).unwrap();
+        as_player("Alice", mark_profile_dirty).unwrap();
+        assert!(as_player("Alice", take_profile_dirty).unwrap());
+        assert!(!as_player("Alice", take_profile_dirty).unwrap(), "one push covers both changes");
+        assert!(as_player("Bob", take_profile_dirty).unwrap());
+        assert!(!as_player("Bob", take_profile_dirty).unwrap());
+    }
+
     /// An account with several characters: nothing is played until the client chooses (0x1F8).
     #[test]
     fn character_selection_and_what_the_screens_show() {
@@ -1648,6 +1679,7 @@ mod tests {
                 format!("{} {}", show(l[0].as_ref().unwrap()), &show(l[12].as_ref().unwrap())[..18])
             }).collect();
             assert_eq!(levels, vec!["40 [{0, 400}, {1, 7},", "2 [{0, 400}, {1, 7},"]);
+            crate::rewards::activity_started(93);
             // sign-in again: the choice is made anew
             respond(&parse_request(&{
                 let mut w = BitWriter::default();
@@ -1657,7 +1689,9 @@ mod tests {
                 w.finish()
             }));
             assert!(active_character().is_none());
-        });
+            assert_eq!(crate::rewards::current_activity(71), None);
+            assert!(!take_profile_dirty());
+        }).unwrap();
     }
 
     #[test]
@@ -1686,7 +1720,7 @@ mod tests {
         item.equipped = false;
         account.characters[0].items.push(item.clone());
         let row = crate::gear::by_hash(item.hash).unwrap();
-        crate::account::replace(&crate::account::current(), account);
+        crate::account::replace(&crate::account::current(), account).unwrap();
         let transfer = |category: u8| {
             let body = Value::Struct([26, category as i64, item.id, row.index, 1].into_iter().map(|v| Some(Value::Int(v))).collect());
             let mut w = BitWriter::default();
@@ -1734,7 +1768,7 @@ mod tests {
             })?;
             Some((it.clone(), n))
         }).expect("an item with a node to swap to");
-        crate::account::replace(&crate::account::current(), account);
+        crate::account::replace(&crate::account::current(), account).unwrap();
         let request = |id: u16, node: usize| {
             let mut w = BitWriter::default();
             w.bits(id as u64, 16);

@@ -39,6 +39,47 @@ progression index}` (`progression::Record`).
 Instance ids are allocated from `0x4D31_0000_1000_0000` (plus the player's slot << 32), after the account
 (`..._0001`) and character (`..._0100`) ids.
 
+## Players and connections
+
+The native client sends its online id in the field 2 JSON at sign-on (`native/src/native_identity.cpp`).
+The primary BAP connection and its activity host carry the same name in their hello. Each binds to one
+account for its lifetime. The current activity and pending profile update belong to that account in memory.
+A different player's tick cannot take the update, even if both players imported the same character ids.
+A friend's family subscription uses the requested player's account just for the duration of that call.
+
+`players.json` lists names in slot order. The first name takes the original `account.json`, including
+a character made before any player signed in. Slot `n` adds `n << 32` to locally allocated ids. The
+order must stay fixed. Names use ASCII letters, digits, `-` and `_` (1–16 characters in the backend,
+3–16 in the native settings). Use the same capitalization each time. Two names differing only in case
+would share a file on Windows. The backend rejects such collisions and Windows device names, including
+`CON`, `NUL`, `PRN`, `AUX`, `COM1`–`COM9` and `LPT1`–`LPT9`.
+
+BAP messages 23 and 24 translate between platform names and account ids. The request (`0055b220`) starts
+with a big-endian count and the source and destination types. The reply (`0055b620`, `0055b9a0`) echoes
+that request and adds a second list in the same order. Type 7 uses the first 36 bytes of the 48-byte
+player identity (`002b8550`, `002b8480`), with the name in the first 20. Type 255 uses an eight-byte
+big-endian account id. The backend returns a zero entry for an unknown player and never registers a name
+from a lookup. Both decoded lists must fit the client's response buffer (`00568800`, `00569370`).
+
+## Saving and recovery
+
+Only one backend process may use a data directory at once. The operating system releases the lock on
+`.account.lock` when the process exits, even if the game stops it abruptly. Leave the file in place.
+
+- The server writes a sibling `.new` file and renames it over the primary. It refreshes a second copy
+  (`.bak`) on the first change and about once a minute while changes are pending. A timer retries failed
+  writes and makes outstanding copies even when players are idle. A backup can lag behind live progress.
+- After a missing or damaged primary, the backend checks the backup before restoring it. A damaged primary
+  is kept as `.damaged1`, `.damaged2` and so on. If neither copy can be used, or a file is inaccessible,
+  the affected account stays closed. Check the logged path, stop the server and keep a copy of the whole
+  directory before repairing it. For a deliberate reset, move both the primary and its backup aside.
+- If a secondary save has no matching slot, restore the corresponding `players.json` before starting.
+  Rebuilding it in directory order can assign the same ids to different players.
+- Account commands stage all changes and sync the primary and backup on success. A validation failure
+  discards the staged changes. If only the backup fails, the primary has already changed. Check the
+  warning before repeating a command. The registry and account are separate files. A new name is saved
+  first, so interruption between the two writes can reserve a slot without creating a character.
+
 ## Families built from it
 
 | Family / object | Built from |
@@ -100,6 +141,11 @@ account with one saved from Bungie.net's Destiny 1 API (`backend/src/bungie.rs`)
 membership of `analysis/research/bungie-accounts` (`summary.json`, `character-<id>/inventory.json`,
 `progression.json`, `activities.json` and, where saved, the item pages `items/<item id>.json`). Run it while
 the server is stopped.
+
+The import requires a nonempty character list, distinct character and item instance ids, and a readable
+inventory with equipped gear and a level progression for each character. Stacks can have instance id zero.
+Activity histories and individual item pages are optional. An invalid required response stops the import
+before it changes the account. A successful replacement keeps the family versions already sent to clients.
 
 Without running anything: `account = Dattowatto` in `d1-native.cfg` (or `D1_ACCOUNT`) plays the saved account
 in `accounts/Dattowatto` next to d1-native, which the Windows build's download carries (the summary and each character's files the import reads, item pages included, taken from the archive by the
