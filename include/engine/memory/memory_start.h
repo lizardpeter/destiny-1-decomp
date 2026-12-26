@@ -40,7 +40,8 @@ constexpr uint64_t kMainBlockHeap = 0x01afa180, kScratchBlockHeap = 0x01afa350;
 struct TidyListeners {
     int32_t count;
     uint32_t pad_04;
-    D1_GAME_ABI void (*told[1])(int32_t);
+    using Listener = D1_GAME_ABI void (*)(int32_t);
+    Listener told[1];
 };
 constexpr uint64_t kTidyListeners = 0x01afa158;
 

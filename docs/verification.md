@@ -46,7 +46,7 @@ runs it natively, so the same approach fits.
 ### Focused engine replays
 
 Each command below runs one suite against the pinned executable from the repository root.
-The standard replay job also discovers all three.
+The standard replay job discovers every suite automatically.
 
 ```sh
 python3 tests/replay/verify_input_pad.py "$eboot"
@@ -60,6 +60,16 @@ python3 tests/replay/verify_vector_geometry.py "$eboot"
   Index-heap tests cover both header sizes and compare the entire arena.
 - Geometry tests compare the returned bits, including all four lanes for vector results, and check that
   the input bytes are unchanged. They include subnormals, signed zero, infinities and NaNs.
+
+The container tests share `index_list_probe.cpp`. The sparse bitset suite uses the original
+list operations to isolate the page logic. The bitstream suite checks the entire descriptor
+and buffer as the cursor and width each range from zero to 64. The case conversion tests
+repeat callers after installing both reconstructed wide-character mappings.
+
+The memory and input tests isolate external calls with deterministic stand-ins and compare
+the arguments, order and state at those calls. The math suites compare floating-point bits
+and include alias cases where outputs occupy the same memory as inputs. Treat the individual
+suite result as evidence only for the functions listed in its `FUNCTIONS` table.
 
 ## Faithful and enhanced
 

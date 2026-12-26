@@ -5,12 +5,12 @@
 #include "d1/image.h"
 
 extern "C" int probe_geometry(uint64_t va, bool original, const void* inputs, void* result) {
-    const void* address = nullptr;
+    uintptr_t address = 0;
     if (original) {
-        address = reinterpret_cast<const void*>(d1::kImageBase + va);
+        address = d1::kImageBase + va;
     } else {
         for (auto* f = d1::reconstructed_functions(); f; f = f->next)
-            if (!f->enhanced && f->va == va) address = f->fn;
+            if (!f->enhanced && f->va == va) address = reinterpret_cast<uintptr_t>(f->fn);
     }
     if (!address) return -1;
 

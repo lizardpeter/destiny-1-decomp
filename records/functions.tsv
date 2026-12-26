@@ -738,27 +738,232 @@ ps4-0133	000a8670	decompiled	src/evil/shared/engine/source/engine/math/vector_ge
 ps4-0133	000a8690	decompiled	src/evil/shared/engine/source/engine/math/vector_geometry.cpp	determinant_xy; tests/replay/verify_vector_geometry.py (8,355 cases against hash-verified instruction bytes)
 ps4-0133	000a9a10	decompiled	src/evil/shared/engine/source/engine/math/vector_geometry.cpp	length_squared_xy; tests/replay/verify_vector_geometry.py (8,355 cases against hash-verified instruction bytes)
 ps4-0133	000aa520	decompiled	src/evil/shared/engine/source/engine/math/vector_geometry.cpp	length_xy; tests/replay/verify_vector_geometry.py (8,355 cases against hash-verified instruction bytes)
-ps4-0133	000ad2f0	decompiled	src/evil/shared/engine/source/engine/input/input_pad.cpp	input_set_vibration_suppressed; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
-ps4-0133	000ad470	decompiled	src/evil/shared/engine/source/engine/input/input_pad.cpp	input_pad_connected; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
-ps4-0133	000ad490	decompiled	src/evil/shared/engine/source/engine/input/input_pad.cpp	gamepad_state_get; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
-ps4-0133	000ad5a0	decompiled	src/evil/shared/engine/source/engine/input/input_pad.cpp	input_pad_set_vibration; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
-ps4-0133	000ad610	decompiled	src/evil/shared/engine/source/engine/input/input_pad.cpp	input_pad_set_light_bar; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
-ps4-0133	000ad6f0	decompiled	src/evil/shared/engine/source/engine/input/input_pad.cpp	input_any_pad_button_down; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
-ps4-0133	000ad9f0	decompiled	src/evil/shared/engine/source/engine/input/input_pad.cpp	gamepad_user; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
-ps4-0133	000ae550	decompiled	src/evil/shared/engine/source/engine/input/input_pad.cpp	gamepad_remote_play; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
-ps4-0133	000b0550	decompiled	src/evil/shared/engine/source/engine/memory/fixed_pool.cpp	fixed_pool_alloc; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b0620	decompiled	src/evil/shared/engine/source/engine/memory/fixed_pool.cpp	fixed_pool_free; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b0f40	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_header_bytes; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b12e0	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_capacity; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b1b00	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_payload_bytes; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b1b30	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_block_bytes; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b1fd0	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_offset; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b1fe0	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_payload_offset; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b2000	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_block_offset; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b2020	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_head; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b2030	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_tail; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b2040	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_cursor; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b2060	decompiled	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_previous; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b25e0	decompiled	src/evil/shared/engine/source/engine/memory/fixed_pool.cpp	fixed_pool_alloc_index; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b2700	decompiled	src/evil/shared/engine/source/engine/memory/fixed_pool.cpp	fixed_pool_free_index; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
-ps4-0133	000b27a0	decompiled	src/evil/shared/engine/source/engine/memory/fixed_pool.cpp	fixed_pool_address; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000ad2f0	matches	src/evil/shared/engine/source/engine/input/input_pad.cpp	input_set_vibration_suppressed; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
+ps4-0133	000ad470	matches	src/evil/shared/engine/source/engine/input/input_pad.cpp	input_pad_connected; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
+ps4-0133	000ad490	matches	src/evil/shared/engine/source/engine/input/input_pad.cpp	gamepad_state_get; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
+ps4-0133	000ad5a0	matches	src/evil/shared/engine/source/engine/input/input_pad.cpp	input_pad_set_vibration; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
+ps4-0133	000ad610	matches	src/evil/shared/engine/source/engine/input/input_pad.cpp	input_pad_set_light_bar; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
+ps4-0133	000ad6f0	matches	src/evil/shared/engine/source/engine/input/input_pad.cpp	input_any_pad_button_down; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
+ps4-0133	000ad9f0	matches	src/evil/shared/engine/source/engine/input/input_pad.cpp	gamepad_user; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
+ps4-0133	000ae550	matches	src/evil/shared/engine/source/engine/input/input_pad.cpp	gamepad_remote_play; tests/replay/verify_input_pad.py (4,352 cases against hash-verified instruction bytes)
+ps4-0133	000b0550	matches	src/evil/shared/engine/source/engine/memory/fixed_pool.cpp	fixed_pool_alloc; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b0620	matches	src/evil/shared/engine/source/engine/memory/fixed_pool.cpp	fixed_pool_free; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b0f40	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_header_bytes; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b12e0	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_capacity; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b1b00	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_payload_bytes; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b1b30	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_block_bytes; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b1fd0	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_offset; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b1fe0	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_payload_offset; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b2000	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_block_offset; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b2020	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_head; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b2030	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_tail; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b2040	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_cursor; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b2060	matches	src/evil/shared/engine/source/engine/memory/index_heap.cpp	index_heap_previous; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b25e0	matches	src/evil/shared/engine/source/engine/memory/fixed_pool.cpp	fixed_pool_alloc_index; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b2700	matches	src/evil/shared/engine/source/engine/memory/fixed_pool.cpp	fixed_pool_free_index; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	000b27a0	matches	src/evil/shared/engine/source/engine/memory/fixed_pool.cpp	fixed_pool_address; tests/replay/verify_memory_blocks.py (1,024 cases against hash-verified instruction bytes)
+ps4-0133	00064db0	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_is_upper; tests/replay/verify_ascii_strings.py
+ps4-0133	00064dc0	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_is_digit; tests/replay/verify_ascii_strings.py
+ps4-0133	00064df0	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_is_space; tests/replay/verify_ascii_strings.py
+ps4-0133	00064e10	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_is_printable; tests/replay/verify_ascii_strings.py
+ps4-0133	00064e20	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_to_lower; tests/replay/verify_ascii_strings.py
+ps4-0133	00064e90	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_compare_folded; tests/replay/verify_ascii_strings.py
+ps4-0133	00064f00	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_compare_folded_n; tests/replay/verify_ascii_strings.py
+ps4-0133	00064f60	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_find_folded; tests/replay/verify_ascii_strings.py
+ps4-0133	00065030	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_copy; tests/replay/verify_ascii_strings.py
+ps4-0133	000650a0	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_length_bounded; tests/replay/verify_ascii_strings.py
+ps4-0133	000650c0	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_copy_n; tests/replay/verify_ascii_strings.py
+ps4-0133	00065140	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_append; tests/replay/verify_ascii_strings.py
+ps4-0133	000651e0	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_append_n; tests/replay/verify_ascii_strings.py
+ps4-0133	00065290	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_length_bounded_i32; tests/replay/verify_ascii_strings.py
+ps4-0133	00065530	decompiled	src/evil/shared/engine/source/engine/core/ascii_strings.cpp	ascii_common_prefix; tests/replay/verify_ascii_strings.py
+ps4-0133	00065800	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_compare; tests/replay/verify_wide_strings.py
+ps4-0133	00065850	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_length; tests/replay/verify_wide_strings.py
+ps4-0133	00065880	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_length_bounded; tests/replay/verify_wide_strings.py
+ps4-0133	000658b0	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_length_bounded_i32; tests/replay/verify_wide_strings.py
+ps4-0133	00065910	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_append; tests/replay/verify_wide_strings.py
+ps4-0133	00065980	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_compare_through; tests/replay/verify_wide_strings.py
+ps4-0133	000659d0	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_copy_units; tests/replay/verify_wide_strings.py
+ps4-0133	00065a00	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_copy; tests/replay/verify_wide_strings.py
+ps4-0133	00065a70	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_find; tests/replay/verify_wide_strings.py
+ps4-0133	00065b20	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_lower_through; tests/replay/verify_wide_strings.py
+ps4-0133	00065b80	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_lower; tests/replay/verify_wide_strings.py
+ps4-0133	00065c60	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_upper_through; tests/replay/verify_wide_strings.py
+ps4-0133	00065cc0	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_upper; tests/replay/verify_wide_strings.py
+ps4-0133	00065da0	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_compare_folded; tests/replay/verify_wide_strings.py
+ps4-0133	00065e30	decompiled	src/evil/shared/engine/source/engine/core/wide_strings.cpp	wide_compare_folded_through; tests/replay/verify_wide_strings.py
+ps4-0133	000661f0	decompiled	src/evil/shared/engine/source/engine/core/text_conversion.cpp	wide_to_ascii; tests/replay/verify_text_conversion.py
+ps4-0133	00066250	decompiled	src/evil/shared/engine/source/engine/core/text_conversion.cpp	wide_to_utf8; tests/replay/verify_text_conversion.py
+ps4-0133	000663a0	decompiled	src/evil/shared/engine/source/engine/core/text_conversion.cpp	utf8_to_wide; tests/replay/verify_text_conversion.py
+ps4-0133	00066650	decompiled	src/evil/shared/engine/source/engine/core/text_conversion.cpp	ascii_to_wide; tests/replay/verify_text_conversion.py
+ps4-0133	00072200	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_would_overflow; tests/replay/verify_bitstream.py
+ps4-0133	00072210	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_failed; tests/replay/verify_bitstream.py
+ps4-0133	00072230	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_data; tests/replay/verify_bitstream.py
+ps4-0133	00072240	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_init; tests/replay/verify_bitstream.py
+ps4-0133	00072290	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_begin; tests/replay/verify_bitstream.py
+ps4-0133	00072350	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_pop; tests/replay/verify_bitstream.py
+ps4-0133	000723b0	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_begin_write; tests/replay/verify_bitstream.py
+ps4-0133	00072400	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_begin_read; tests/replay/verify_bitstream.py
+ps4-0133	000724b0	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_begin_mode4; tests/replay/verify_bitstream.py
+ps4-0133	00072560	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_finish_write; tests/replay/verify_bitstream.py
+ps4-0133	00072650	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_end_read; tests/replay/verify_bitstream.py
+ps4-0133	00072680	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_discard_window; tests/replay/verify_bitstream.py
+ps4-0133	00072c70	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_read_narrow; tests/replay/verify_bitstream.py
+ps4-0133	00073000	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_write; tests/replay/verify_bitstream.py
+ps4-0133	00073170	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_read; tests/replay/verify_bitstream.py
+ps4-0133	000732a0	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_position; tests/replay/verify_bitstream.py
+ps4-0133	000733a0	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_spill; tests/replay/verify_bitstream.py
+ps4-0133	00073430	decompiled	src/evil/shared/engine/source/engine/containers/bitstream.cpp	bitstream_read_bit; tests/replay/verify_bitstream.py
+ps4-0133	00076d30	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_init; tests/replay/verify_index_list.py
+ps4-0133	00076e10	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_prepend; tests/replay/verify_index_list.py
+ps4-0133	00076e90	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_remove; tests/replay/verify_index_list.py
+ps4-0133	00076f10	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_take_unlinked; tests/replay/verify_index_list.py
+ps4-0133	00076f80	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_unlinked; tests/replay/verify_index_list.py
+ps4-0133	00076fa0	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_take_reserved; tests/replay/verify_index_list.py
+ps4-0133	00077010	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_push_front; tests/replay/verify_index_list.py
+ps4-0133	00077100	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_push_back; tests/replay/verify_index_list.py
+ps4-0133	000771f0	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_insert_before; tests/replay/verify_index_list.py
+ps4-0133	00077290	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_release_front; tests/replay/verify_index_list.py
+ps4-0133	00077310	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_release_back; tests/replay/verify_index_list.py
+ps4-0133	00077390	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_move_front; tests/replay/verify_index_list.py
+ps4-0133	00077410	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_move_back; tests/replay/verify_index_list.py
+ps4-0133	00077490	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_list_move_before; tests/replay/verify_index_list.py
+ps4-0133	00077520	decompiled	src/evil/shared/engine/source/engine/containers/index_list.cpp	index_cursor_move_before; tests/replay/verify_index_list.py
+ps4-0133	00090da0	decompiled	src/evil/shared/engine/source/engine/math/scalar_ranges.cpp	jittered_sample; tests/replay/verify_scalar_ranges.py
+ps4-0133	000913d0	decompiled	src/evil/shared/engine/source/engine/math/angles_motion.cpp	angle_separation; tests/replay/verify_angles_motion.py
+ps4-0133	00091420	decompiled	src/evil/shared/engine/source/engine/math/angles_motion.cpp	signed_angle_delta; tests/replay/verify_angles_motion.py
+ps4-0133	00091470	decompiled	src/evil/shared/engine/source/engine/math/angles_motion.cpp	wrap_angle_positive; tests/replay/verify_angles_motion.py
+ps4-0133	00091500	decompiled	src/evil/shared/engine/source/engine/math/angles_motion.cpp	wrap_angle_signed; tests/replay/verify_angles_motion.py
+ps4-0133	000915f0	decompiled	src/evil/shared/engine/source/engine/math/scalar_ranges.cpp	approach_scalar; tests/replay/verify_scalar_ranges.py
+ps4-0133	00091620	decompiled	src/evil/shared/engine/source/engine/math/scalar_ranges.cpp	range_fraction; tests/replay/verify_scalar_ranges.py
+ps4-0133	00091690	decompiled	src/evil/shared/engine/source/engine/math/scalar_ranges.cpp	remap_clamped; tests/replay/verify_scalar_ranges.py
+ps4-0133	00091750	decompiled	src/evil/shared/engine/source/engine/math/scalar_ranges.cpp	smooth_cubic_clamped; tests/replay/verify_scalar_ranges.py
+ps4-0133	000917c0	decompiled	src/evil/shared/engine/source/engine/math/scalar_ranges.cpp	quantize_range; tests/replay/verify_scalar_ranges.py
+ps4-0133	00091850	decompiled	src/evil/shared/engine/source/engine/math/scalar_ranges.cpp	dequantize_range; tests/replay/verify_scalar_ranges.py
+ps4-0133	000918e0	decompiled	src/evil/shared/engine/source/engine/math/scalar_ranges.cpp	same_range_bin; tests/replay/verify_scalar_ranges.py
+ps4-0133	00091c60	decompiled	src/evil/shared/engine/source/engine/math/scalar_ranges.cpp	damped_scalar_step; tests/replay/verify_scalar_ranges.py
+ps4-0133	00092c40	decompiled	src/evil/shared/engine/source/engine/math/packed_motion.cpp	scaled_triangle_xy; tests/replay/verify_packed_motion.py
+ps4-0133	00099a20	decompiled	src/evil/shared/engine/source/engine/math/packed_motion.cpp	packed_approach; tests/replay/verify_packed_motion.py
+ps4-0133	00099b30	decompiled	src/evil/shared/engine/source/engine/math/packed_motion.cpp	packed_limited_spring; tests/replay/verify_packed_motion.py
+ps4-0133	00099bd0	decompiled	src/evil/shared/engine/source/engine/math/packed_motion.cpp	packed_cubic_samples; tests/replay/verify_packed_motion.py
+ps4-0133	00099db0	decompiled	src/evil/shared/engine/source/engine/math/packed_motion.cpp	normalize_xyz_to_xy; tests/replay/verify_packed_motion.py
+ps4-0133	00099f80	decompiled	src/evil/shared/engine/source/engine/math/packed_motion.cpp	normalized_xyz_estimate; tests/replay/verify_packed_motion.py
+ps4-0133	0009a020	decompiled	src/evil/shared/engine/source/engine/math/packed_motion.cpp	normalize_xyz_masked; tests/replay/verify_packed_motion.py
+ps4-0133	0009a300	decompiled	src/evil/shared/engine/source/engine/math/packed_motion.cpp	packed_axis_rotation; tests/replay/verify_packed_motion.py
+ps4-0133	0009af50	decompiled	src/evil/shared/engine/source/engine/math/packed_motion.cpp	packed_wrap_once; tests/replay/verify_packed_motion.py
+ps4-0133	0009afa0	decompiled	src/evil/shared/engine/source/engine/math/packed_motion.cpp	packed_remap; tests/replay/verify_packed_motion.py
+ps4-0133	000a7690	decompiled	src/evil/shared/engine/source/engine/math/affine_transforms.cpp	transform_from_axes; tests/replay/verify_affine_transforms.py
+ps4-0133	000a7b00	decompiled	src/evil/shared/engine/source/engine/math/affine_transforms.cpp	transform_from_origin_axes; tests/replay/verify_affine_transforms.py
+ps4-0133	000a7d00	decompiled	src/evil/shared/engine/source/engine/math/affine_transforms.cpp	compose_transforms; tests/replay/verify_affine_transforms.py
+ps4-0133	000a7fb0	decompiled	src/evil/shared/engine/source/engine/math/affine_transforms.cpp	transform_point; tests/replay/verify_affine_transforms.py
+ps4-0133	000a80c0	decompiled	src/evil/shared/engine/source/engine/math/affine_transforms.cpp	transform_direction; tests/replay/verify_affine_transforms.py
+ps4-0133	000a8350	decompiled	src/evil/shared/engine/source/engine/math/affine_transforms.cpp	basis_from_axes; tests/replay/verify_affine_transforms.py
+ps4-0133	000a88c0	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	perpendicular_xy; tests/replay/verify_vector_operations.py
+ps4-0133	000a8900	decompiled	src/evil/shared/engine/source/engine/math/affine_transforms.cpp	mix_axis_cross; tests/replay/verify_affine_transforms.py
+ps4-0133	000a8980	decompiled	src/evil/shared/engine/source/engine/math/affine_transforms.cpp	mix_axis_pair; tests/replay/verify_affine_transforms.py
+ps4-0133	000a8a10	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	rotate_about_axis; tests/replay/verify_vector_operations.py
+ps4-0133	000a95a0	decompiled	src/evil/shared/engine/source/engine/math/affine_transforms.cpp	split_along_axis; tests/replay/verify_affine_transforms.py
+ps4-0133	000a99c0	decompiled	src/evil/shared/engine/source/engine/math/angles_motion.cpp	wrap_angle_truncated; tests/replay/verify_angles_motion.py
+ps4-0133	000a9b00	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	closest_on_segment; tests/replay/verify_vector_operations.py
+ps4-0133	000a9c50	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	rescale_xy; tests/replay/verify_vector_operations.py
+ps4-0133	000aa760	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	set_xy; tests/replay/verify_vector_operations.py
+ps4-0133	000aa7e0	decompiled	src/evil/shared/engine/source/engine/math/angles_motion.cpp	approach_with_speed_limit; tests/replay/verify_angles_motion.py
+ps4-0133	000aa980	decompiled	src/evil/shared/engine/source/engine/math/angles_motion.cpp	spring_step_xyz; tests/replay/verify_angles_motion.py
+ps4-0133	000aacc0	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	normalize_xyz_or; tests/replay/verify_vector_operations.py
+ps4-0133	000ab190	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	length_xy_double; tests/replay/verify_vector_operations.py
+ps4-0133	000ab1b0	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	scale_xy; tests/replay/verify_vector_operations.py
+ps4-0133	000ab210	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	negate_xy; tests/replay/verify_vector_operations.py
+ps4-0133	000ab260	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	add_xy; tests/replay/verify_vector_operations.py
+ps4-0133	000ab280	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	rotate_xy; tests/replay/verify_vector_operations.py
+ps4-0133	000ab360	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	translate_intervals_xy; tests/replay/verify_vector_operations.py
+ps4-0133	000ab3c0	decompiled	src/evil/shared/engine/source/engine/math/vector_operations.cpp	set_yx; tests/replay/verify_vector_operations.py
+ps4-0133	000acef0	decompiled	src/evil/shared/engine/source/engine/input/input_lifecycle.cpp	input_globals_init; tests/replay/verify_input_lifecycle.py
+ps4-0133	000ad100	decompiled	src/evil/shared/engine/source/engine/input/input_lifecycle.cpp	input_globals_dispose; tests/replay/verify_input_lifecycle.py
+ps4-0133	000ad110	decompiled	src/evil/shared/engine/source/engine/input/input_lifecycle.cpp	input_keyboard_buffer_link; tests/replay/verify_input_lifecycle.py
+ps4-0133	000ad120	decompiled	src/evil/shared/engine/source/engine/input/input_lifecycle.cpp	input_take_update; tests/replay/verify_input_lifecycle.py
+ps4-0133	000ad140	decompiled	src/evil/shared/engine/source/engine/input/input_lifecycle.cpp	input_release_update; tests/replay/verify_input_lifecycle.py
+ps4-0133	000ad4e0	decompiled	src/evil/shared/engine/source/engine/input/input_lifecycle.cpp	input_clear_vibration; tests/replay/verify_input_lifecycle.py
+ps4-0133	000ad830	decompiled	src/evil/shared/engine/source/engine/input/input_lifecycle.cpp	input_update_owned; tests/replay/verify_input_lifecycle.py
+ps4-0133	000ae1e0	decompiled	src/evil/shared/engine/source/engine/input/input_lifecycle.cpp	gamepad_poll_all; tests/replay/verify_input_lifecycle.py
+ps4-0133	000b0730	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_make_slots; tests/replay/verify_pool_containers.py
+ps4-0133	000b0850	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_destroy_slots; tests/replay/verify_pool_containers.py
+ps4-0133	000b0a30	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	pool_heap_reset; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b0aa0	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	pool_heap_alloc; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b0af0	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	pool_heap_alloc_aligned; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b0b50	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	pool_heap_resize; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b0bd0	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	pool_heap_free; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b0c60	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	pool_heap_usable_size; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b0c70	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_make_heap; tests/replay/verify_pool_containers.py
+ps4-0133	000b0d70	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_destroy_heap; tests/replay/verify_pool_containers.py
+ps4-0133	000b20e0	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_make_index_heap; tests/replay/verify_pool_containers.py
+ps4-0133	000b23c0	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_destroy_index_heap; tests/replay/verify_pool_containers.py
+ps4-0133	000b2400	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_destroy_region_heap; tests/replay/verify_pool_containers.py
+ps4-0133	000b27c0	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_make_indexed_slots; tests/replay/verify_pool_containers.py
+ps4-0133	000b2b00	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	pool_extend; tests/replay/verify_memory_pool.py
+ps4-0133	000b2bd0	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	pool_allocate; tests/replay/verify_memory_pool.py
+ps4-0133	000b2f40	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	pool_release; tests/replay/verify_memory_pool.py
+ps4-0133	000b3080	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	pool_type; tests/replay/verify_memory_pool.py
+ps4-0133	000b30a0	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_take_reserved; tests/replay/verify_pool_containers.py
+ps4-0133	000b3430	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_take_record; tests/replay/verify_pool_containers.py
+ps4-0133	000b34f0	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_release_block; tests/replay/verify_pool_containers.py
+ps4-0133	000b35b0	decompiled	src/evil/shared/engine/source/engine/memory/pool_containers.cpp	pool_release_record; tests/replay/verify_pool_containers.py
+ps4-0133	000b3bb0	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	memory_sizes_default; tests/replay/verify_memory_pool.py
+ps4-0133	000b3e10	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	memory_sizes_fixed; tests/replay/verify_memory_pool.py
+ps4-0133	000b3e20	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	memory_sizes_get; tests/replay/verify_memory_pool.py
+ps4-0133	000b3f00	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	memory_ready; tests/replay/verify_memory_pool.py
+ps4-0133	000b4280	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	pool_find_block; tests/replay/verify_memory_pool.py
+ps4-0133	000b42b0	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	pool_three_state; tests/replay/verify_memory_pool.py
+ps4-0133	000b4600	decompiled	src/evil/shared/engine/source/engine/memory/memory_pool.cpp	memory_counters_reset; tests/replay/verify_memory_pool.py
+ps4-0133	000b4bd0	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	main_heap_alloc; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4c00	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	main_heap_free; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4d00	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	scratch_heap_alloc; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4d20	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	scratch_heap_resize; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4d40	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	scratch_heap_free; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4d60	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	scratch_heap_alloc_aligned; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4f20	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	heap_handle_clear; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4f30	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	heap_handle_init; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4f80	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	heap_handle_ready; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4f90	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	heap_handle_used; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4fc0	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	heap_handle_alloc; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4fd0	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	heap_handle_alloc_aligned; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b4ff0	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	heap_handle_resize; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b5000	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	heap_handle_free; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b54b0	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	scratch_buffer_init; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b54e0	decompiled	src/evil/shared/engine/source/engine/memory/heap_interfaces.cpp	scratch_buffer_release; tests/replay/verify_heap_interfaces.py
+ps4-0133	000b5940	decompiled	src/evil/shared/engine/source/engine/memory/small_heap_arena.cpp	heap_create; tests/replay/verify_small_heap_arena.py
+ps4-0133	000b5b40	decompiled	src/evil/shared/engine/source/engine/memory/small_heap_arena.cpp	heap_destroy; tests/replay/verify_small_heap_arena.py
+ps4-0133	000b6410	decompiled	src/evil/shared/engine/source/engine/memory/small_heap_arena.cpp	heap_free; tests/replay/verify_small_heap_arena.py
+ps4-0133	000b6d90	decompiled	src/evil/shared/engine/source/engine/memory/small_heap_arena.cpp	heap_walk; tests/replay/verify_small_heap_arena.py
+ps4-0133	000b6f30	decompiled	src/evil/shared/engine/source/engine/memory/small_heap_arena.cpp	heap_chunk; tests/replay/verify_small_heap_arena.py
+ps4-0133	000b6f40	decompiled	src/evil/shared/engine/source/engine/memory/small_heap_arena.cpp	heap_footprint; tests/replay/verify_small_heap_arena.py
+ps4-0133	000b6f60	decompiled	src/evil/shared/engine/source/engine/memory/small_heap_arena.cpp	heap_usable_size; tests/replay/verify_small_heap_arena.py
+ps4-0133	000b6fa0	decompiled	src/evil/shared/engine/source/engine/memory/small_heap_arena.cpp	heap_used; tests/replay/verify_small_heap_arena.py
+ps4-0133	000e16c0	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	bit_words_intersect; tests/replay/verify_sparse_bits.py
+ps4-0133	000e16f0	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	bit_words_subtract; tests/replay/verify_sparse_bits.py
+ps4-0133	000e1720	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	bit_words_reverse_subtract; tests/replay/verify_sparse_bits.py
+ps4-0133	000e1750	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	bit_words_union; tests/replay/verify_sparse_bits.py
+ps4-0133	000e1780	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	bit_words_xor; tests/replay/verify_sparse_bits.py
+ps4-0133	000e17b0	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_detach; tests/replay/verify_sparse_bits.py
+ps4-0133	000e17f0	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_create; tests/replay/verify_sparse_bits.py
+ps4-0133	000e1f40	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_trim; tests/replay/verify_sparse_bits.py
+ps4-0133	000e2030	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_clear; tests/replay/verify_sparse_bits.py
+ps4-0133	000e2080	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_destroy; tests/replay/verify_sparse_bits.py
+ps4-0133	000e2120	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_write; tests/replay/verify_sparse_bits.py
+ps4-0133	000e2140	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_chain_write; tests/replay/verify_sparse_bits.py
+ps4-0133	000e2280	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_test; tests/replay/verify_sparse_bits.py
+ps4-0133	000e2320	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_no_pages; tests/replay/verify_sparse_bits.py
+ps4-0133	000e2340	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_population; tests/replay/verify_sparse_bits.py
+ps4-0133	000e2400	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_available; tests/replay/verify_sparse_bits.py
+ps4-0133	000e2430	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_release_page; tests/replay/verify_sparse_bits.py
+ps4-0133	000e2db0	decompiled	src/evil/shared/engine/source/engine/containers/sparse_bits.cpp	sparse_bits_attach; tests/replay/verify_sparse_bits.py
+ps4-0133	00925ee0	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_initialize; tests/replay/verify_input_preferences.py
+ps4-0133	009261d0	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_dispose; tests/replay/verify_input_preferences.py
+ps4-0133	009261f0	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_initialize_for_new_map; tests/replay/verify_input_preferences.py
+ps4-0133	009262f0	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_dispose_from_old_map; tests/replay/verify_input_preferences.py
+ps4-0133	00926320	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_sticks_to_float; tests/replay/verify_input_preferences.py
+ps4-0133	00926600	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_reset_player; tests/replay/verify_input_preferences.py
+ps4-0133	00928520	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_copy_preferences; tests/replay/verify_input_preferences.py
+ps4-0133	00928560	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_player_state; tests/replay/verify_input_preferences.py
+ps4-0133	00928590	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_turn_speed; tests/replay/verify_input_preferences.py
+ps4-0133	00928610	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_button_frames; tests/replay/verify_input_preferences.py
+ps4-0133	00928670	decompiled	src/evil/shared/engine/source/engine/input/input_preferences.cpp	input_abstraction_look_rate; tests/replay/verify_input_preferences.py
