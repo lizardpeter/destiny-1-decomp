@@ -80,8 +80,17 @@ int main(int argc, char** argv) try {
         state.stencil_compare_mask = 255;
         state.stencil_ref = 17;
         state.write_mask = 15;
-        pipelines.prepare(vertex, solid, declaration, state);
-        pipelines.prepare(vertex, textured, declaration, state);
+        const uint32_t tags[]{0x544d3144, 1, 2, 10, 1, 2, 11, 1, 3};
+        std::istringstream bytes(std::string(reinterpret_cast<const char*>(tags), sizeof tags));
+        MaterialIndex index(bytes);
+        auto lookup = [&](uint32_t tag, bool vs) -> const void* {
+            if (vs && tag == 1) return vertex;
+            if (!vs && tag == 2) return solid;
+            if (!vs && tag == 3) return textured;
+            return nullptr;
+        };
+        pipelines.prepare_material(index, 10, lookup, declaration, state);
+        pipelines.prepare_material(index, 11, lookup, declaration, state);
         state.stencil_ref = 18;
         pipelines.prepare(vertex, solid, declaration, state);
         if (pipelines.size() != 2) return 6;

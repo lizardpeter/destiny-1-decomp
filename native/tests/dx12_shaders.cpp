@@ -12,6 +12,13 @@ int main() {
     const auto& mesh = nb::engine_shader_desc(fixture.mesh.data(), true);
     const auto& solid = nb::engine_shader_desc(fixture.color.data(), false);
     const auto& textured = nb::engine_shader_desc(fixture.sample.data(), false);
+    // An ordinary resource table may never be mistaken for private
+    // scratch, even when every offset and instruction is identical.
+    gcn::ShaderDesc external;
+    external.code = solid.code;
+    external.code_size = solid.code_size;
+    external.slots = {{gcn::kUsageImmConstBuffer, 0, 4, 0}, {gcn::kUsagePtrResourceTable, 0, 0, 0}};
+    if (gcn::recompile(external).problems.empty()) return 6;
     // Simulate an on-disk package. The vertex fetch allocation is
     // deliberately longer than the stored instructions.
     {

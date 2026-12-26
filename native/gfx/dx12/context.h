@@ -1,6 +1,7 @@
 #pragma once
 #include "device.h"
 #include "material.h"
+#include "material_index.h"
 #include <shared_mutex>
 #include "engine/gfx/device_context.h"
 
@@ -25,6 +26,16 @@ class Pipelines {
 public:
     Pipelines(Device& d, const Programs& p) : device(d), programs(p) {}
     void prepare(const gfx::VsWrapper*, const void*, const Layout&, const NativeFixedState&, Formats = {}, bool rectangle = false, Bias = {});
+    template<class Lookup>
+    void prepare_material(const MaterialIndex& index, uint32_t tag, Lookup lookup, const Layout& layout,
+                          const NativeFixedState& state, Formats attachments = {}, bool rectangle = false, Bias bias = {}) {
+        const auto& pair = index.get(tag);
+        if (pair.pixel == UINT32_MAX) throw std::invalid_argument("vertex-only DX12 technique");
+        const auto* vs = static_cast<const gfx::VsWrapper*>(lookup(pair.vertex, true));
+        const void* ps = lookup(pair.pixel, false);
+        if (!vs || !ps) throw std::invalid_argument("unloaded DX12 material shader");
+        prepare(vs, ps, layout, state, attachments, rectangle, bias);
+    }
     const Pipeline& get(const PipelineKey& key) const { return entries.at(key); }
     size_t size() const { return entries.size(); }
 };

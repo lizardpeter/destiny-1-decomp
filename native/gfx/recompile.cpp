@@ -23,6 +23,7 @@ using namespace spv;
 
 // Where a scalar register's value came from (for resolving descriptors).
 struct Origin {
+    bool operator==(const Origin&) const = default;
     enum Kind : uint8_t { None, User, Table } kind = None;
     uint32_t reg = 0;      // User: user-data register index (0..15 SGPRs, 16+ extended user data)
     uint8_t table = 0;     // Table: usage type of the table pointer
@@ -72,7 +73,9 @@ private:
         if (!v) v = reg_var("s", i, i == 126 ? 1u : 0u);  // EXEC starts with this lane on
         return v;
     }
+    Id indexed_vregs_ = 0;
     Id vreg(uint32_t i) {
+        if (indexed_vregs_) return m_.op_r(OpAccessChain, tpuf_, {indexed_vregs_, m_.c_u32(i)});
         auto& v = vregs_[i];
         if (!v) v = reg_var("v", i, 0);
         return v;
@@ -236,14 +239,34 @@ private:
     Id frag_coord_ = 0, front_facing_ = 0, position_out_ = 0, frag_depth_ = 0;
     Id vertex_index_ = 0, instance_index_ = 0;
     std::vector<Id> attrib_vars_;
-    std::map<uint32_t, Id> spills_;
+    std::map<uint32_t, Id> spills_, scratch_;
 };
 
 // ---------------------------------------------------------------------------- origins
+namespace {
+bool is_branch(Op);
+uint32_t branch_target(const Inst&);
+}
 void Recompiler::analyse_origins(const Program& p) {
     std::vector<Origin> cur(104);
     std::map<uint32_t, Origin> spilled;  // (VGPR * 64 + lane) -> origin of the spilled SGPR
     for (uint32_t i = 0; i < 16 && i < 104; ++i) cur[i] = {Origin::User, i, 0, 0, 0};
+    // A branch arm can overwrite its own descriptor registers without
+    // clobbering the next arm. At forward joins keep only agreed origins.
+    struct State {
+        std::vector<Origin> regs;
+        std::map<uint32_t, Origin> lanes;
+    };
+    std::map<uint32_t, State> incoming;
+    auto merge = [](auto& regs, auto& lanes, const State& other) {
+        for (size_t i = 0; i < regs.size(); ++i)
+            if (regs[i] != other.regs[i]) regs[i] = {};
+        std::erase_if(lanes, [&](const auto& pair) {
+            const auto it = other.lanes.find(pair.first);
+            return it == other.lanes.end() || it->second != pair.second;
+        });
+    };
+    bool fallthrough = true;
     auto slot_at = [&](uint32_t reg) -> const UsageSlot* {
         for (const auto& s : d_.slots)
             if (s.start_reg == reg) return &s;
@@ -251,6 +274,19 @@ void Recompiler::analyse_origins(const Program& p) {
     };
     for (size_t k = 0; k < p.insts.size(); ++k) {
         const Inst& in = p.insts[k];
+        if (auto edge = incoming.extract(in.pc)) {
+            if (fallthrough) merge(cur, spilled, edge.mapped());
+            else {
+                cur = std::move(edge.mapped().regs);
+                spilled = std::move(edge.mapped().lanes);
+            }
+            fallthrough = true;
+        }
+        if (fallthrough && is_branch(in.op) && branch_target(in) > in.pc) {
+            auto [it, fresh] = incoming.try_emplace(branch_target(in), State{cur, spilled});
+            if (!fresh) merge(it->second.regs, it->second.lanes, State{cur, spilled});
+            fallthrough = in.op != Op::S_BRANCH;
+        }
         if (in.enc == Enc::MIMG || in.enc == Enc::MUBUF || in.enc == Enc::MTBUF ||
             (in.enc == Enc::SMRD && in.opnum >= 8))
             origins_[k] = cur;
@@ -739,6 +775,13 @@ void Recompiler::emit_vop(const Inst& in) {
     auto u24 = [&](Id x) { return m_.op_r(OpBitwiseAnd, tu_, {x, m_.c_u32(0xFFFFFF)}); };
     switch (in.op) {
     case Op::V_MOV_B32: wu(u(0)); return;
+    case Op::V_MOVRELS_B32: {
+        if (!in.src[0].is_vgpr()) { problem("relative source is not a VGPR"); return; }
+        const Id address = m_.op_r(OpIAdd, tu_, {ld(sreg(124), tu_), m_.c_u32(in.src[0].vgpr())});
+        const Id index = m_.op_r(OpBitwiseAnd, tu_, {address, m_.c_u32(255)});
+        wu(ld(m_.op_r(OpAccessChain, tpuf_, {indexed_vregs_, index}), tu_));
+        return;
+    }
     case Op::V_READFIRSTLANE_B32: {  // the value of the first active lane (uniform control flow: Pred::Select)
         if (d_.stage != Stage::Pixel) { write_s(in.dst.code - 256, u(0)); return; }  // (a wave of one lane: see one_lane)
         m_.capability(CapGroupNonUniform);
@@ -1227,6 +1270,25 @@ void Recompiler::emit_mimg(const Inst& in, size_t index) {
 // Typed / untyped buffer loads outside the fetch shader (skinning matrices and the like): the
 // engine binds these as constant buffers (V# stride 16), so they read the same storage buffer.
 void Recompiler::emit_buffer_load(const Inst& in, size_t index) {
+    // The internal resource table's first descriptor is the compiler's
+    // private scratch ring. Only accept fixed, aligned per-lane spills
+    // with the wave offset copied from the ABI register. External stores
+    // still require explicit GPU resources and synchronisation.
+    if (in.enc == Enc::MUBUF && (in.op == Op::BUFFER_STORE_DWORD || in.op == Op::BUFFER_LOAD_DWORD)
+        && !in.idxen && !in.offen && !in.addr64 && !in.lds && !in.tfe && !(in.mem_offset & 3)
+        && in.srsrc <= 100 && in.soffset.code < 104) {
+        const auto& regs = origins_.at(index);
+        bool scratch = regs[in.soffset.code] == Origin{Origin::User, 15};
+        for (uint32_t i = 0; i < 4; ++i)
+            scratch &= regs[in.srsrc + i] == Origin{Origin::Table, 0, kUsagePtrInternalResourceTable, 0, i};
+        if (scratch) {
+            Id& slot = scratch_[in.mem_offset];
+            if (!slot) slot = reg_var("scratch", in.mem_offset, 0);
+            if (in.op == Op::BUFFER_STORE_DWORD) st(slot, ld(vreg(in.vdata), tu_));
+            else write_v(in.vdata, ld(slot, tu_));
+            return;
+        }
+    }
     const ResRef cb = resolve(in.srsrc, index, kUsageImmConstBuffer);
     if (!cb.ok) {
         problem(std::string(op_name(in.op)) + " from an unresolved buffer");
@@ -1366,6 +1428,7 @@ void sgpr_use(const Inst& in, Regs& rd, Regs& wr) {
         return;
     case Enc::VOP1: case Enc::VOP2: case Enc::VOPC: case Enc::VOP3:
         add(rd, 126, 2);
+        if (in.op == Op::V_MOVRELS_B32) add(rd, 124, 1);
         for (uint32_t i = 0; i < in.num_src; ++i) add(rd, in.src[i].code, 2);  // (a mask source is a pair)
         if (in.op == Op::V_CNDMASK_B32 && in.enc == Enc::VOP2) add(rd, 106, 2);
         if (in.enc == Enc::VOPC) add(wr, 106, 2);
@@ -1746,6 +1809,11 @@ void Recompiler::run() {
 
     m_.capability(CapShader);
     const Id fn = m_.begin_function(tvoid_, m_.t_func(tvoid_));
+    // Only relative addressing needs an indexable register file.
+    if (std::any_of(prog_.insts.begin(), prog_.insts.end(), [](const Inst& i) { return i.op == Op::V_MOVRELS_B32; })) {
+        const Id array = m_.t_array(tu_, 256);
+        indexed_vregs_ = m_.function_variable(m_.t_ptr(SCFunction, array), m_.c_null(array));
+    }
     prologue();
     if (d_.stage == Stage::Vertex)  // parameters this shader does not export read as 0 (exports overwrite)
         for (uint32_t m = d_.zero_outputs; m; m &= m - 1)

@@ -17,13 +17,23 @@ struct Fixture {
         mesh[0x14 + 8 + 0x1c + 4] = gcn::kUsagePtrVertexBufferTable;
         mesh[0x14 + 8 + 0x1c + 6] = 2;
         native_shader_built(mesh.data(), true, vs, sizeof vs, fetch, sizeof fetch);
-        // Load cb0[0] into s16..19 and export it as MRT0.
-        const uint32_t ps[] = {0xc2880500, 0xbf8c007f, 0x7e000210, 0x7e020211, 0x7e040212, 0x7e060213,
-                               0xf800180f, 0x03020100, 0xbf810000};
-        color[3] = 1;
-        color[20] = 8 * 2;
+        // Export cb0[0] through the startup shader instruction paths.
+        // A skipped branch clobbers the descriptor in s4. The taken arm
+        // must still read cb0. Pass red through v[4 + m0], green through
+        // a private spill at byte offset 4. The pixel test checks both.
+        const uint32_t ps[] = {
+            0xc0880100, 0xbf8c007f, // s_load_dwordx4 s16, s[0:1], 0
+            0xbf068080, 0xbf850002, 0xbe840380, 0xbf820001,
+            0xc28a0500, 0xbf8c007f, // s_buffer_load_dwordx4 s20, s[4:7], 0
+            0x7e0a0214, 0xbefc0381, 0x7e008704,
+            0x7e0c0215, 0xe0700004, 0x0f040600, 0xbf8c0000,
+            0xe0300004, 0x0f040100, 0xbf8c0000,
+            0x7e040216, 0x7e060217, 0xf800180f, 0x03020100, 0xbf810000};
+        color[3] = 2;
+        color[20] = 16 * 2;
         color[60] = gcn::kUsageImmConstBuffer;
         color[62] = 4;
+        color[64] = gcn::kUsagePtrInternalResourceTable;
         native_shader_built(color.data(), false, ps, sizeof ps, nullptr, 0);
         // Sample t0 via s0 at (0,0).
         const uint32_t textured[] = {0x7e000280, 0x7e020280, 0xf0800f00, 0x00020600, 0xf800180f, 0x09080706, 0xbf810000};

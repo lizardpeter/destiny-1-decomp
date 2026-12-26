@@ -22,7 +22,7 @@ from pathlib import Path
 import hashlib
 import io
 import tiger
-from dx12_shaders import emit
+from dx12_shaders import emit, material_record
 
 directory = Path(sys.argv[1]).parent
 path = directory / "ps4_ui_bootflow_unp4_0.pkg"
@@ -38,6 +38,17 @@ path.write_bytes(b + raw)
 assert not tiger.Packages(directory).ids()
 packages = tiger.Packages(directory, include_startup=True)
 assert packages.ids() == [73]
+# Null PS is a valid vertex-only technique. A shader from the wrong
+# stage and a truncated tag must fail.
+technique = bytearray(684)
+struct.pack_into("<I636xI", technique, 40, tiger.file_hash(73, 0), 0xffffffff)
+for bad in (technique, technique[:683]):
+    try:
+        material_record(packages, 1, bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted an invalid material")
 stream = io.BytesIO()
 emit(packages, stream)
 assert stream.getvalue() == (struct.pack("<4I", tiger.file_hash(73, 0), 8, 64, 16)

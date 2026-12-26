@@ -178,7 +178,9 @@ tests cover stale tickets, rejected ranges, counter wrap and clamping.
 
 ## Current limits
 
-The test prepares material combinations explicitly. The current shader
+The test prepares indexed shader pairs with explicit layout, render state
+and target formats. Vertex-only techniques are indexed but require a
+separate pass path. The current shader
 variant uses fixed semantics, float inputs and 2D textures. The device
 supports triangle lists, rectangles and non-indexed quad lists. Array
 sampling, stencil-plane sampling, depth feedback, depth bounds and
@@ -187,7 +189,7 @@ local. Texture publication is restricted to the upload phase.
 
 Game launch still requires host selection and graphics hook installation,
 frontend and overlay integration, remapped package handle registration,
-cross-thread asset publication, material discovery and additional shader
+cross-thread asset publication, material load callbacks and additional shader
 variants. The DX12 archive replaces the Vulkan presenter and frame latency
 implementation in a host link. Linking both would duplicate engine symbols. Verify game frames on Windows
 before exposing a launch selector. Keep the renderer independent of Vulkan.
@@ -195,7 +197,7 @@ before exposing a launch selector. Keep the renderer independent of Vulkan.
 ## Offline game library conversion
 
 The test build produces `dx12-import` and `dx12-export`. To check the
-01.33 UI bootflow package with DXC on PATH, run
+three 01.33 startup packages with DXC on PATH, run
 
 ```bash
 bash native/tests/dx12_startup.sh /path/to/packages /path/to/eboot.bin build/dx12
@@ -205,25 +207,32 @@ This reads the package ID from the unnumbered startup file header, checks
 stored block hashes, and pairs vertex and pixel headers with their payloads.
 The importer bounds fetch instructions by the stored bytes. After DXC runs,
 `dx12-import --verify` registers each input again and checks its runtime
-lookup and required rectangle shader. This test deletes the temporary
+lookup, required rectangle shader and technique references. This test deletes the temporary
 stream, library and compiled output on exit.
 
-For a larger scan, repeat `--package` or omit it to scan the directory.
+For a selective scan, repeat `--package` or omit it to scan the directory.
 Use a new working directory outside the repository.
 
 ```bash
 set -eo pipefail
-python3 -B tools/packages/dx12_shaders.py "$packages" "$eboot" >"$work/input.stream"
+python3 -B tools/packages/dx12_shaders.py "$packages" "$eboot" --materials "$work/materials.d1mt" >"$work/input.stream"
 build/dx12/dx12-import "$work/game.library" <"$work/input.stream"
 bash native/gfx/dx12/compile-library.sh build/dx12/dx12-export "$work/game.library" "$work/output"
-build/dx12/dx12-import --verify "$work/output/shaders.d1dx" <"$work/input.stream"
+build/dx12/dx12-import --verify "$work/output/shaders.d1dx" "$work/materials.d1mt" <"$work/input.stream"
 ```
 
 The three startup packages (0042, 0049, 0179) contain 333 vertex and pixel
-assets. In the 01.33 test, 447 of 458 variants compiled individually.
-Unresolved buffer accesses and relative vector moves blocked the remaining
-11. The full conversion fails in this case. The smaller 0049 package
-passed with five game shaders and one generated rectangle shader.
+assets. The 01.33 test produced 458 game variants and one generated
+rectangle shader. All 459 passed DXIL validation. DXC emitted bit-shift and gradient
+warnings for some wave-sensitive pixel shaders. Verify those on hardware.
+
+The optional D1MT index contains material, vertex and pixel tag hashes.
+The startup scan found 297 shader pairs and two vertex-only techniques.
+The latter retain the absent pixel tag (UINT32_MAX). Include all referenced
+packages when verifying the index. During asset loading, pass a tag lookup
+that returns registered engine shaders to `Pipelines::prepare_material`.
+The caller still supplies the layout, fixed state and attachment formats.
+No package scan, shader compilation or tag resolution runs in the draw.
 
 The build script needs libzstd development files and also builds
 `build/dx12/dx12-export`. With DXC on PATH, run

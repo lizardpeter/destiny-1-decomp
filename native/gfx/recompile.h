@@ -52,7 +52,8 @@ struct UsageSlot {
 enum : uint8_t {
     kUsageImmResource = 0x00, kUsageImmSampler = 0x01, kUsageImmConstBuffer = 0x02, kUsageImmVertexBuffer = 0x03,
     kUsageSubPtrFetchShader = 0x12, kUsagePtrResourceTable = 0x13, kUsagePtrSamplerTable = 0x15,
-    kUsagePtrConstBufferTable = 0x16, kUsagePtrVertexBufferTable = 0x17, kUsagePtrExtendedUserData = 0x1B,
+    kUsagePtrConstBufferTable = 0x16, kUsagePtrVertexBufferTable = 0x17,
+    kUsagePtrInternalResourceTable = 0x1A, kUsagePtrExtendedUserData = 0x1B,
 };
 
 enum class TexDim : uint8_t { Tex2D, Tex2DArray, Tex3D, Cube };

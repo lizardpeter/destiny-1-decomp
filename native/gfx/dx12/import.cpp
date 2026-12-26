@@ -2,6 +2,7 @@
 // fields in a package header. Bind only the bytes in the verified payload.
 #include "assets.h"
 #include "library.h"
+#include "material_index.h"
 #include <algorithm>
 #include <optional>
 #include <cstdio>
@@ -44,7 +45,7 @@ nb::GnmShader describe(std::vector<uint8_t>& header, const std::vector<uint8_t>&
 
 int main(int argc, char** argv) try {
     namespace fs = std::filesystem;
-    const bool verify = argc == 3 && std::string(argv[1]) == "--verify";
+    const bool verify = (argc == 3 || argc == 4) && std::string(argv[1]) == "--verify";
     if (!verify && (argc != 2 || fs::exists(argv[1]))) throw std::runtime_error("expected a new library path");
     std::optional<d1::dx12::Programs> programs;
     const auto tmp = std::string(argv[1]) + ".partial";
@@ -52,6 +53,7 @@ int main(int argc, char** argv) try {
         std::ifstream file(argv[2], std::ios::binary);
         programs.emplace(file);
     } else if (fs::exists(tmp)) throw std::runtime_error("partial library already exists");
+    std::unordered_map<uint32_t, uint64_t> variants;
     unsigned assets = 0, failed = 0;
     {
         d1::nb::ShaderLibrary lib;
@@ -81,6 +83,8 @@ int main(int argc, char** argv) try {
                                                    shader.fetch, shader.fetch_size);
                     const auto& program = programs->get(d1::dx12::package_key(header.data(), vs), vs);
                     if (vs) programs->rectangle(program.header.outputs);
+                    if (!variants.emplace(key[0], program.header.key).second)
+                        throw std::runtime_error("duplicate shader tag");
                     continue;
                 }
                 if (d1::nb::convert_shader(lib, writer, shader, vs) < 0)
@@ -95,6 +99,12 @@ int main(int argc, char** argv) try {
         std::printf("%u shader assets, %zu unique variants, %u rejected\n", assets, verify ? programs->size() : lib.size(), failed);
     }
     if (failed) return 1;
+    if (verify && argc == 4) {
+        std::ifstream file(argv[3], std::ios::binary);
+        d1::dx12::MaterialIndex materials(file);
+        materials.verify([&](uint32_t tag, bool vs) { programs->get(variants.at(tag), vs); });
+        std::printf("%zu material records verified\n", materials.size());
+    }
     if (!verify) fs::rename(tmp, argv[1]);
     return 0;
 } catch (const std::exception& error) {

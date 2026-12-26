@@ -2,6 +2,7 @@
 #include "dx12_fixture.h"
 #include "../gfx/dx12/sampler.h"
 #include "../gfx/dx12/material.h"
+#include "../gfx/dx12/material_index.h"
 #include <sstream>
 #include <cstdio>
 
@@ -18,6 +19,24 @@ int main(int argc, char** argv) {
     std::istringstream in(bytes);
     Programs package(in);
     CHECK(package.size() == 3);
+    const uint32_t records[]{0x544d3144, 1, 2, 10, 11, 12, 20, 11, UINT32_MAX};
+    const std::string tags(reinterpret_cast<const char*>(records), sizeof records);
+    auto load = [](const std::string& data) {
+        std::istringstream input(data);
+        return MaterialIndex(input);
+    };
+    auto techniques = load(tags);
+    CHECK(techniques.size() == 2 && techniques.get(20).pixel == UINT32_MAX);
+    CHECK(rejected([&] { techniques.get(99); }));
+    CHECK(rejected([&] { load(tags.substr(0, tags.size()-1)); }));
+    CHECK(rejected([&] { load(tags + "x"); }));
+    CHECK(rejected([&] { load(tags.substr(0, 24) + tags.substr(12, 12)); }));
+    unsigned lookups = 0;
+    techniques.verify([&](uint32_t tag, bool vs) {
+        if (tag != (vs ? 11u : 12u)) throw std::runtime_error("wrong material shader");
+        ++lookups;
+    });
+    CHECK(lookups == 3);
     Fixture fixture;
     auto mesh_key = package_key(fixture.vertex(), true);
     auto color_key = package_key(fixture.color.data(), false);
