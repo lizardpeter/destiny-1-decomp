@@ -46,3 +46,48 @@ measured in the running game.
   in the middle (a box against the planes, two depth buffers' minimum), which can't be replaced on their own.
 - 00f615f0, 00f60740: 4-wide throughout, but for 4 edges by 4 rows of a 4x4 tile, at positions made by adding up from the tile
   before. Eight lanes would only do two rows at once, for 8 KB of code to reconstruct and about 0.2 ms a frame in both.
+
+## Distance limits for eight objects (P0155)
+
+After the plane test, a complete group with three or more candidates now checks
+all eight distance ranges at once. The loop transposes each half of the eight
+32-byte ranges into X, Y, Z and a squared limit. A point on the near boundary
+passes and a point on the far boundary fails. Ordered comparisons preserve the
+original handling of NaNs. Skipped range fields are masked before floating-point operations, including a regression case with a signaling NaN. The output loop still emits set bits in order and
+counts past capacity without writing there.
+
+Sparse groups and short tails retain the single-object calculation. A scene
+without per-object ranges keeps its one shared distance test. Testing cutoffs
+from two to five candidates favored three as a compromise between sparse and
+dense cases. Masked stores through an index table slowed sparse scenes and
+were dropped.
+
+From the repository root on Linux with AVX2, run the standalone comparison and
+the separate original-image replay with these commands.
+
+```sh
+python3 tests/replay/bench_frustum.py fb576c2
+python3 tests/replay/verify_frustum_query.py "$EBOOT"
+```
+
+The standalone test compares 40,000 randomized loops and every combination of
+eight skip bits and output capacities zero through eight against the faithful
+implementation. Replay compares 40,000 box tests and 40,000 queries against
+the original. GCC 14 and Clang 19 both passed replay.
+
+On an AMD EPYC 9V74 virtual host with GCC 14.2, the synthetic six-plane scene
+has 4,096 boxes. The percentage is the probability that a box enters the plane
+test. Each cell gives the median across three runs. Each run uses 51 paired
+candidate/baseline CPU time ratios over 80 queries each, alternating
+execution order, and takes the median. Baseline is P0149 at
+`fb576c2`. Timing varies on the shared host.
+
+| Entering plane test | With ranges | Without ranges |
+|---|---:|---:|
+| 10% | 1.016 | 1.007 |
+| 50% | 0.822 | 1.030 |
+| 100% | 0.644 | 0.996 |
+
+Sparse and unrestricted runs varied from 0.955 to 1.134, including small
+regressions. The improvement depends on how many objects have ranges and survive the plane
+test. Frame time and the distribution of real queries remain unmeasured.

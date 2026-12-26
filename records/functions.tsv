@@ -2787,3 +2787,4 @@ ps4-0133	000f7060	matches	src/evil/shared/engine/source/engine/core/sync_records
 ps4-0133	000f71f0	matches	src/evil/shared/engine/source/engine/core/sync_records.cpp	sync_lock_dependencies; tests/replay/verify_sync_records.py
 ps4-0133	000f72b0	matches	src/evil/shared/engine/source/engine/core/sync_records.cpp	sync_unlock_dependencies; tests/replay/verify_sync_records.py
 ps4-0133	000f74c0	matches	src/evil/shared/engine/source/engine/core/sync_handles.cpp	sync_record6_init; tests/replay/verify_sync_handles.py
+ps4-0133	00c975c0	matches	src/external_libraries/havok/transform_chain.cpp	unwrap_transforms; tests/replay/verify_havok_transform.py (100,000 chains of depth 0 to 4, returned pointer and all output bytes, mutation-checked)

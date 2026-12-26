@@ -1,5 +1,5 @@
 """engine/gfx/mesh_draw.cpp (mesh_draw, 00845f10) against the original (native replay, replay.py), and its enhanced
-override (P0148).
+override (P0148, P0158).
 
 Random meshes: up to three sets of parts, up to 300 parts of up to 200 instances each, flags of every kind, materials
 and buffers shared by some parts, objects with and without a vertex stream of their own, every pass. All it calls are
@@ -20,17 +20,22 @@ GUARD = 0x1a1f100
 CASES = 20000
 
 
+def install_recorders(lib, mem):
+    lib.probe_fn.restype = C.c_uint64
+    for i, va in enumerate(CALLEES):
+        mem[va:va + 12] = b"\x48\xb8" + struct.pack("<Q", lib.probe_fn(i)) + b"\xff\xe0"
+    struct.pack_into("<Q", mem.view, GUARD, lib.probe_fn(len(CALLEES)))
+
+
 def main(eboot):
     with replay.tempdir() as tmp:
         lib = replay.build("mesh_draw_probe.cpp", tmp, [GFX + "mesh_draw.cpp", "../enhanced/" + GFX + "mesh_draw.cpp"], trap_native=True)
         u64 = C.c_uint64
-        lib.probe_fn.restype = lib.probe_run.restype = u64
+        lib.probe_run.restype = u64
         lib.probe_run.argtypes = [u64, u64, u64, C.POINTER(u64)]
         lib.probe_report.restype = C.c_char_p
         with replay.map_image(eboot) as mem:
-            for i, va in enumerate(CALLEES):
-                mem[va:va + 12] = b"\x48\xb8" + struct.pack("<Q", lib.probe_fn(i)) + b"\xff\xe0"
-            struct.pack_into("<Q", mem.view, GUARD, lib.probe_fn(len(CALLEES)))
+            install_recorders(lib, mem)
             draws = u64()
             bad = lib.probe_run(mem.addr + 0x845f10, 13, CASES, C.byref(draws))
             if bad:

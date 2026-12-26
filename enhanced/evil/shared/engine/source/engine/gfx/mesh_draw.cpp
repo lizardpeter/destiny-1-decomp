@@ -1,4 +1,4 @@
-// Enhanced mesh_draw (00845f10), P0148. In Earth patrol a call looks at some 230 instances of parts and draws 22. The
+// Enhanced mesh_draw (00845f10), P0148, P0158. In Earth patrol a call looks at some 230 instances of parts and draws 22. The
 // original goes through them one by one and looks a mesh's data up as it needs it, most of it in memory no cache holds.
 // Here the flags are tested 32 at a time, what is left is listed, and what the next draws read is fetched while the ones
 // before them are made. The device calls are the original's, in its order.
@@ -33,15 +33,19 @@ const uint8_t* tag_element(int32_t handle) {
     return *reinterpret_cast<const uint8_t* const*>(record + 0x10) + uint32_t(handle & 0x1fff) * *reinterpret_cast<const uint32_t*>(record + 0x30);
 }
 // A bit for each flag byte that lets its instance be drawn: (flag & mask) up to 0xb.
-__attribute__((target("avx2"))) void usable(const uint8_t* flags, size_t count, uint32_t mask, uint64_t* bits) {
-    const __m256i m = _mm256_set1_epi8(char(mask)), most = _mm256_set1_epi8(0xb);
+__attribute__((target("avx2"))) bool usable(const uint8_t* flags, size_t count, uint32_t mask, uint64_t* bits) {
+    // Saturation keeps the sign bit set for every rejected value, including 0xff.
+    const __m256i m = _mm256_set1_epi8(char(mask)), bias = _mm256_set1_epi8(0x80 - 12);
+    uint64_t any = 0;
     for (size_t i = 0; i < count; i += 64) {
         const __m256i a = _mm256_and_si256(_mm256_load_si256(reinterpret_cast<const __m256i*>(flags + i)), m);
         const __m256i b = _mm256_and_si256(_mm256_load_si256(reinterpret_cast<const __m256i*>(flags + i + 32)), m);
-        const uint32_t low = uint32_t(_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_min_epu8(a, most), a)));
-        const uint32_t high = uint32_t(_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_min_epu8(b, most), b)));
-        bits[i / 64] = uint64_t(high) << 32 | low;
+        const uint32_t low = uint32_t(_mm256_movemask_epi8(_mm256_adds_epu8(a, bias)));
+        const uint32_t high = uint32_t(_mm256_movemask_epi8(_mm256_adds_epu8(b, bias)));
+        bits[i / 64] = ~(uint64_t(high) << 32 | low);
+        any |= bits[i / 64];
     }
+    return any != 0;
 }
 
 struct Draw {
@@ -82,14 +86,15 @@ D1_GAME_ABI uint64_t mesh_draw_enhanced(const Mesh* mesh, RenderContext* context
     std::memset(of + flag_count, 0xff, 64);  // (past the last flag: nothing)
     uint64_t bits[kFlags / 64];
     const size_t words = (flag_count + 63) / 64;
-    usable(of, flag_count, mask, bits);
+    const bool any = usable(of, flag_count, mask, bits);
 
     // What an instance's matrix goes to the vertex shader through (0081fe10): the slot of the scope for one.
     const int32_t scope_tag = (&image_global<int32_t>(0x02707ef0))[9];
     const uint8_t* const scope = scope_tag != -1 ? tag<uint8_t>(scope_tag) : nullptr;
     const uint32_t transform_slot = scope ? *reinterpret_cast<const uint32_t*>(scope + 0x120) : 0;
 
-    const int32_t tags = int32_t(made->parts.count);
+    // An empty mask needs no part tags, but still has to restore the device and close the transform block.
+    const int32_t tags = any ? int32_t(made->parts.count) : 0;
     const auto* const list = reinterpret_cast<const int32_t*>(made->parts.data());
     const auto set_stream = fn<D1_GAME_ABI void(GfxDevice*, int32_t, uint32_t, uint32_t, uint32_t)>(0x007dec20);
     for (int32_t t = 0; t < tags; ++t) {
@@ -111,6 +116,8 @@ D1_GAME_ABI uint64_t mesh_draw_enhanced(const Mesh* mesh, RenderContext* context
             int n = 0;
             for (; part < end; ++part, instance = 0) {
                 const uint32_t instances = std::max<uint32_t>(part->instances, 1);
+                // A single instance (including a zero count) needs no bit scan to reject it.
+                if (instances == 1 && (part->flags >= flag_count || (of[part->flags] & mask) > 0xb)) continue;
                 while (instance < instances) {
                     const uint32_t at = part->flags + instance, word = at / 64;
                     if (word >= words) { instance = instances; break; }

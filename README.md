@@ -18,3 +18,15 @@ No game files are in this repository. You need your own copy of the game.
 ### Native-only PC port
 
 The production architecture is native x86-64, Vulkan and host platform services. No legacy fallback for completed subsystems. See [the mandatory architecture contract](docs/native-only-architecture.md) and [AGENTS.md](AGENTS.md). Existing original dependencies are migration debt; historical regression switches in older documentation are not a supported production architecture. Native graphics resource management, submission, asset backing and platform services are being consolidated into one implementation. Live correctness and performance are measured separately from code coverage.
+
+### CPU performance in the enhanced build
+
+The AVX2 paths cover [visibility and distance limits](docs/visibility.md),
+[mesh instance filtering](docs/mesh-draw.md), [bone interpolation](docs/frame-scheduler.md)
+and [Havok collision transforms](docs/havok-transform.md). Each page gives
+the workload and comparison method. The timings measure individual CPU routines.
+In-game FPS still needs a matched scene and real graphics hardware.
+
+The native CTest suite includes `frustum-loop` and `mesh-flags` without any
+game data. For comparisons against the original, use the replay commands on
+the linked pages with the 01.33 executable.

@@ -79,6 +79,44 @@ UMBRA_INLINE bool in_range(__m128 low, __m128 high, __m128 point, __m128 scale) 
     return !_mm_ucomilt_ss(d, _mm_permute_ps(low, 0xff)) && !_mm_ucomile_ss(_mm_permute_ps(high, 0xff), d);
 }
 
+// P0155. Transpose four pairs of XYZ + squared limit, one object per lane. Keep the
+// original operand order for MIN/MAX and ordered comparisons (including NaNs).
+struct RangeColumns { __m256 x, y, z, limit; };
+UMBRA_INLINE RangeColumns columns(const __m256 a, const __m256 b, const __m256 c, const __m256 d) {
+    const __m256 ab = _mm256_unpacklo_ps(a, b), cd = _mm256_unpacklo_ps(c, d);
+    const __m256 ef = _mm256_unpackhi_ps(a, b), gh = _mm256_unpackhi_ps(c, d);
+    return {_mm256_shuffle_ps(ab, cd, 0x44), _mm256_shuffle_ps(ab, cd, 0xee),
+            _mm256_shuffle_ps(ef, gh, 0x44), _mm256_shuffle_ps(ef, gh, 0xee)};
+}
+
+UMBRA_INLINE __m256 squared_gap(__m256 low, __m256 high, __m256 point) {
+    const __m256 d = _mm256_sub_ps(_mm256_min_ps(high, _mm256_max_ps(low, point)), point);
+    return _mm256_mul_ps(d, d);
+}
+
+UMBRA_INLINE uint32_t outside_ranges(const ObjectRange* r, const float* point, float scale_squared, uint32_t live) {
+    auto low = columns(two(r[0].min, r[4].min), two(r[1].min, r[5].min),
+                             two(r[2].min, r[6].min), two(r[3].min, r[7].min));
+    auto high = columns(two(r[0].max, r[4].max), two(r[1].max, r[5].max),
+                              two(r[2].max, r[6].max), two(r[3].max, r[7].max));
+    // Do not feed a skipped object's signaling NaN into MIN/MAX or the limit comparisons.
+    const auto bits = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
+    const auto enabled = _mm256_castsi256_ps(_mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32(live), bits), bits));
+    low.x = _mm256_and_ps(low.x, enabled);
+    low.y = _mm256_and_ps(low.y, enabled);
+    low.z = _mm256_and_ps(low.z, enabled);
+    low.limit = _mm256_and_ps(low.limit, enabled);
+    high.x = _mm256_and_ps(high.x, enabled);
+    high.y = _mm256_and_ps(high.y, enabled);
+    high.z = _mm256_and_ps(high.z, enabled);
+    high.limit = _mm256_and_ps(high.limit, enabled);
+    const __m256 x = squared_gap(low.x, high.x, _mm256_broadcast_ss(point));
+    const __m256 y = squared_gap(low.y, high.y, _mm256_broadcast_ss(point + 1));
+    const __m256 z = squared_gap(low.z, high.z, _mm256_broadcast_ss(point + 2));
+    const __m256 d = _mm256_mul_ps(_mm256_set1_ps(scale_squared), _mm256_add_ps(_mm256_add_ps(x, y), z));
+    return _mm256_movemask_ps(_mm256_or_ps(lt(d, low.limit), _mm256_cmp_ps(high.limit, d, _CMP_LE_OQ)));
+}
+
 UMBRA_AVX2 void test_objects_wide(const ObjectTests& t, ObjectList* visible) {
     const CullCamera& camera = *t.camera;
     const int32_t planes = camera.plane_count;
@@ -114,9 +152,22 @@ UMBRA_AVX2 void test_objects_wide(const ObjectTests& t, ObjectList* visible) {
             load(boxes, c);
             in &= ~uint32_t(_mm256_movemask_ps(outside(camera, sides, planes, c)));
         }
+        if (t.ranges) {
+            if (left >= kWide && __builtin_popcount(in) >= 3) {
+                in &= ~outside_ranges(t.ranges + first, t.point, _mm_cvtss_f32(scale), in);
+            } else {
+                // Avoid loading unneeded lines in sparse groups and never read past the tail.
+                for (; in; in &= in - 1) {
+                    const int32_t i = first + __builtin_ctz(in);
+                    if (!in_range(_mm_loadu_ps(t.ranges[i].min), _mm_loadu_ps(t.ranges[i].max), point, scale)) continue;
+                    if (found < capacity) objects[found] = i;
+                    ++found;
+                }
+                continue;
+            }
+        }
         for (; in; in &= in - 1) {
             const int32_t i = first + __builtin_ctz(in);
-            if (t.ranges && !in_range(_mm_loadu_ps(t.ranges[i].min), _mm_loadu_ps(t.ranges[i].max), point, scale)) continue;
             if (found < capacity) objects[found] = i;
             ++found;
         }

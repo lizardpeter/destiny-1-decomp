@@ -5,7 +5,8 @@ Faithful: random places (some of them no rotation at all, or not numbers), compo
 and frame memory; the same matrices, calls and memory. Enhanced, frame by frame beside a moving, turning object with 40
 bones: from 5 ticks in a frame to 33 frames in a tick, root, bones and matrix are where they were one tick before the
 frame's time; teleports, another object in the same place and objects not drawn for some ticks start at the newest
-place; what the simulation asks for and the first-person root never change.
+place; what the simulation asks for and the first-person root never change. Bone ranges (P0156) are also compared
+bit for bit to requesting one bone at a time across irregular histories and tick wrap.
 """
 import ctypes as C
 import struct
@@ -23,7 +24,7 @@ def main(eboot):
         lib = replay.build("object_draw_probe.cpp", tmp, [
             "evil/shared/engine/source/omaha/objects/object_draw.cpp",
             "../enhanced/evil/shared/engine/source/omaha/objects/object_draw.cpp"])
-        for name in ("probe_place", "probe_allocate", "probe_faithful", "probe_enhanced"):
+        for name in ("probe_place", "probe_allocate", "probe_faithful", "probe_enhanced", "probe_bones"):
             getattr(lib, name).restype = C.c_uint64
         lib.probe_faithful.argtypes = [C.POINTER(C.c_uint64), C.c_uint64]
         lib.probe_report.restype = C.c_char_p
@@ -43,8 +44,11 @@ def main(eboot):
             frames = lib.probe_enhanced()
             if not frames:
                 raise AssertionError("enhanced: " + lib.probe_report().decode())
+            bones = lib.probe_bones()
+            if not bones:
+                raise AssertionError("bone batches: " + lib.probe_report().decode())
             print(f"object_draw: {CASES} cases of four functions identical; enhanced: {frames} frames, one tick behind "
-                  "at any number of frames to a tick", flush=True)
+                  f"at any number of frames to a tick; {bones} bones match one-at-a-time", flush=True)
 
 
 if __name__ == "__main__":

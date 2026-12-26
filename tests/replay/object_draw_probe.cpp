@@ -262,4 +262,56 @@ uint64_t probe_enhanced() {
     }
     return frames;
 }
+
+// Two independent render handles see identical poses. Give one a whole range
+// and the other one bone per call, so that every lane has a scalar reference.
+// Include untouched bones in the comparison to catch stores past the range.
+uint64_t probe_bones() {
+    Transform poses[2][256] = {};
+    const ComponentRef component = make_component(true);
+    g_answer = 1, g_used[0] = 0, g_size[0] = 0x200;
+    g_ticks = 0xfffffff0u;
+    g_seed = 156;
+    uint64_t checked = 0;
+    int first = 0, count = 0;
+    for (int c = 0; c < 20000; ++c) {
+        // Draw a range for several frames, then replace it with an overlapping
+        // or disjoint one. Cross tick wrap and both sides of the 12-tick gap.
+        if (c % 5 == 0) {
+            first = int(below(128));
+            count = int(below(257 - first));
+            if (count == 256) ++first, --count;
+            if (c % 50 == 0) first = 1, count = 255;
+        }
+        if (c % 5 == 1 || c % 5 == 3) ++g_ticks;
+        if (c % 5 == 0) g_ticks += uint32_t(below(15));
+        g_behind = c % 19 == 0 ? 0.0f : c % 7 == 0 ? 1.0f : real(0.0f, 1.0f);
+        for (int j = first; j < first + count; ++j) {
+            Transform& p = g_bones[j];
+            p = random_place();
+            for (float& v : p.position) v *= 0.001f;
+            if (j % 11 == 0) p.position[0] = c % 2 ? 30.0f : 0.0f;
+            if (j % 11 == 1) p.position[0] = c % 2 ? 8.0f : 0.0f, p.position[1] = p.position[2] = 0.0f;
+            if (j % 11 == 2) p.rotation[1] = NAN;
+            if (j % 11 == 3) p.position[2] = INFINITY;
+            if (j % 11 == 4) for (float& v : p.rotation) v *= 1e-4f;
+        }
+        for (uint32_t side = 0; side < 2; ++side) {
+            const RenderObject render{12 + side, uint32_t(c / 303), {}, 1};
+            g_allocations = 0, g_log.clear();
+            SkinnedExtract* r = skinned_extract_make_enhanced(&render, g_memory, g_frame, false);
+            if (!r) return fail("no bone record", c, side), 0;
+            r->bones = 256, r->bone = poses[side];
+            const int step = side ? 1 : count;
+            for (int j = first; j < first + count; j += step) {
+                const BoneRange range{0, uint8_t(j), uint8_t(step), 0};
+                if (!component_bones_enhanced(&component, &range, 0, r->bone + j)) return fail("no pose", c, side), 0;
+            }
+        }
+        for (int i = 0; i < 256; ++i)
+            if (std::memcmp(poses[0] + i, poses[1] + i, sizeof(Transform))) return fail("bone batch / index", c, i), 0;
+        checked += count;
+    }
+    return checked;
+}
 }

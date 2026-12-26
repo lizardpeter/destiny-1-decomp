@@ -1,4 +1,4 @@
-// The probe for verify_mesh_draw.py: mesh_draw (00845f10) against the original, and its enhanced override (P0148).
+// The probe for verify_mesh_draw.py: mesh_draw (00845f10) against the original, and its enhanced override (P0148, P0158).
 // Meshes, their tags and the flags are the probe's; every function it calls is a recorder.
 #include <climits>
 #include <cstdarg>
@@ -22,11 +22,14 @@ uint64_t g_seed;
 uint64_t next() { return g_seed = g_seed * 6364136223846793005ull + 1442695040888963407ull, g_seed >> 11; }
 uint32_t below(uint32_t n) { return uint32_t(next() % n); }
 
+// The separate timing harness disables recording and hashing while it times the draw loop.
+bool g_record = true;
 std::string g_log, g_report;
 alignas(64) uint8_t g_transform[64], g_constants[64];
 bool g_pending;  // (a constant buffer handed out, its contents not written yet)
 uint64_t g_case;
 uint32_t sum(const void* p, size_t n) {
+    if (!g_record) return 0;
     uint32_t h = 2166136261u;
     for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const uint8_t*>(p)[i]) * 16777619u;
     return h;
@@ -36,6 +39,7 @@ void settle() {
     if (g_pending) g_pending = false, std::snprintf(b, sizeof b, "%08x;", sum(g_constants, 64)), g_log += b;
 }
 void note(const char* f, ...) {
+    if (!g_record) return;
     settle();
     char b[200];
     va_list a;
@@ -65,7 +69,8 @@ T* make(size_t n) {
 }
 void point(TagArray& a, const void* data, int64_t n) { a.count = n, a.offset = data ? int64_t(data) - int64_t(&a.offset) - 0x10 : 0; }
 
-RenderContext g_context;
+// The known prefix ends at 0x15d0. mesh_draw also reads 0x15d1 and clears 0x15d4.
+struct MeshContext : RenderContext { uint8_t tail[8]; } g_context;
 alignas(16) uint8_t g_device[0x3000];
 uint8_t g_renderer[0x20000];
 int32_t g_scope;
@@ -76,13 +81,13 @@ int32_t g_scope;
 R void* r82b940(RenderContext* c, uint32_t id, uint64_t n) { note("block %d %u %llu;", c == &g_context, id, (unsigned long long)n); return g_transform; }
 R void r82b900(RenderContext*, const uint32_t* v) { note("scope %u;", *v); }
 R void* r_copy(void* d, const void* s, size_t n) { return std::memcpy(d, s, n); }
-void change(uint8_t* of, uint32_t by) {  // (what is seen changes the flags)
-    for (int i = 0; i < 600; ++i)
+void change(uint8_t* of, int count, uint32_t by) {  // (what is seen changes the flags)
+    for (int i = 0; i < count && i < 600; ++i)
         if ((i * 7 + by + g_case) % 5 == 0) of[i] |= 0x80;
         else if ((i + by) % 11 == 0) of[i] = uint8_t(of[i] & 0x7f);
 }
-R void r844d00(const Mesh*, const void* a, const void* b, uint32_t mask, uint8_t* of) { note("seen %p %p %x %08x;", a, b, mask, 0); change(of, 1); }
-R void r844e40(const Mesh*, const void* a, const void* b, uint32_t mask, uint8_t* of) { note("occluded %p %p %x;", a, b, mask); change(of, 2); }
+R void r844d00(const Mesh* mesh, const void* a, const void* b, uint32_t mask, uint8_t* of) { note("seen %p %p %x %08x;", a, b, mask, 0); change(of, mesh->flag_count, 1); }
+R void r844e40(const Mesh* mesh, const void* a, const void* b, uint32_t mask, uint8_t* of) { note("occluded %p %p %x;", a, b, mask); change(of, mesh->flag_count, 2); }
 R uint64_t r82e420(int32_t layout) { note("layout %d;", layout); return uint64_t(layout) + 0x100; }
 R void r7deb70(void* d, uint64_t layout, uint32_t z) { note("set layout %d %llx %u;", DEV(d), (unsigned long long)layout, z); }
 R uint64_t r82b850(RenderContext*, const uint8_t* s) { note("shaders %d %08x;", int(s - g_data), sum(g_transform, 64)); return 0xabcdef00u | ((s[1] + g_case) % 9 != 0); }

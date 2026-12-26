@@ -586,3 +586,14 @@ add_test(NAME native-shader-slots COMMAND native-shader-slots-test)
 add_executable(tiling-layout-contract-test gfx/tests/tiling_layout_contract_test.cpp gfx/tiling.cpp)
 add_test(NAME tiling-layout-contract COMMAND tiling-layout-contract-test)
 
+# Image-free checks for the enhanced geometry loops. Original-image comparisons
+# run separately in tests/replay.
+if(D1_ENHANCED)
+  add_executable(frustum-loop-test ../tests/replay/frustum_loop_test.cpp)
+  target_include_directories(frustum-loop-test PRIVATE ../include)
+  target_compile_options(frustum-loop-test PRIVATE -ffp-contract=off)
+  add_test(NAME frustum-loop COMMAND frustum-loop-test)
+  add_executable(mesh-flags-test ../tests/replay/mesh_flags_test.cpp)
+  target_include_directories(mesh-flags-test PRIVATE ../include src gfx)
+  add_test(NAME mesh-flags COMMAND mesh-flags-test)
+endif()

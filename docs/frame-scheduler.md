@@ -128,6 +128,34 @@ feature renderers, table at `026ec230`, extraction at `+0x20` of each one's func
 - Not between ticks: the first tick an object is seen, when it wasn't drawn for 12 ticks, and a jump of more than 8 units
   between two frames.
 
+**Drawing eight bones at a time** (P0156, `00354d60`). Each render handle keeps two unblended sets of transforms,
+with separate tick numbers for each bone. Eight consecutive bones can advance together even when their previous
+ticks differ. AVX2 transposes an eight-bone block so each lane does one bone's distance test, quaternion sign
+choice, normalization, position and scale. Cold ranges only need to save the new poses. Short tails and mixed
+histories go one bone at a time. Simulation callers still get the unmodified pose.
+
+`verify_object_draw.py` compares whole ranges against requests for one bone at a time on a second handle.
+It checks 2,259,905 poses byte for byte, including tick wrap, repeated ticks, overlapping ranges, tiny rotations,
+teleports, infinities and NaNs. Changing the SIMD normalization threshold from 1e-6 to zero fails on the second range.
+
+`python3 tests/replay/bench_object_draw.py EBOOT fb576c2` compares the old enhanced code with P0156.
+Linux, Clang 19.1.7, -O2, -ffp-contract=off, AMD EPYC 9V74 VM. Median of 61 paired samples of 1,024 synthetic
+poses, alternating order. Each pose includes reading the component's data. Warm poses draw four times per tick.
+New poses use a different object each time with record allocation outside the timer. Two runs gave the following
+median ratios of old to new CPU time. These measure the bone copy and interpolation only. In-game frame time
+and the frequency of each range size remain unmeasured.
+
+| Bones per range | Warm | New object |
+|---|---:|---:|
+| 1 | 1.00–1.03× | |
+| 7 | 0.98–1.06× | |
+| 8 | 2.27–2.42× | |
+| 15 | 1.54× | |
+| 25 and 15 in separate calls | 2.08–2.12× | |
+| 40 | 2.79–3.00× | 1.77× |
+| 128 | 2.81–3.18× | 1.87–1.98× |
+| 255 | 2.67–2.86× | |
+
 **The view** (P0131, `omaha/camera/observer.h`). The director (`008ed0f0` -> `008e3e60`) has its camera fill a command every
 frame, `observer_set_command` (`008ef110`) hands it to the observer, and `006ea050` -> `005b81f0` places the first-person
 weapon on the result. In first person (`008e6980`, camera type 4) the position is the unit's eye, `00bd31e0`; 19
