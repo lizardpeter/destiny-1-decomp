@@ -1,0 +1,66 @@
+#pragma once
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include <array>
+#include <span>
+#include <vector>
+#include "../../src/native_fixed_state.h"
+
+namespace d1::dx12 {
+using Microsoft::WRL::ComPtr;
+void check(HRESULT result);
+struct Buffer {
+    ComPtr<ID3D12Resource> resource;
+    UINT bytes;
+};
+struct Mesh {
+    D3D12_VERTEX_BUFFER_VIEW vertices;
+    D3D12_INDEX_BUFFER_VIEW indices;
+};
+struct Device {
+    static constexpr UINT count = 3;
+    static constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    Device(HWND window, UINT width, UINT height, bool warp);
+    ~Device();
+    Device(const Device&) = delete;
+    void resize(UINT width, UINT height);
+    Buffer buffer(UINT bytes, D3D12_HEAP_TYPE type, const void* initial = nullptr);
+    ComPtr<ID3D12PipelineState> pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHADER_BYTECODE ps,
+                                       std::span<const D3D12_INPUT_ELEMENT_DESC> inputs, const NativeFixedState& state);
+    void begin(const float clear[4]);
+    // During recording. The caller owns the returned texture until its last
+    // frame completes. Publish only into an unused or retired descriptor slot.
+    ComPtr<ID3D12Resource> upload_rgba(UINT slot, UINT w, UINT h, std::span<const uint32_t> pixels);
+    void bind(const std::array<UINT, 32>& slots);
+    void draw(ID3D12PipelineState* pipeline, const Mesh& mesh, UINT indices, UINT instances, UINT first, INT base);
+    void present(bool vsync, Buffer* readback = nullptr);
+    void drain();
+    UINT pitch() const { return (width * 4 + 255) & ~255u; }
+private:
+    struct Frame {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12Resource> target;
+        D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
+        std::vector<Buffer> uploads;
+        UINT64 done = 0;
+    };
+    std::array<Frame, count> frames;
+    ComPtr<ID3D12Device> gpu;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<IDXGISwapChain3> chain;
+    ComPtr<ID3D12DescriptorHeap> rtvs, views, samplers;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    UINT64 serial = 0;
+    UINT current = 0, width = 0, height = 0, flags = 0;
+    void targets();
+    void wait(UINT64 value);
+    void transition(D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to);
+};
+}

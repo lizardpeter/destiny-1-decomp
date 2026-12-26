@@ -1,0 +1,41 @@
+name: Independent DX12
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/tests/dx12*', '.github/workflows/dx12.yml']
+  pull_request:
+    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/tests/dx12*', '.github/workflows/dx12.yml']
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: KhronosGroup/SPIRV-Cross
+          ref: 7affe74d77f93a622bb5002789d5332d32e512ee
+          path: cross
+      - name: Build standalone D3D12 device and game compiler fixtures
+        run: |
+          mkdir llvm dxc
+          curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/20250114/llvm-mingw-20250114-ucrt-ubuntu-20.04-x86_64.tar.xz | tar -xJ -C llvm --strip-components=1
+          curl -fsSL https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/linux_dxc_2025_07_14.x86_64.tar.gz | tar xz -C dxc
+          SPIRV_CROSS="$PWD/cross" LLVM_MINGW="$PWD/llvm" PATH="$PWD/dxc/bin:$PATH" bash native/gfx/dx12/build-test.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dx12-test
+          path: |
+            build/dx12/*.dxil
+            build/dx12/dx12.exe
+  pixels:
+    needs: compile
+    runs-on: windows-2025
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dx12-test
+      - name: Check indexed and textured frames on WARP
+        run: .\dx12.exe --warp

@@ -345,15 +345,17 @@ Id Recompiler::cb_read(uint8_t slot, Id dword_idx, int64_t known) {
 // A texture slot's (view & 0xFFFF) | (sampler << 16), from the push constants.
 Id Recompiler::slot_word(uint8_t slot) {
     if (!push_var_) {
-        const Id arr = m_.t_array(tu_, kSlotWordsBytes / 4);
-        m_.decorate(arr, DecArrayStride, {4});
+        // HLSL packs cbuffer arrays on 16-byte boundaries. Eight uint4s
+        // preserve the same contiguous 32 words on both backends.
+        const Id arr = m_.t_array(tv4u_, kSlotWordsBytes / 16);
+        m_.decorate(arr, DecArrayStride, {16});
         const Id pst = m_.t_struct({arr});
         m_.decorate(pst, DecBlock);
         m_.member_decorate(pst, 0, DecOffset, {0});
         push_var_ = global(m_.t_ptr(SCPushConstant, pst), SCPushConstant);
     }
     const uint32_t i = (d_.stage == Stage::Vertex ? 0u : 16u) + (slot & 15u);
-    return ld(m_.op_r(OpAccessChain, m_.t_ptr(SCPushConstant, tu_), {push_var_, m_.c_u32(0), m_.c_u32(i)}), tu_);
+    return ld(m_.op_r(OpAccessChain, m_.t_ptr(SCPushConstant, tu_), {push_var_, m_.c_u32(0), m_.c_u32(i / 4), m_.c_u32(i % 4)}), tu_);
 }
 
 Id Recompiler::tex_array_var(TexDim td, uint8_t tk) {
