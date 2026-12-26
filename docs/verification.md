@@ -43,6 +43,24 @@ runs it natively, so the same approach fits.
 - Sony's `libc.prx` (pinned in `target.toml`, fetched beside the eboot) is mapped too for tests of the C library functions d1-native implements itself (`replay.map_libc`, at `0x910000000`): its own relative relocations applied, its stack-guard slot pointed at the test's guard, and any import it reaches (such as `__error`) pointed at the probe. `verify_libc_stdlib.py` runs libc.prx's rand, qsort, strcasecmp, case tables and integer conversions beside `native/src/pc_libc_stdlib.h`; `verify_libc_printf.py` runs libc.prx's vsnprintf and `_Xp_*` beside `native/src/pc_libc_printf.cpp`; `verify_libc_strtod.py` its strtod, `_Stod`, double `_Xp_*` and `_Dscale` beside `native/src/pc_libc_strtod.cpp`. These are not the executable's functions, so they declare no records.
 - A test must be able to fail. When a harness or unit is new, check that a deliberate change in the reconstruction fails it. For example, `verify_input_keyboard_mouse.py` fails with one modifier pair wrong.
 
+### Focused engine replays
+
+Each command below runs one suite against the pinned executable from the repository root.
+The standard replay job also discovers all three.
+
+```sh
+python3 tests/replay/verify_input_pad.py "$eboot"
+python3 tests/replay/verify_memory_blocks.py "$eboot"
+python3 tests/replay/verify_vector_geometry.py "$eboot"
+```
+
+- The pad tests cover both buffers, all four slots, every connection mask and overlapping light-bar writes.
+  They compare the full input and pad state after each call.
+- The pool tests exercise both allocation interfaces from an empty pool and after a slot is freed.
+  Index-heap tests cover both header sizes and compare the entire arena.
+- Geometry tests compare the returned bits, including all four lanes for vector results, and check that
+  the input bytes are unchanged. They include subnormals, signed zero, infinities and NaNs.
+
 ## Faithful and enhanced
 
 The enhanced build is the default d1-native (`D1_ENHANCED=ON`). It links `enhanced/` over `src/`: for an address defined in both, the enhanced definition is installed. `-DD1_ENHANCED=OFF` links the faithful code alone, to check that it compiles; it does not run in d1-native, whose memory and renderer are the overrides.
