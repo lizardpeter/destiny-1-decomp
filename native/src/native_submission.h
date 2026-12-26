@@ -1,6 +1,12 @@
 #pragma once
 #include <cstdint>
 namespace d1 {
+#ifdef D1_DX12
+namespace engine::gfx { struct GfxGlobals; }
+void native_dx12_frame_begin();
+bool native_dx12_finish_frame(engine::gfx::GfxGlobals&);
+void native_dx12_present(int64_t arg, uint32_t* completion, uint32_t label);
+#endif
 // Native GPU queue API, shared with the transitional import adapter.
 struct NativeSubmission;
 struct NativeFlipCompletion {

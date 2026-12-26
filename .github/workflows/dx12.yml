@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/device_draw.h', 'include/engine/gfx/device_context.h', '.github/workflows/dx12.yml']
+    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/device_draw.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', 'enhanced/**/gfx/device_context.cpp', '.github/workflows/dx12.yml']
   pull_request:
-    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/device_draw.h', 'include/engine/gfx/device_context.h', '.github/workflows/dx12.yml']
+    paths: ['native/gfx/**', 'native/src/native_fixed_state.h', 'native/src/native_submission.h', 'native/src/os_tsc.h', 'native/tests/dx12*', 'native/tests/device_draw_test.cpp', 'native/src/device_lists.h', 'enhanced/**/gfx/device_draw.h', 'include/engine/gfx/device_context.h', 'include/engine/gfx/device_ring.h', 'enhanced/**/gfx/device_context.cpp', '.github/workflows/dx12.yml']
 permissions:
   contents: read
 jobs:
@@ -36,6 +36,7 @@ jobs:
           path: |
             build/dx12/shaders.d1dx
             build/dx12/dx12.exe
+            build/dx12/missing-device-calls.txt
   pixels:
     needs: compile
     runs-on: windows-2025

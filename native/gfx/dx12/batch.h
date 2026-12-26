@@ -1,5 +1,5 @@
 #pragma once
-#include "engine/gfx/device_context.h"
+#include "engine/gfx/device_ring.h"
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -29,6 +29,10 @@ public:
         complete.store(0, std::memory_order_relaxed);
         active = true;
     }
+    uint64_t generation_id() const {
+        if (!active) throw std::logic_error("no active DX12 frame");
+        return epoch;
+    }
     unsigned claim() {
         if (!active) throw std::logic_error("no DX12 batch");
         const auto i = next.fetch_add(1, std::memory_order_relaxed);
@@ -46,7 +50,28 @@ public:
     }
     // After the workers finish, one submitting thread consumes the entire
     // batch. Validate everything before handing any list to the GPU.
-    Slots take(Order order) {
+    // The caller owns the submit lock. Leave all entries intact on a gap,
+    // a pending worker or a failed validation, including across uint32 wrap.
+    bool take_frame(engine::gfx::GfxGlobals& g, Slots& slots, unsigned& size) {
+        std::array<Record*, capacity> order{};
+        for (unsigned i = 0; i < capacity; ++i) {
+            auto* r = engine::gfx::ready_record(g, g.ring_tail + i);
+            if (!r) return false;
+            order[i] = r;
+            if (!r->final_close) continue;
+            const unsigned n = i + 1;
+            if (n != next.load(std::memory_order_acquire) || n > count)
+                throw std::logic_error("DX12 frame does not cover all claimed lists");
+            slots = validate(Order(order.data(), n), n);
+            for (unsigned j = 0; j < n; ++j) engine::gfx::consume_record(g);
+            size = n;
+            return true;
+        }
+        throw std::logic_error("DX12 frame missing final close");
+    }
+    Slots take(Order order) { return validate(order, count); }
+private:
+    Slots validate(Order order, unsigned count) {
         const auto expected = count == 32 ? UINT32_MAX : (1u << count) - 1;
         if (!active || order.size() != count || complete.load(std::memory_order_acquire) != expected)
             throw std::logic_error("incomplete DX12 batch");
@@ -64,7 +89,6 @@ public:
         active = false;
         return slots;
     }
-private:
     struct Ticket { uint64_t epoch, slot; };
     static_assert(sizeof(Ticket) <= sizeof(Record::dcb_ranges));
     uint64_t epoch = 0;

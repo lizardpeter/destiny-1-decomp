@@ -17,6 +17,7 @@
 
 #include "device_lists.h"
 #include "device_draw.h"
+#include "engine/gfx/device_ring.h"
 #include "native_fixed_state.h"
 #include "engine/gfx/builtin_shaders.h"
 #include "frame_latency.h"
@@ -27,11 +28,6 @@ namespace d1::engine::gfx {
 namespace {
 constexpr uint64_t kOrdering = 0x026e4840;
 int sample_index(int64_t n) { return int(int32_t(n)) % 8; }  // (C remainder of the low 32 bits, as the original)
-void mark_ready(CmdListRecord* r) {
-    int32_t seen = __atomic_load_n(&r->ready, __ATOMIC_RELAXED);
-    while (!__atomic_compare_exchange_n(&r->ready, &seen, 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-    }
-}
 }  // namespace
 
 namespace {
@@ -169,17 +165,12 @@ D1_GAME_ABI void cmdlist_end_enhanced(GfxDevice* device, uint64_t, int32_t kind)
     }
     device->record->final_close = kind != 0;
     device_list_close(uint64_t(device), uint64_t(device->record));  // P0023: attached before it is ready
-    mark_ready(device->record);
+    publish_record(*device->record);
     // P0023: queued always. The work is the native list, not console command bytes, so the record's
     // console ranges (the faithful condition) are no measure of whether the list holds anything.
     CmdListRecord* r = device->record;
     GfxGlobals* g = device->globals;
-    ++g->ring_count;
-    const uint32_t head = g->ring_head;
-    g->ring[head & 0x3F] = r;
-    ++g->queued;
-    r->count_930 = head & 0x3F;
-    ++g->ring_head;
+    queue_record(*g, *r);
     g->context_index ^= 1;
     device->record = nullptr;
     device->context = nullptr;
@@ -203,11 +194,11 @@ D1_GAME_ABI void cmdlist_end_worker_enhanced(GfxDevice* device) {
     game_function<D1_GAME_ABI void(void*, uint32_t, int32_t, CmdListRecord*, GfxContext*)>(0x007ef3a0)(
         &image_global<uint8_t>(kOrdering), flush, device->record->order_slot, device->record, c);
     const uint32_t prev = device->globals->prev_label;
-    const uint32_t completed = *image_global<uint32_t*>(kOrdering + 0x20);
+    const uint32_t completed = std::atomic_ref(*image_global<uint32_t*>(kOrdering + 0x20)).load(std::memory_order_acquire);
     const bool behind = (completed - prev) >> 31;
     device_list_close(uint64_t(device), uint64_t(device->record));  // P0023: attached before it is ready
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    mark_ready(device->record);
+    publish_record(*device->record);
     device->context = nullptr;
     native_ctx_context(uint64_t(device), device->context);
     device->record = nullptr;
@@ -723,6 +714,9 @@ D1_GAME_ABI bool device_frame_begin_enhanced(GfxDevice* device) {
             i = (i + 1) % 8;
         } while (i != start && !found);
     }
+#ifdef D1_DX12
+    native_dx12_frame_begin();
+#endif
     g->next_record = 0;
     g->ring_count = 0;
     g->buffer_state[g->display_buffer] = 0;
@@ -773,27 +767,36 @@ D1_GAME_ABI bool device_submit_queued_enhanced(GfxDevice* device) {
         } while (i != start && !found);
     }
     g = device->globals;
-    uint32_t tail = g->ring_tail;
-    while (tail - g->ring_head > 0x80000000u) {
-        CmdListRecord* r = g->ring[tail & 0x3F];
-        g = device->globals;
-        if (r->ready == 0) break;
-        g->ring[tail & 0x3F] = nullptr;
-        ++device->globals->ring_tail;
+#ifdef D1_DX12
+    // Batch only through a ready final_close. A worker may call this
+    // before the rest of the frame has been recorded.
+    if (native_dx12_finish_frame(*g)) {
+#else
+    while (CmdListRecord* r = ready_record(*g, g->ring_tail)) {
+        consume_record(*g);
+#endif
         // P0087: the frame is ready. The GPU has to finish the one before first (what it read is written again
         // next); the faithful loop runs other jobs or sleeps 300 us between two looks, this one is woken.
         frame_latency::ready();
         for (;;) {
             const uint64_t seen = native_gpu_finished();
             g = device->globals;
+#ifdef D1_DX12
+            const auto completed = std::atomic_ref(*image_global<uint32_t*>(0x026e4860)).load(std::memory_order_acquire);
+            if (int32_t(completed - g->prev_label) >= 0) break;
+#else
             if (int32_t(*image_global<volatile uint32_t*>(0x026e4860) - g->prev_label) >= 0) break;
+#endif
             if (!game_function<D1_GAME_ABI bool()>(0x000fb860)()) native_wait_gpu_finished(seen, 1000);
         }
         // P0023: the record's native list goes to the GPU queue (the presenter never refuses a flip, so
         // the faithful resubmission of a refused one has nothing to do).
+#ifndef D1_DX12
         if (!r->final_close) {
             native_queue_submit(native_device_capture_record(uint64_t(r)), false, -1, 0);
-        } else {
+        } else
+#endif
+        {
             const uint64_t now = game_function<D1_GAME_ABI uint64_t()>(0x00068e80)();
             const int64_t n = __atomic_fetch_add(&g->sample_count, 1, __ATOMIC_SEQ_CST);
             const int64_t arg = __atomic_fetch_add(&g->flip_count, 1, __ATOMIC_SEQ_CST);
@@ -824,10 +827,14 @@ D1_GAME_ABI bool device_submit_queued_enhanced(GfxDevice* device) {
             } while (i != start);
             native_flip_rate_hint(g->flip_rate);  // P0023
             frame_latency::handed_over();         // P0087
+#ifdef D1_DX12
+            native_dx12_present(arg + 1, image_global<uint32_t*>(0x026e4860), g->last_label);
+            frame_latency::submitted();
+#else
             native_queue_submit(native_device_capture_record(uint64_t(r)), true, device->globals->display_buffer, arg + 1);
+#endif
         }
         g = device->globals;
-        tail = g->ring_tail;
     }
     if (g->threaded) game_function<D1_GAME_ABI void(uint32_t, uint32_t)>(0x000f2dc0)(g->lock, 0);
     return true;
@@ -1010,6 +1017,9 @@ D1_GAME_ABI void device_save_state_enhanced(SavedDeviceState* saved, GfxDevice* 
         }
     saved->context_index = device->globals->context_index ^ 1;
     saved->depth_record = device_list_depth(uint64_t(device));
+#ifdef D1_DX12
+    device_list_save(uint64_t(device), uint64_t(saved));
+#endif
 }
 D1_ENHANCED(007db900, device_save_state_enhanced);
 

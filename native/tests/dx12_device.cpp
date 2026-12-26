@@ -1,5 +1,6 @@
 // Windows integration. Run beside the offline shader package.
 #include "dx12_fixture.h"
+#include "../gfx/dx12/display.h"
 #include "../gfx/dx12/context.h"
 #include "engine/gfx/device_draw.h"
 #include <memory>
@@ -17,6 +18,10 @@ int main(int argc, char** argv) try {
     if (!window) return 1;
     {
         Device device(window, 128, 128, warp);
+        uint32_t completed = 0;
+        Display display(device, false);
+        if (d1::native_display_open() != 1 || d1::native_flip_completion().arg != -1) return 16;
+        d1::native_display_register_buffers(nullptr, 3, 128, 128, 128);
         const float positions[][4] = {{-0.75f,-0.75f,0,1}, {0,0.75f,0,1}, {0.75f,-0.75f,0,1}};
         const uint16_t indices[] = {0,0,1,2};
         Geometry geometry;
@@ -53,20 +58,41 @@ int main(int argc, char** argv) try {
         state.stencil_ref = 18;
         pipelines.prepare(vertex, solid, declaration, state);
         if (pipelines.size() != 2) return 6;
-        Texture texture{7, {}};
+        std::array<uint8_t, 32> texture{}, old{}, page{};
         std::array<uint32_t, 4> sampler{0x92u, 0u, 0u, 0u};  // clamp, point
         auto duplicate = sampler;
         const float red[4] = {1,0,0,1};
-        const float clear[] = {0,0,1,1};
+        const float clear[] = {1,0,1,1};
+        gfx::GfxGlobals ring{};
+        gfx::SavedDeviceState saved{};
+        ring.ring_head = ring.ring_tail = UINT32_MAX - 1;
         for (UINT i = 0; i < 12; ++i) {
             UINT size = i < 6 ? 128 : 97;
             device.resize(size, size);
-            device.begin(clear, 1.0f, 17);
-            if (!i) texture.resource = device.upload_rgba(texture.descriptor, 1, 1, std::array<uint32_t,1>{0xff00ff00});
+            device.begin(clear, 0.0f, 18);
             {
                 gfx::GfxDevice engine{};
                 engine.flag_26 = 1;
                 Context context(device, geometry, pipelines, engine);
+                if (!i || i == 4 || i == 7) {
+                    old = texture;
+                    if (!d1::native_engine_texture_create(texture.data(), 7, 0xfac00a, 3, 2, 1)) return 10;
+                    if (d1::native_texture_named(old.data())) return 11;
+                    d1::native_engine_texture_freed(old.data());
+                    if (!d1::native_texture_named(texture.data())) return 12;
+                }
+                const uint32_t row[3] = {0xff00ff00,0xff00ff00,0xff00ff00};
+                d1::native_engine_texture_write(texture.data(), reinterpret_cast<const uint8_t*>(row), 0, sizeof row, 2);
+                if (!i) {
+                    if (!d1::native_engine_texture_create(page.data(), 8, 0xfac023, 8, 8, 4)) return 13;
+                    uint32_t w, h;
+                    if (!d1::native_texture_build_size(8, &w, &h) || w != 8 || h != 8) return 14;
+                    // BC1 solid green blocks, including the last sub-block mips.
+                    uint64_t blocks[7]{};
+                    for (auto& block : blocks) block = 0x07e0;
+                    d1::native_texture_built(8, reinterpret_cast<uint8_t*>(blocks + 4), 1, 3);
+                    d1::native_texture_built(8, reinterpret_cast<uint8_t*>(blocks), 0, 1);
+                }
                 d1::native_sampler_loaded(sampler.data());
                 d1::native_sampler_loaded(duplicate.data());
                 if (sampler != duplicate || sampler[3] != Sampler::tag) return 7;
@@ -81,9 +107,34 @@ int main(int argc, char** argv) try {
                     if (ib.native_buffer != ref) return 5;
                 }
             }
-            device.start_lists(3);
-            std::array<Record, 3> records{};
-            std::array<Record*, 3> order{&records[0], &records[1], &records[2]};
+            d1::native_dx12_frame_begin();
+            for (unsigned j = 0; j < 4; ++j) {
+                auto& r = ring.records[j];
+                r.ready = 0;
+                r.final_close = j == 3;
+                gfx::queue_record(ring, r);
+            }
+            if (d1::native_dx12_finish_frame(ring)) return 8;
+            {
+                gfx::GfxDevice engine{};
+                Context context(device, geometry, pipelines, engine);
+                gfx::set_viewport_enhanced(&engine, 0, 0, size, size, 0.0f, 1.0f);
+                d1::device_list_begin(uint64_t(&engine));
+                if (i) {
+                    try {
+                        d1::device_list_inherit(uint64_t(&engine), uint64_t(&saved));
+                        return 15;
+                    } catch (const std::logic_error&) {}
+                }
+                engine.textures[1][0] = i < 6 ? texture.data() : page.data();
+                engine.samplers[1][0] = sampler.data();
+                d1::native_ctx_resources(uint64_t(&engine), engine.textures, engine.samplers);
+                d1::native_bind_constants(uint64_t(&engine), 1, 0, red, sizeof red);
+                d1::device_list_save(uint64_t(&engine), uint64_t(&saved));
+                d1::native_ctx_textures_clear(uint64_t(&engine));
+                d1::device_list_close(uint64_t(&engine), uint64_t(&ring.records[0]));
+                gfx::publish_record(ring.records[0]);
+            }
             std::array<std::exception_ptr, 3> errors{};
             auto record = [&](unsigned pass) {
                 try {
@@ -91,16 +142,17 @@ int main(int argc, char** argv) try {
                     engine.flag_26 = 1;
                     Context context(device, geometry, pipelines, engine);
                     d1::device_list_begin(uint64_t(&engine));
-                    d1::native_ctx_texture(uint64_t(&engine), 1, 0, &texture);
-                    d1::native_ctx_sampler(uint64_t(&engine), 1, 0, sampler.data());
-                    gfx::set_viewport_enhanced(&engine, 0, 0, size, size, 0.0f, 1.0f);
+                    if (!pass) d1::native_clear(uint64_t(&engine), 0xc4, {{0,0,1,1}, 1, 17, 255});
+                    d1::device_list_inherit(uint64_t(&engine), uint64_t(&saved));
                     gfx::set_vertex_layout_enhanced(&engine, layout.get());
                     gfx::set_vs_enhanced(&engine, vertex);
                     d1::native_vertex_stream(uint64_t(&engine), 0, 1, &vb, 0, 3);
                     d1::native_index_buffer(uint64_t(&engine), 2, &ib);
-                    auto* tint = gfx::alloc_constant_buffer_enhanced(&engine, 1, 0, sizeof red);
-                    const float yellow[4] = {1,1,0,1};
-                    std::memcpy(tint, pass == 1 ? red : yellow, sizeof red);
+                    if (pass != 1) {
+                        auto* tint = gfx::alloc_constant_buffer_enhanced(&engine, 1, 0, sizeof red);
+                        const float yellow[4] = {1,1,0,1};
+                        std::memcpy(tint, yellow, sizeof yellow);
+                    }
                     auto fixed = state;
                     fixed.stencil_ref = pass == 0 ? 18 : 17;
                     d1::native_ctx_fixed(uint64_t(&engine), &fixed);
@@ -110,14 +162,22 @@ int main(int argc, char** argv) try {
                         gfx::draw_enhanced(&engine, 3, 3);
                     } else if (pass == 1) {
                         gfx::set_ps_enhanced(&engine, i & 1 ? textured : solid);
-                        if (i & 1) gfx::draw_instanced_enhanced(&engine, 3, 3, 0, 1);
+                        if (i == 4) d1::native_draw_inline(uint64_t(&engine), 3, 1, positions, sizeof positions[0], 0);
+                        else if (i == 5) d1::native_draw_quads(uint64_t(&engine), 3, 0, 1, 0);
+                        else if (i == 10) {
+                            const float quad[][4] = {{-0.75f,-0.75f,0,1},{-0.75f,0.75f,0,1},
+                                                      {0.75f,0.75f,0,1},{0.75f,-0.75f,0,1}};
+                            d1::native_draw_inline(uint64_t(&engine), 7, 1, quad, sizeof quad[0], 0);
+                        } else if (i & 1) gfx::draw_instanced_enhanced(&engine, 3, 3, 0, 1);
                         else gfx::draw_indexed_instanced_enhanced(&engine, 3, 3, 0, 0, 0, 1);
                     } else {
                         // This wins at equal depth if submitted before pass 1.
                         gfx::set_ps_enhanced(&engine, i & 1 ? solid : textured);
                         gfx::draw_indexed_enhanced(&engine, 3, 0, 1, 3);
                     }
-                    d1::device_list_close(uint64_t(&engine), uint64_t(&records[pass]));
+                    if (pass == 2) d1::native_end_of_pipe_interrupt(uint64_t(&engine));
+                    d1::device_list_close(uint64_t(&engine), uint64_t(&ring.records[pass + 1]));
+                    gfx::publish_record(ring.records[pass + 1]);
                 } catch (...) {
                     errors[pass] = std::current_exception();
                 }
@@ -135,19 +195,27 @@ int main(int argc, char** argv) try {
                 last.get();
             }
             for (auto& error : errors) if (error) std::rethrow_exception(error);
-            device.finish_lists(order);
+            if (!d1::native_dx12_finish_frame(ring) || ring.ring_head != ring.ring_tail) return 9;
             if (i == 11) {
                 gfx::GfxDevice engine{};
                 Context context(device, geometry, pipelines, engine);
+                d1::native_engine_texture_freed(texture.data());
+                d1::native_engine_texture_freed(page.data());
                 d1::native_buffer_free(ib.native_buffer, uint64_t(&ib));
                 d1::native_buffer_free(vb.native_buffer, uint64_t(&vb));
             }
             if (i % 6 < 4) {
-                device.present(false);
+                d1::native_dx12_present(i + 1, &completed, i + 1);
                 continue;
             }
             auto pixels = device.buffer(device.pitch() * size, D3D12_HEAP_TYPE_READBACK);
-            device.present(false, &pixels);
+            display.present(i + 1, &completed, i + 1, &pixels);
+            d1::native_wait_flips_done();
+            const auto flip = d1::native_flip_completion();
+            if (flip.pending_count || flip.arg != i + 1 || !flip.tsc || completed != i + 1 ||
+                d1::native_gpu_finished() != i + 1) return 17;
+            d1::native_wait_display_event();
+            d1::native_wait_display_event();
             void* ptr;
             check(pixels.resource->Map(0, nullptr, &ptr));
             auto p = static_cast<const uint32_t*>(ptr);

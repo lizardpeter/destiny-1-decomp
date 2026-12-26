@@ -107,8 +107,43 @@ Commands& Context::commands() const {
 void Context::begin_list() {
     if (current_list) throw std::logic_error("nested DX12 command list");
     current_list = &device.open_list();
+    if (has_viewport) current_list->list->RSSetViewports(1, &vp);
     dirty = used != 0;
     bindings.dirty = bindings.images | bindings.samplers;
+}
+void Context::viewport(D3D12_VIEWPORT value) {
+    vp = value;
+    has_viewport = true;
+    if (current_list) current_list->list->RSSetViewports(1, &vp);
+}
+// Every GPU address here belongs to the recording frame. Saving a view
+// copies only immutable bindings. It never shares an allocator or cursor.
+struct View {
+    uint64_t generation;
+    std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32> constants;
+    UINT used;
+    Bindings resources;
+    D3D12_VIEWPORT vp;
+    UINT has_viewport;
+};
+static_assert(std::is_trivially_copyable_v<View> && sizeof(View) <= sizeof(gfx::SavedDeviceState::native_view));
+void Context::save(gfx::SavedDeviceState& saved) const {
+    commands();
+    View view{device.generation_id(), constants, used, bindings, vp, has_viewport};
+    std::memcpy(saved.native_view, &view, sizeof view);
+}
+void Context::inherit(const gfx::SavedDeviceState* saved) {
+    commands();
+    if (!saved) return;
+    View view;
+    std::memcpy(&view, saved->native_view, sizeof view);
+    if (view.generation != device.generation_id()) throw std::logic_error("expired DX12 view");
+    constants = view.constants;
+    used = view.used;
+    dirty = used != 0;
+    bindings = view.resources;
+    bindings.dirty = bindings.images | bindings.samplers;
+    if (view.has_viewport) viewport(view.vp);
 }
 void Context::close_list(Record& record) {
     device.close_list(commands(), record);
@@ -161,22 +196,44 @@ void Context::set_fixed(const NativeFixedState& state) {
     if (std::memcmp(&next, &fixed, sizeof fixed)) selected = nullptr;
     fixed = state;
 }
-void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed) {
+void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed,
+                   const void* vertices, UINT stride) {
     if (!enabled || !count || !instances) return;
     if (!layout || !vs || !ps) throw std::logic_error("incomplete DX12 draw bindings");
-    if (primitive != 3) throw std::invalid_argument("DX12 needs triangle-list geometry");
+    const bool quads = primitive == 7;
+    if (primitive != 3 && !quads) throw std::invalid_argument("unsupported DX12 topology");
+    if (quads && (indexed || count % 4 || count / 4 > quad_capacity || first > INT_MAX))
+        throw std::invalid_argument("bad DX12 quad range");
     if (!selected) selected = &pipelines.get({vs, ps, layout->id, fixed});
     const auto& pipeline = *selected;
     bindings.require(pipeline.resources, used);
-    if ((pipeline.vertex_streams | pipeline.instance_streams) & ~bound)
+    // Inline vertices replace the streams only for this draw. Keep the
+    // context's original mesh intact even when validation rejects a call.
+    Mesh immediate;
+    if (vertices) {
+        if (!stride || stride > 2048 || uint64_t(stride) * count > UINT_MAX || pipeline.instance_streams)
+            throw std::invalid_argument("bad DX12 inline geometry");
+        for (unsigned i = 0; i < 4; ++i)
+            if ((pipeline.vertex_streams & (1u << i)) && layout->stride[i] != stride)
+                throw std::invalid_argument("DX12 inline stride mismatch");
+        D3D12_GPU_VIRTUAL_ADDRESS address;
+        auto* dest = device.transient(commands(), count * stride, address);
+        std::memcpy(dest, vertices, count * stride);
+        for (unsigned i = 0; i < 4; ++i) if (pipeline.vertex_streams & (1u << i)) {
+            immediate.streams[i] = {address, count * stride, stride};
+            immediate.stream_count = i + 1;
+        }
+    }
+    const Mesh& input = vertices ? immediate : mesh;
+    if (!vertices && ((pipeline.vertex_streams | pipeline.instance_streams) & ~bound))
         throw std::logic_error("missing DX12 input stream");
     const uint64_t end = uint64_t(first) + count;
-    if (indexed && end * (mesh.indices.Format == DXGI_FORMAT_R32_UINT ? 4 : 2) > mesh.indices.SizeInBytes)
+    if (indexed && end * (input.indices.Format == DXGI_FORMAT_R32_UINT ? 4 : 2) > input.indices.SizeInBytes)
         throw std::out_of_range("DX12 index range");
-    for (UINT i = 0; i < mesh.stream_count; ++i) {
+    for (UINT i = 0; i < input.stream_count; ++i) {
         const uint64_t records = (pipeline.instance_streams >> i & 1) ? instances :
                                  (!indexed && (pipeline.vertex_streams >> i & 1)) ? end : 0;
-        if (records * mesh.streams[i].StrideInBytes > mesh.streams[i].SizeInBytes)
+        if (records * input.streams[i].StrideInBytes > input.streams[i].SizeInBytes)
             throw std::out_of_range("DX12 vertex or instance range");
     }
     auto& cmd = commands();
@@ -189,13 +246,21 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
         bindings.dirty = 0;
     }
     device.stencil_ref(cmd, fixed.stencil_ref);
-    device.draw(cmd, pipeline.pso.Get(), mesh, count, instances, first, indexed);
+    device.draw(cmd, pipeline.pso.Get(), input, count, instances, first, indexed, quads);
 }
 }
 
 namespace d1 {
 using dx12::Context;
+void native_end_of_pipe_interrupt(uint64_t dev) { Context::current(dev).commands().interrupt = true; }
 void device_list_begin(uint64_t dev) { Context::current(dev).begin_list(); }
+void device_list_save(uint64_t dev, uint64_t saved) {
+    if (!saved) throw std::invalid_argument("null DX12 view");
+    Context::current(dev).save(*reinterpret_cast<engine::gfx::SavedDeviceState*>(saved));
+}
+void device_list_inherit(uint64_t dev, uint64_t saved) {
+    Context::current(dev).inherit(reinterpret_cast<const engine::gfx::SavedDeviceState*>(saved));
+}
 void device_list_close(uint64_t dev, uint64_t record) {
     if (!record) throw std::invalid_argument("null DX12 command record");
     Context::current(dev).close_list(*reinterpret_cast<dx12::Record*>(record));
@@ -234,11 +299,53 @@ void native_ctx_shaders(uint64_t dev, const void* vs, const void* ps) {
     c.vs = vertex;
     c.ps = pixel;
 }
+void native_clear(uint64_t dev, uint32_t mask, const NativeClearValues& v) {
+    auto& c = Context::current(dev);
+    c.device.clear(c.commands(), mask, v.color, v.depth, v.stencil, v.stencil_write_mask);
+}
 void native_ctx_fixed(uint64_t dev, const NativeFixedState* state) { Context::current(dev).set_fixed(*state); }
+bool native_engine_texture_described(const void* object) {
+    return Context::active().device.resident(dx12::Texture::read(object));
+}
+bool native_texture_named(const void* object) { return native_engine_texture_described(object); }
+bool native_texture_resident(const void* object) { return native_engine_texture_described(object); }
+uint64_t native_texture_bytes(uint32_t format, uint32_t w, uint32_t h, uint32_t mips) {
+    return dx12::Surface{format, w, h, mips}.bytes();
+}
+bool native_engine_texture_create(void* object, uint32_t handle, uint32_t format, uint32_t w, uint32_t h, uint32_t mips) {
+    return Context::active().device.create_texture(object, handle, {format, w, h, mips});
+}
+void native_engine_texture_write(const void* object, const uint8_t* src, uint32_t stride, uint32_t bytes, uint32_t rows) {
+    Context::active().device.write_texture(dx12::Texture::read(object), src, stride, bytes, rows);
+}
+void native_engine_texture_freed(const void* object) {
+    Context::active().device.free_texture(dx12::Texture::read(object));
+}
+bool native_texture_build_size(uint32_t handle, uint32_t* w, uint32_t* h) {
+    return Context::active().device.texture_size(handle, w, h);
+}
+uint64_t native_texture_build_mip_bytes(uint32_t bytes, uint32_t w, uint32_t h, uint32_t level) {
+    return uint64_t(bytes) * dx12::Surface::extent(w, level, true) * dx12::Surface::extent(h, level, true);
+}
+void native_texture_built(uint32_t handle, const uint8_t* blocks, uint32_t first, uint32_t levels) {
+    Context::active().device.build_texture(handle, blocks, first, levels);
+}
 void native_ctx_texture(uint64_t dev, uint32_t stage, uint32_t slot, const void* texture) {
-    const auto* t = static_cast<const dx12::Texture*>(texture);
-    if (t && !t->resource) throw std::invalid_argument("missing DX12 texture");
-    Context::current(dev).bindings.set(stage, slot, false, t ? t->descriptor : 0, t != nullptr);
+    auto& c = Context::current(dev);
+    const auto id = texture ? c.device.descriptor(dx12::Texture::read(texture)) : 0;
+    c.bindings.set(stage, slot, false, id, texture != nullptr);
+}
+void native_ctx_resources(uint64_t dev, const void* textures, const void* samplers) {
+    auto t = static_cast<const void* const*>(textures);
+    auto s = static_cast<const void* const*>(samplers);
+    native_ctx_textures_clear(dev);
+    for (UINT st : {1u, 2u}) for (UINT i = 0; i < 16; ++i) {
+        if (t && t[st * 16 + i]) native_ctx_texture(dev, st, i, t[st * 16 + i]);
+        if (s && s[st * 16 + i]) native_ctx_sampler(dev, st, i, s[st * 16 + i]);
+    }
+}
+void native_ctx_index(uint64_t dev, uint32_t handle, const void* object) {
+    native_index_buffer(dev, handle, object);
 }
 void native_sampler_loaded(void* descriptor) { Context::active().device.load_sampler(descriptor); }
 void native_ctx_sampler(uint64_t dev, uint32_t stage, uint32_t slot, const void* sampler) {
@@ -286,10 +393,28 @@ void native_index_buffer(uint64_t dev, uint32_t, const void* object) {
 void native_ctx_draws_on(uint64_t dev, uint8_t on) { Context::current(dev).enabled = on != 0; }
 void native_ctx_viewport(uint64_t dev, const uint32_t* xywh, float zmin, float zmax) {
     auto& c = Context::current(dev);
-    c.device.viewport(c.commands(), xywh, zmin, zmax);
+    c.viewport({float(int32_t(xywh[0])), float(int32_t(xywh[1])), float(xywh[2]), float(xywh[3]), zmin, zmax});
 }
 uint64_t native_alloc_constants(uint64_t dev, uint32_t stage, uint32_t slot, uint32_t bytes) {
     return uint64_t(Context::current(dev).allocate(stage, slot, bytes));
+}
+void* native_alloc_constants_raw(uint64_t dev, uint32_t bytes, uint32_t align_log2) {
+    if (align_log2 > 8) throw std::invalid_argument("DX12 constant alignment exceeds 256");
+    auto& c = Context::current(dev);
+    D3D12_GPU_VIRTUAL_ADDRESS address;
+    return c.device.transient(c.commands(), bytes, address);
+}
+void native_draw_inline(uint64_t dev, uint32_t prim, int32_t primitives, const void* data, int32_t stride, uint64_t) {
+    auto& c = Context::current(dev);
+    if (!c.layout || !data || !c.enabled || !primitives) return;
+    c.draw(prim, 0, dx12::vertex_count(prim, primitives), 1, false, data, UINT(stride));
+}
+void native_draw_quads(uint64_t dev, uint32_t prim, uint32_t first, int32_t primitives, uint64_t) {
+    auto& c = Context::current(dev);
+    if (!c.enabled || !primitives) return;
+    const UINT n = dx12::vertex_count(prim, primitives);
+    if (uint64_t(first) + n > 0xffff) throw std::out_of_range("DX12 shared index range");
+    c.draw(prim, first, n, 1, false);
 }
 void native_draw(uint64_t dev, uint32_t prim, uint32_t n, uint32_t instances, uint64_t) {
     Context::current(dev).draw(prim, 0, n, instances, false);

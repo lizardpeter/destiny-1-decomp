@@ -35,37 +35,64 @@ stage validation, shader ID reuse, descriptor slots and cache keys. The
 Windows test checks indexed and textured draws, 16-bit to 32-bit index
 buffer replacement, stencil and depth rejection and resizing.
 
-## Parallel command recording
+## Recording and submission
 
-Call `begin` on the submission thread for clears and uploads, then
-`start_lists(n)` before dispatching jobs. Each of up to 32 lists gets a
-direct command allocator, mapped constant pages and a local descriptor
-cursor. Workers call `device_list_begin` and `device_list_close` with their
-own context and record. Keep geometry, textures and pipelines stable while
-the jobs run. After joining, pass the records in engine ring order to
-`finish_lists`. It rejects incomplete, stale or duplicate records before
-submission. `present` submits the clear, workers and final transitions in
-one queue call. The back buffer fence protects all of that frame's storage.
+The enhanced device source now has a compile-time `D1_DX12` path for
+frame begin, view save and submission. The build compiles that translation
+unit separately. It writes `missing-device-calls.txt` by comparing its
+external `native_*` and `device_list_*` symbols with the Windows test
+executable. This check covers that one translation unit. The game executable
+still links the Vulkan runtime.
 
-The host test permutes record order across four threads. The Windows test
-records three lists per frame and forces reverse recording on selected
-readback frames. A depth test makes the center pixel depend on list order.
+Create a `Display` for the main window's device and keep it alive until
+all jobs finish. Call `Device::begin` for clears and uploads before
+`native_dx12_frame_begin`. Without an upload phase the latter opens the
+frame itself. Each of up to 32 lists owns a direct command allocator, mapped
+upload pages and a descriptor cursor. Keep geometry, textures and prepared
+pipelines stable during recording. A saved view holds constants, resource
+bindings and viewport by value. Inheritance checks the frame generation
+before using any GPU addresses. Rebind geometry and shaders on each worker.
+
+The engine queues records in submission order. Workers close before
+publishing readiness. Under the engine submit lock, `native_dx12_finish_frame`
+waits for a complete prefix through the first final close by returning false
+on a gap. It validates every ticket before consuming the ring. The frame
+submits in a single queue call, including uploads, clears and presentation
+transitions. A completion thread waits on the queue fence before publishing
+the engine label and waking event waiters. Keep label storage alive until
+`native_wait_flips_done`. The reported timestamp is when software observed
+GPU completion. Physical display latency requires a separate measurement.
+
+## Engine textures
+
+Create and update textures on the upload thread within a context. Engine
+objects store a generation and descriptor slot that survive by-value copies.
+Eviction invalidates copies immediately. The frame fence protects both the
+resource and its descriptor before reuse. Linear rows support stride zero
+for repeated rows and padded source pitches. The gear builder supplies
+linear BC1 through BC7 blocks with explicit mip ranges. Supply every mip
+before sampling. The resource uses the engine's component selectors.
+
+The Windows test records one view and three worker lists. It exercises
+ring wraparound, reverse recording, inherited bindings, stale views,
+texture replacement, split BC1 uploads, inline triangles, quads, clear
+masks, flip events and completion labels. The host tests independently
+exercise ring gaps, duplicate records, quad indices and texture layouts.
 
 ## Current limits
 
-The caller still enumerates pipeline combinations before recording. The
-runtime selects the fixed-semantics float-input variant with 2D textures.
-Triangle lists, up to four streams, one RGBA8 target with D32/S8, a subset
-of fixed state, RGBA8 uploads and constant tables are implemented. Sampler
-tags become permanent heap entries during loading. Texture slots still
-require DX12 texture objects supplied by the caller. Geometry publication
-and sampler loading run on the submission thread during upload.
-Rebind state for each recording and drain before destroying assets.
+The test prepares material combinations explicitly. The current shader
+variant uses fixed semantics, float inputs and 2D textures. The device draws
+triangle lists and non-indexed quad lists with up to four streams into one
+RGBA8 target with D32/S8. Partial stencil write masks need a separate clear
+pass. Engine-created textures and the gear builder are distinct from the
+package streaming system, which still needs DX12 asset ingestion.
 
-Game integration still needs material discovery, texture streaming, connection to
-the game submission loop, inherited view state, streaming lifetimes, additional shader variants, other
-primitives and render targets, attachment reads, queries and display settings.
-Do not route missing operations through Vulkan.
+Game launch requires the remaining device calls, runtime startup and
+context ownership on game threads, material discovery, additional shader
+variants, offscreen targets and attachment reads, GPU queries, and the
+remaining platform integrations. The normal game build has no DX12
+selector. Do not route missing operations through Vulkan.
 
 ## Offline game library conversion
 

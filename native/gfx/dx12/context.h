@@ -12,12 +12,6 @@ struct Layout final : gfx::VertexLayout {
     std::array<D3D12_INPUT_ELEMENT_DESC, 32> inputs{};
     uint64_t id = 0;
 };
-struct Texture {
-    UINT descriptor;
-    ComPtr<ID3D12Resource> resource;
-};
-
-
 struct Pipeline {
     ComPtr<ID3D12PipelineState> pso;
     Requirements resources;
@@ -58,6 +52,9 @@ struct Context {
     static Context& active();
     Commands& commands() const;
     void begin_list();
+    void viewport(D3D12_VIEWPORT vp);
+    void save(gfx::SavedDeviceState&) const;
+    void inherit(const gfx::SavedDeviceState*);
     void close_list(Record& record);
     void set_layout(const Layout* l);
     ~Context();
@@ -67,7 +64,8 @@ struct Context {
     void stream(UINT slot, const Buffer&, UINT offset, UINT vertices);
     void clear_indices() { mesh.indices = {}; }
     void indices(const Buffer&, bool wide);
-    void draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed);
+    void draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed,
+              const void* vertices = nullptr, UINT stride = 0);
     void* allocate(UINT stage, UINT slot, UINT bytes);
     Device& device;
     Geometry& geometry;
@@ -81,6 +79,8 @@ struct Context {
     void bind_constants(UINT stage, UINT slot, const void* data, UINT bytes);
     bool enabled = true;
 private:
+    D3D12_VIEWPORT vp{};
+    bool has_viewport = false;
     Commands* current_list = nullptr;
     uint64_t owner;
     Mesh mesh;

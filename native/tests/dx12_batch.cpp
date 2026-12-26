@@ -1,4 +1,6 @@
 #include "../gfx/dx12/batch.h"
+#include "../gfx/dx12/texture.h"
+#include "../gfx/dx12/primitives.h"
 #include <algorithm>
 #include <barrier>
 #include <cstdio>
@@ -79,5 +81,67 @@ int main() {
     CHECK(refused([&] { batch.take(Order(order.data(), 1)); }));
     order[0] = &records[0];
     CHECK(batch.take(Order(order.data(), 1))[0] == slot);
+    std::vector<uint16_t> indices(quad_capacity * 6);
+    make_quad_indices(indices);
+    for (unsigned i = 0; i < indices.size(); ++i) {
+        constexpr unsigned corners[] = {0, 1, 2, 0, 2, 3};
+        CHECK(indices[i] == (i / 6) * 4 + corners[i % 6]);
+    }
+    CHECK(vertex_count(3, 7) == 21 && vertex_count(7, 7) == 28);
+    CHECK(refused([] { vertex_count(7, INT32_MAX); }));
+    CHECK(refused([] { vertex_count(3, -1); }));
+    CHECK(refused([] { vertex_count(6, 1); }));
+    namespace gfx = d1::engine::gfx;
+    gfx::GfxGlobals ring{};
+    ring.ring_head = ring.ring_tail = UINT32_MAX - 1;
+    Batch::Slots slots{};
+    unsigned size = 99;
+    batch.start(32);
+    for (unsigned i = 0; i < 3; ++i) {
+        auto& record = ring.records[i];
+        gfx::queue_record(ring, record);
+        record.final_close = i == 2;
+    }
+    CHECK(ring.ring_head == 1 && ring.records[2].count_930 == 0);
+    // Reserve in ring order, record last first, leave a hole in the middle.
+    for (auto i : {2, 0}) {
+        batch.close(batch.claim(), ring.records[i]);
+        gfx::publish_record(ring.records[i]);
+    }
+    CHECK(!batch.take_frame(ring, slots, size));
+    CHECK(ring.ring_tail == UINT32_MAX - 1 && size == 99);
+    batch.close(batch.claim(), ring.records[1]);
+    gfx::publish_record(ring.records[1]);
+    ring.ring[63] = ring.ring[62];
+    CHECK(refused([&] { batch.take_frame(ring, slots, size); }));
+    CHECK(ring.ring_tail == UINT32_MAX - 1 && size == 99);
+    ring.ring[63] = &ring.records[1];
+    CHECK(batch.take_frame(ring, slots, size));
+    CHECK(size == 3 && slots[0] == 1 && slots[1] == 2 && slots[2] == 0);
+    CHECK(ring.ring_tail == 1 && !ring.ring[62] && !ring.ring[63] && !ring.ring[0]);
+    CHECK(ring.ring_count == 3 && ring.queued == 3);
+    auto surface = [](unsigned format, unsigned w, unsigned h, unsigned levels) {
+        return Surface{format, w, h, levels};
+    };
+    CHECK(surface(0xfac00a, 3, 2, 1).bytes() == 24);
+    CHECK(surface(0xfac00a, 3, 2, 1).mapping() == 0x1688);
+    CHECK(surface(0x800001, 512, 128, 1).mapping() == 0x1124);
+    CHECK(surface(0xfac70c, 128, 1, 1).bytes() == 1024);
+    CHECK(surface(0xfac023, 8, 8, 4).bytes() == 56);
+    CHECK(surface(0xfac027, 8, 8, 4).bytes() == 112);
+    CHECK(surface(0xfac027, 8, 8, 5).bytes() == 0);
+    CHECK(surface(0xfac027, 7, 8, 3).bytes() == 0);
+    CHECK(surface(0xfac00a, 0, 8, 1).bytes() == 0);
+    CHECK(surface(0xfac00a, 8, 16385, 1).bytes() == 0);
+    CHECK(surface(0xfac20a, 4, 4, 1).bytes() == 0);
+    const auto color = surface(0xfac00a, 8, 8, 1);
+    color.check_rows(0, 32, 8);
+    color.check_rows(128, 32, 8);
+    CHECK(refused([&] { color.check_rows(7, 8, 1); }));
+    CHECK(refused([&] { color.check_rows(0, 33, 1); }));
+    CHECK(refused([&] { color.check_rows(0, 7, 1); }));
+    CHECK(refused([&] { color.check_rows(0, 4, 9); }));
+    CHECK(refused([&] { surface(0xfac027, 8, 8, 1).check_rows(0, 16, 1); }));
+    std::puts("DX12 submit ring, format mappings, mip layouts and upload bounds passed");
     std::puts("DX12 batch: 8192 lists and 1048576 table allocations passed");
 }

@@ -322,7 +322,9 @@ struct SavedDeviceState {
     uint32_t context_index;       // +0x1784 the context the view recorded on
     uint8_t unknown_1788[0x10];
     uint8_t context_cache[0xFC];  // +0x1798 the context's cached state, +0xd0..+0x1cc
-    uint8_t unknown_1894[0x2338 - 0x1894];
+    // Enhanced save omits the original context cache. DX12 stores the
+    // frame-scoped view bindings here, copied by value with this view.
+    uint8_t native_view[0x2338 - 0x1894];
     uint8_t view_data[8];         // +0x2338 (its address becomes the context's view_data)
 };
 static_assert(offsetof(SavedDeviceState, targets) == 0x4C && offsetof(SavedDeviceState, target_flags) == 0x128);
