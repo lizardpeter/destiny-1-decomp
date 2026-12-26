@@ -1,6 +1,7 @@
 #include "device.h"
 #include "../recompile.h"
 #include <cstdio>
+#include <bit>
 #include <stdexcept>
 
 namespace d1::dx12 {
@@ -47,7 +48,8 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     check(list->Close());
     targets();
 
-    D3D12_DESCRIPTOR_HEAP_DESC resources{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, gcn::kMaxBindlessViews,
+    D3D12_DESCRIPTOR_HEAP_DESC resources{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                                         gcn::kMaxBindlessViews + 32 * count * tables_per_frame,
                                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     check(gpu->CreateDescriptorHeap(&resources, IID_PPV_ARGS(&views)));
     resources.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER;
@@ -182,6 +184,7 @@ void Device::begin(const float clear[4]) {
     auto& f = frames[current];
     wait(f.done);
     f.uploads.clear();
+    f.tables = 0;
     check(f.allocator->Reset());
     check(list->Reset(f.allocator.Get(), nullptr));
     transition(D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -234,6 +237,24 @@ void Device::bind(const std::array<UINT, 32>& slots) {
     list->SetGraphicsRoot32BitConstants(0, UINT(slots.size()), slots.data(), 0);
     list->SetGraphicsRootDescriptorTable(1, views->GetGPUDescriptorHandleForHeapStart());
     list->SetGraphicsRootDescriptorTable(2, samplers->GetGPUDescriptorHandleForHeapStart());
+}
+void Device::constants(const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& table, uint32_t used) {
+    auto& frame = frames[current];
+    if (frame.tables >= tables_per_frame) throw std::overflow_error("DX12 constant descriptor arena full");
+    const UINT first = gcn::kMaxBindlessViews + 32 * (current * tables_per_frame + frame.tables++);
+    const UINT step = gpu->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    auto cpu = views->GetCPUDescriptorHandleForHeapStart();
+    auto address = views->GetGPUDescriptorHandleForHeapStart();
+    address.ptr += first * step;
+    for (; used; used &= used - 1) {
+        const UINT slot = std::countr_zero(used);
+        const auto& cb = table[slot];
+        if (!cb.BufferLocation || !cb.SizeInBytes || cb.SizeInBytes > gcn::kConstBufferBytes ||
+            ((cb.BufferLocation | cb.SizeInBytes) & (D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1)))
+            throw std::invalid_argument("invalid constant buffer binding");
+        gpu->CreateConstantBufferView(&cb, {cpu.ptr + (first + slot) * step});
+    }
+    list->SetGraphicsRootDescriptorTable(3, address);
 }
 void Device::draw(ID3D12PipelineState* pso, const Mesh& mesh, UINT n, UINT instances, UINT first, INT base) {
     list->SetPipelineState(pso);

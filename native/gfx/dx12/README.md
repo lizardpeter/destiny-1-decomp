@@ -18,8 +18,22 @@ pixels after drawing indexed and textured geometry, before and after resize.
 It uses synthetic gfx7 shaders and no game files.
 
 The initial device supports one RGBA8 target, a single vertex stream, a subset
-of fixed state, RGBA8 uploads and point sampling. Remaining game work includes
+of fixed state, RGBA8 uploads, constant buffer tables and point sampling. Remaining game work includes
 binding the engine's device contexts and command lists, asset and descriptor
-lifetimes, constant buffer tables, depth/stencil, multiple render targets,
+lifetimes, depth/stencil, multiple render targets,
 attachment reads, remaining shader variants, queries and display settings.
 Do not route missing operations through Vulkan.
+
+## Offline game library conversion
+
+The build script needs libzstd development files and also builds
+`build/dx12/dx12-export`. With DXC on PATH, run
+
+```bash
+bash native/gfx/dx12/compile-library.sh build/dx12/dx12-export /path/to/shader-library /new/output-directory
+```
+
+Use a trusted library produced with the packed uint4 slot layout. The reader
+never opens it for writing. Output filenames preserve the 64-bit variant key
+and stage. An unsupported shader or incomplete cache gives a nonzero exit.
+Discard partial output after a failure. Keep game shaders outside the checkout.

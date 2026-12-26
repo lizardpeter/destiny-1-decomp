@@ -40,6 +40,8 @@ public:
     ShaderLibrary() = default;
     ShaderLibrary(const ShaderLibrary&) = delete;
     ~ShaderLibrary() { if (file_) std::fclose(file_); }
+    // Offline compilers must never repair, replace or truncate the input library.
+    static bool visit_file(const std::string& path, const std::function<void(uint64_t, bool, const gcn::Result&)>& each);
     void open(const std::string& path);  // reads the index; a file of another recompiler is started over
     bool find(uint64_t key, gcn::Result& out) const;
     bool has(uint64_t key) const;

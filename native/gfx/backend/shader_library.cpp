@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <zstd.h>
 
 #include "../content_hash.h"
@@ -72,6 +73,32 @@ std::string ShaderLibrary::id() { return "D1SHADERS5\n" + gcn::recompiler_build_
 void ShaderLibrary::index(uint64_t records_at, const Record& r) {
     places_[r.key] = {records_at + r.offset, r.packed, r.raw};
     slots_[r.code] = r.slots;
+}
+
+bool ShaderLibrary::visit_file(const std::string& path, const std::function<void(uint64_t, bool, const gcn::Result&)>& each) {
+    std::ifstream file(path, std::ios::binary);
+    std::string version, build;
+    // The stored compiler hash can differ across host toolchains. The format
+    // version and read_result, not the host build ID, govern deserialization.
+    if (!std::getline(file, version) || version != "D1SHADERS5" || !std::getline(file, build) || build.empty()) return false;
+    size_t count = 0;
+    while (file.peek() != EOF) {
+        Head h{};
+        if (!file.read(reinterpret_cast<char*>(&h), sizeof h) || h.magic != kMagic ||
+            !h.records || h.records > (1u << 20) || h.bytes > (128u << 20)) return false;
+        std::vector<Record> records(h.records);
+        std::vector<uint8_t> data(h.bytes);
+        if (!file.read(reinterpret_cast<char*>(records.data()), records.size() * sizeof(Record)) ||
+            !file.read(reinterpret_cast<char*>(data.data()), data.size())) return false;
+        for (const auto& r : records) {
+            gcn::Result program;
+            if (!r.packed || !r.raw || r.raw > (128u << 20) || r.vertex > 1 ||
+                uint64_t(r.offset) + r.packed > data.size() || !unpack(data.data() + r.offset, r, program)) return false;
+            each(r.key, r.vertex != 0, program);
+            ++count;
+        }
+    }
+    return count && file.eof() && !file.bad();
 }
 
 void ShaderLibrary::open(const std::string& path) {

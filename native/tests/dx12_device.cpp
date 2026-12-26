@@ -36,6 +36,10 @@ int main(int argc, char** argv) try {
         ComPtr<ID3D12Resource> texture;
         std::array<UINT, 32> slots{};
         slots[16] = 7;
+        const float red[64] = {1,0,0,1};
+        auto tint = device.buffer(sizeof red, D3D12_HEAP_TYPE_UPLOAD, red);
+        std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32> constants{};
+        constants[16] = {tint.resource->GetGPUVirtualAddress(), tint.bytes};
         const float clear[] = {0,0,1,1};
         for (UINT i = 0; i < 12; ++i) {
             UINT size = i < 6 ? 128 : 97;
@@ -43,6 +47,7 @@ int main(int argc, char** argv) try {
             device.begin(clear);
             if (!i) texture = device.upload_rgba(7, 1, 1, std::array<uint32_t,1>{0xff00ff00});
             device.bind(slots);
+            device.constants(constants, 1u << 16);
             if (i & 1) mesh.indices = {};
             else mesh.indices = {ib.resource->GetGPUVirtualAddress(), ib.bytes, DXGI_FORMAT_R16_UINT};
             device.draw(i & 1 ? textured.Get() : solid.Get(), mesh, 3, 1, 0, 0);
