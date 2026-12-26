@@ -18,6 +18,7 @@ STRESS_CASES = {
     "object_bounds": 500_000,
     "sphere_segment": 500_000,
     "compose": 1_000_000,
+    "polygon_batch": 50_000,
 }
 
 
