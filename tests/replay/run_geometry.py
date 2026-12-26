@@ -15,6 +15,7 @@ STRESS_CASES = {
     "havok_support": 500_000,
     "mesh_visibility": 100_000,
     "bone_chain": 100_000,
+    "object_bounds": 500_000,
 }
 
 
