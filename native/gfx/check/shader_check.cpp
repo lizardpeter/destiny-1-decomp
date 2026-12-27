@@ -334,7 +334,7 @@ std::vector<uint32_t> capture_gs(uint32_t params) {
     return m.binary();
 }
 
-struct Verdict { bool ran = false, ok = true; uint32_t bad_pixels = 0, sensitive = 0, compared = 0; std::string why; };
+struct Verdict { bool ran = false, ok = true, lost = false; uint32_t bad_pixels = 0, sensitive = 0, compared = 0; std::string why; };
 
 class Checker {
 public:
@@ -502,10 +502,8 @@ public:
         vkResetFences(g.ctx.device, 1, &g.fence);
         vkQueueSubmit2(g.ctx.queue, 1, &si, g.fence);
         if (vkWaitForFences(g.ctx.device, 1, &g.fence, VK_TRUE, 20'000'000'000ull) != VK_SUCCESS) {
-            v.ran = true, v.ok = false, v.why = "the GPU did not finish (does the shader end?)";
-            std::printf("FATAL: GPU timeout\n");
-            std::fflush(stdout);
-            std::_Exit(3);
+            v.ran = v.lost = true, v.ok = false, v.why = "the GPU did not finish (does the shader end?)";
+            return v;
         }
         vkDestroyPipeline(g.ctx.device, pipe, nullptr);
         // ---- compare
@@ -658,9 +656,8 @@ private:
         vkResetFences(g.ctx.device, 1, &g.fence);
         vkQueueSubmit2(g.ctx.queue, 1, &si, g.fence);
         if (vkWaitForFences(g.ctx.device, 1, &g.fence, VK_TRUE, 20'000'000'000ull) != VK_SUCCESS) {
-            std::printf("FATAL: GPU timeout\n");
-            std::fflush(stdout);
-            std::_Exit(3);
+            v.ran = v.lost = true, v.ok = false, v.why = "the GPU did not finish (does the shader end?)";
+            return v;
         }
         vkDestroyPipeline(g.ctx.device, pipe, nullptr);
         // ---- compare: the position, and every parameter the program exports
@@ -850,7 +847,7 @@ Outcome Session::run(const std::vector<uint8_t>& code, const std::vector<uint8_t
     for (int s = 0; s < seeds; ++s) {
         const Verdict v = impl_->ck.check(prog, d, r, rng, s % 2 == 0);  // front-facing, then back-facing
         if (!v.ran) { why = v.why; break; }
-        ran = true;
+        ran = true, o.lost = v.lost;
         o.compared += v.compared, o.sensitive += v.sensitive;
         if (!v.ok) { ok = false, why = v.why + " (" + std::to_string(v.bad_pixels) + (vs ? " vertices" : " pixels") + ", inputs " + std::to_string(s) + ")"; break; }
     }
@@ -899,6 +896,10 @@ int shader_check(const char* dir, const char* which, int seeds) {
         const auto hdr = slurp(std::string(dir) + "/" + n + ".hdr");
         const bool vs = n[1] == '9';
         const auto o = ck.run(code, hdr, vs, uint32_t(std::hash<std::string>{}(n)), seeds, std::string(which) == "branchy");
+        if (o.lost) {
+            std::printf("STOPPED at %s: %s\n", n.c_str(), o.why.c_str());
+            return 3;
+        }
         if (o.skip) continue;
         sens_pixels += o.sensitive, cmp_pixels += o.compared;
         if (o.kind == d1::gcn::check::Outcome::NotChecked) {

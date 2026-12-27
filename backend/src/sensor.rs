@@ -489,6 +489,8 @@ pub struct RowTable {
     full_until: Option<Instant>,
     /// The joining player's bundle row (set_player).
     player_row: Option<RowKey>,
+    /// the client's bundle says its Guardian can spawn
+    spawn_ready: bool,
     senses: u32,
     ready: bool,
 }
@@ -541,6 +543,7 @@ impl RowTable {
             full_again: false,
             full_until: None,
             player_row: None,
+            spawn_ready: false,
             senses: 0,
             ready: false,
         }
@@ -803,6 +806,10 @@ impl RowTable {
         let Some(k) = self.player_row else { return };
         let Some(sense) = parse_sense(data) else { return };
         let Some(Value::Struct(b)) = sense.entries.into_iter().find(|(n, _)| *n == k).and_then(|(_, v)| v) else { return };
+        // (the first block's +0x9, which the client's own spawn test reads: 004098e0, 00415700)
+        if let Some(Some(Value::Struct(f))) = b.first() {
+            self.spawn_ready = matches!(f.get(3), Some(Some(Value::Bool(true))));
+        }
         let Some(row) = self.rows.get_mut(&k) else { return };
         let Some(Value::Struct(a)) = row.a.as_mut() else { return };
         if a.len() > 1 && b.len() > 1 && b[1].is_some() && a[1] != b[1] {
@@ -859,14 +866,17 @@ impl RowTable {
                 }
             }
             self.in_world = true;
-            return false;
+            if !self.spawn_ready {
+                return false;
+            }
         }
-        if s.has_entries && !self.ready {
-            // Stand-in for the scripts' all_players_are_ready(): the client reporting a change
-            // after its first sense. The live host copied the player bundle's B into its A
-            // about 0.6 s after the first senses; that copy is not decoded yet.
+        // The scripts' all_players_are_ready(): the client says in its own bundle that its Guardian can spawn, false
+        // as it binds the world's rows and true once it is in the world. The live hosts went on some 0.6 s after that
+        // bit. A fast client is in the world before its first sense, which then says so and is the only one (B0365).
+        // (a table without the player's bundle: any later change)
+        if !self.ready && (self.spawn_ready || self.player_row.is_none() && s.has_entries) {
             self.ready = true;
-            info!("sensor: sense #{} with entries - player ready", self.senses);
+            info!("sensor: sense #{} - player ready", self.senses);
             return true;
         }
         false
@@ -1691,6 +1701,39 @@ pub(crate) mod tests {
         assert_eq!(s.entries.len(), 1);
         t.take_player_sense(&data);
         assert_eq!(team(&t), Some(0));
+    }
+
+    /// The client's own word that its Guardian can spawn makes it ready, in whichever sense it comes: a fast client's
+    /// first sense has it already and no other follows (B0365: a black screen for good).
+    #[test]
+    fn the_player_is_ready_when_the_client_says_so() {
+        let player = RowKey { group: LIFE.group, kind: kind::PLAYER_BUNDLE, index: 5 };
+        let sense = |initial: bool, can_spawn: bool| {
+            let head = [Value::Int(14), Value::Int(1), Value::Bool(true), Value::Bool(can_spawn), Value::Bool(false), Value::Int(2), Value::Int(1)];
+            let b = Value::Struct(vec![Some(Value::Struct(head.into_iter().map(Some).collect()))]);
+            let mut w = BitWriter::default();
+            w.bit(initial);
+            w.bits(0, 8);
+            w.bit(false);
+            w.bit(true);
+            invest::encode(&mut w, TYPE_NAME, &name_value(player));
+            w.bit(true);
+            invest::encode(&mut w, "0x80802c30", &b);
+            w.bits(1, 32);
+            w.bit(false);
+            w.finish()
+        };
+        let table = || {
+            let mut t = RowTable::new(0, &[a_only(LIFE), Declared { key: player, has_a: true, has_b: true }], LIFE.group);
+            assert!(t.set_player(0x4d31_0000_0000_0100));
+            t
+        };
+        let mut slow = table();
+        assert!(!slow.on_sense(&sense(true, false)));
+        assert!(!slow.on_sense(&sense(false, false)), "a change of something else");
+        assert!(slow.on_sense(&sense(false, true)));
+        assert!(!slow.on_sense(&sense(false, true)), "once");
+        assert!(table().on_sense(&sense(true, true)), "a fast client's only sense");
     }
 
     #[test]

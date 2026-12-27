@@ -294,12 +294,13 @@ bool build_object(const ShaderEntry& e, BuiltShader& b) {
 namespace d1::pkg {
 
 namespace {
-// Every program, recompiled, run against the original (the GCN interpreter) on this GPU: once per
-// recompiler build and GPU driver, after the precompile, in the background on a Vulkan device of its own
-// (docs/native-shaders.md, "Checked on the player's GPU"). The result: the log's summary and
-// shader-check.txt in the cache folder, every program that differs named.
+// Every program, recompiled, run against the original (the GCN interpreter) on this GPU, on a Vulkan device of its
+// own: a development test, asked for with D1_NG_SHADER_CHECK=1 and never part of play (B0364: it shares the GPU with
+// the game, and a program that does not end resets the GPU for both). docs/native-shaders.md, "Checked on the
+// player's GPU". The result: the log's summary and shader-check.txt in the cache folder, every program that differs
+// named.
 void check_shaders(const std::string& app0, const std::string& cache_dir) {
-    if (const char* e = std::getenv("D1_NG_SHADER_CHECK"); e && *e == '0') return;  // (test switch: skip it)
+    if (const char* e = std::getenv("D1_NG_SHADER_CHECK"); !e || *e != '1') return;
     gcn::check::Session ck;
     char err[256] = {};
     if (!ck.init(err, sizeof err)) {
@@ -324,7 +325,9 @@ void check_shaders(const std::string& app0, const std::string& cache_dir) {
     std::map<std::string, uint64_t> why_not;
     std::vector<std::string> differ;
     std::unordered_set<uint64_t> seen;
+    bool lost = false;
     scan_shaders(app0, [&](const ShaderEntry& e) {
+        if (lost) return;
         uint64_t h = 1469598103934665603ull ^ e.kind;
         for (uint8_t c : e.code) h = (h ^ c) * 1099511628211ull;
         for (uint8_t c : e.header) h = (h ^ c) * 1099511628211ull;
@@ -334,6 +337,7 @@ void check_shaders(const std::string& app0, const std::string& cache_dir) {
         ++n[o.kind], ++by_stage[vs][o.kind];
         char name[64];
         std::snprintf(name, sizeof name, "k%u_%016llx", e.kind, (unsigned long long)h);
+        if ((lost = o.lost)) log("shader check: STOPPED at %s (package %u, entry %u): %s", name, e.package, e.index, o.why.c_str());
         if (o.kind == gcn::check::Outcome::Differ) {
             differ.push_back(std::string(name) + " (package " + std::to_string(e.package) + ", entry " + std::to_string(e.index) + "): " + o.why);
             if (differ.size() <= 20) log("shader check: DIFFERS %s", differ.back().c_str());
@@ -355,7 +359,7 @@ void check_shaders(const std::string& app0, const std::string& cache_dir) {
         for (const auto& [w, c] : why_not) std::fprintf(f, "%8llu not checked: %s\n", (unsigned long long)c, w.c_str());
         std::fclose(f);
     }
-    if (FILE* f = std::fopen(marker.c_str(), "wb")) {
+    if (FILE* f = lost ? nullptr : std::fopen(marker.c_str(), "wb")) {
         std::fwrite(want.data(), 1, want.size(), f);
         std::fclose(f);
     }
@@ -443,6 +447,7 @@ void start_shader_precompile(const std::string& app0, const std::string& cache_d
             std::vector<std::thread> pool;
             for (unsigned t = 0, n = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u); t < n; ++t)
                 pool.emplace_back([&] {
+                    os::background_thread();  // (the game is running: 33,000 compiles took half its frame rate)
                     while (ng::precompile_shaders(part++, done)) {}
                 });
             for (auto& t : pool) t.join();

@@ -2989,3 +2989,16 @@ The slots (slot, offset, functions):
     Vulkan validation layer would tell.
 - A Guardian Rises was fought through from the rifle to the results screen (mission-scripts.md), and one soft lock fixed on the way (B0363).
 - Bench: a Vulkan layer that swallows draws lets the software-rendered game run at 12 fps instead of 0.8, so ten-second effects and fights can be tested.
+
+## 2026-12-27: the first logs of the current build from a PC with a GPU (Intel Arc)
+
+- **Silent exits** (B0364): the shader check, see native-shaders.md. It runs only when asked for now.
+- **A black screen for good after the opening film** (B0365): the host waited for a second report of the player's bundle. The bit it stood in for is
+  the bundle's own, +0x9 of its first block; Xbox captures had shown "a second report with one bit changed" (D1 Reimagined, COVERAGE.md).
+- **Hitches of 50 to 270 ms every ten seconds** while pipelines were being built: `vkGetPipelineCacheData` copied the driver's cache (243 to 285 MiB) in
+  the frame, under the renderer's lock. All 15 of the first log's frames with a present over 50 ms are its cache saves. It runs on the writer's thread now.
+- **30 to 45 ms frames for the first 143 s**: 33,589 shaders compiled at the game's own priority on four threads. They run at the lowest now.
+- **The statistics' draw times were wrong** since 1c6abb9c: one draw in 64 was timed and multiplied by 64, but always a list's first, the dearest. The
+  first log says 80 us a state binding where the engine-side timer has 5 us for the whole draw. The draw timed is a random one now.
+- In the world: 366 draws a frame, 3 ms of recording, 50 to 68 fps with the check running and 115 to 117 without it (1920x1080, a black scene).
+- The text drawn as boxes is still there (character screen): every string whole or not at all. Not found yet.

@@ -168,14 +168,24 @@ A shader that does not match is not shipped; it stays a listed blocker, not a fa
 
 ### Checked on the player's GPU
 
-The check is part of d1-native (`native/gfx/check/`, in the `d1_gfx` library). After the first-launch
-precompile, a background thread reads every program from the packages again and checks it on a Vulkan
-device of its own (one set of inputs each), once per recompiler build and GPU driver (marker `checked`
-in the shader cache folder). The log gets a progress line every 2,000 programs, each program that differs
-(the first 20) and a summary; `shader-check.txt` in the shader cache folder lists every difference and
-why programs were not checked. So a driver that runs a recompiled shader differently from the original
-shows up on the first launch on that machine, named, without a separate tool. `D1_NG_SHADER_CHECK=0`
-skips it (test switch). The same check runs standalone as `d1-shadertool check`.
+The check is part of d1-native (`native/gfx/check/`, in the `d1_gfx` library) and runs only when asked for:
+`D1_NG_SHADER_CHECK=1`. After the first-launch precompile, a background thread then reads every program from
+the packages again and checks it on a Vulkan device of its own (one set of inputs each), once per recompiler
+build and GPU driver (marker `checked` in the shader cache folder). The log gets a progress line every 2,000
+programs, each program that differs (the first 20) and a summary; `shader-check.txt` in the shader cache
+folder lists every difference and why programs were not checked. The same check runs standalone as
+`d1-shadertool check`.
+
+It ran on every player's first launch until 2026-12-27 (B0364). On an Intel Arc the game then died twice,
+without a word in the log, some seconds after the check had passed the same program (package 370, entry 508):
+a program that does not end with the check's random inputs makes the driver reset the GPU, and the check
+ended the whole process when its GPU work failed. It also began again at every launch. A program that never
+finishes now ends the check, named in the log, and nothing else; the reset itself still reaches the game's
+own device, so the check is not for a session one means to play.
+
+Of about 3,500 programs checked there before that, eight differed: two only in the last bits, one on a NaN,
+one vertex program wholly (package 370, entry 508) and four pixel programs that discard pixels the original
+draws (their hashes and first differences are in the log of that day; causes not found yet).
 
 Measured in the game on lavapipe (character screen, one set of inputs per program): every one of the
 26,765 programs in the packages read, 25,497 checked, all match (vertex 7,554, pixel 17,943), 1,268

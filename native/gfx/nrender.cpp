@@ -919,7 +919,7 @@ struct Renderer {
     struct Rec {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         uint64_t t_pipe = 0, t_set = 0, t_cmd = 0, draws = 0, binds = 0, bytes_vtx = 0, predicated = 0, memo_tl = 0;
-        // Reading the clock costs as much as recording a draw: one draw in kTimed is timed, for all of them.
+        // Reading the clock costs as much as recording a draw: one in kTimed is timed, any of a list's as likely (its first sets all state).
         static constexpr uint32_t kTimed = 64;
         uint32_t calls = 0;
         bool timed = false;
@@ -4352,7 +4352,8 @@ void Renderer::recording_draw(ListRecording& L, Bound& d, const DrawCall& call) 
         return skip("no target");
     }
     Rec& r = L.run;
-    r.timed = r.calls++ % Rec::kTimed == 0;
+    static thread_local uint32_t pick = 0x9E3779B9u;
+    pick ^= pick << 13, pick ^= pick >> 17, pick ^= pick << 5, ++r.calls, r.timed = pick % Rec::kTimed == 0;
     const uint64_t t0 = r.clock();
     Recorder* const prev_tr = tr;
     tr = &R;
@@ -4905,23 +4906,21 @@ void Renderer::save_pipeline_cache() {
     const uint64_t saving_pipelines = pipelines_built.load(std::memory_order_relaxed);
     if (!opt.pipeline_cache || !pcache || pcache_writing.load()) return;
     pcache_saved_precompiled = precompiled.load();
-    size_t n = 0;
-    if (vkGetPipelineCacheData(ctx.device, pcache, &n, nullptr) != VK_SUCCESS || !n) return;
-    auto data = std::make_shared<std::vector<char>>(n);
-    if (vkGetPipelineCacheData(ctx.device, pcache, &n, data->data()) != VK_SUCCESS) return;
-    data->resize(n);
     auto specs = std::make_shared<std::vector<DiskPipeSpec>>(pipe_specs);
     auto made = std::make_shared<nb::ShaderLibrary::Writer>(shader_library);
     made->swap(shaders_made);
     pcache_saved_pipelines = saving_pipelines;
     pcache_writing = true;
-    // (the files are written on a thread of their own: neither the renderer lock nor the frame
-    // waits for the disk)
-    std::thread([this, data, specs, made, path = std::string(opt.pipeline_cache)] {
+    // (on a thread of its own: no frame waits for the driver's copy of its cache, hundreds of MB, or the disk)
+    std::thread([this, specs, made, path = std::string(opt.pipeline_cache)] {
         made->flush();
+        size_t n = 0;
+        std::vector<char> data;
+        if (vkGetPipelineCacheData(ctx.device, pcache, &n, nullptr) == VK_SUCCESS) data.resize(n);
+        if (n && vkGetPipelineCacheData(ctx.device, pcache, &n, data.data()) != VK_SUCCESS) n = 0;
         const std::string tmp = path + ".tmp";
-        if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
-            const bool ok = std::fwrite(data->data(), 1, data->size(), f) == data->size();
+        if (FILE* f = n ? std::fopen(tmp.c_str(), "wb") : nullptr) {
+            const bool ok = std::fwrite(data.data(), 1, n, f) == n;
             std::fclose(f);
             if (ok) std::remove(path.c_str()), std::rename(tmp.c_str(), path.c_str());
         }

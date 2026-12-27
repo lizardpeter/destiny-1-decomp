@@ -322,7 +322,9 @@ static std::wstring widen(const std::string& s) {
     return w;
 }
 
-void background_thread() { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN); }
+// (the lowest ordinary priority, not THREAD_MODE_BACKGROUND_BEGIN: that starves the thread's disk and memory access
+// too, and the game waits for it whenever it holds a lock of the driver's or the heap's)
+void background_thread() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST); }
 void set_thread_name(const char* name) {
     using SetDescFn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
     static auto fn = reinterpret_cast<SetDescFn>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "SetThreadDescription"));

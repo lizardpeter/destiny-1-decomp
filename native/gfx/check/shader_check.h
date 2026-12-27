@@ -14,6 +14,7 @@ struct Outcome {
     std::string why;                  // the first difference, or why it was not checked
     uint64_t compared = 0, sensitive = 0;  // pixels or vertices compared / left out (precision)
     bool skip = false;                // (left out by the caller's filter)
+    bool lost = false;                // the GPU never finished it: the session is of no more use
 };
 
 // A Vulkan device of its own and the harness's resources.
