@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "../gfx/display_notice.h"
+#include "../gfx/backend/display_notice.h"
 #include "os.h"
 
 namespace d1 {

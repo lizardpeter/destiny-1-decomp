@@ -42,14 +42,17 @@ def read_table(text):
 
 
 def files_for(spec):
-    out = []
+    """The code files of a comma-separated list of files and folders; !path leaves one out."""
+    out, without = [], [ROOT / p.strip()[1:] for p in spec.split(",") if p.strip().startswith("!")]
     for part in spec.split(","):
+        if part.strip().startswith("!"):
+            continue
         p = ROOT / part.strip()
         if p.is_file():
             out.append(p)
         elif p.is_dir():
             out += [f for f in sorted(p.rglob("*")) if f.suffix in CODE_EXT and "tests" not in f.parts]
-    return out
+    return [f for f in out if f not in without]
 
 
 def count(row):

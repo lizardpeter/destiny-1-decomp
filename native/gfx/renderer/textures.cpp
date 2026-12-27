@@ -1,27 +1,14 @@
-// Engine textures (resource types 1-3) as native textures: the part of the Vulkan backend that the
-// engine's texture resource callbacks and texture builder drive (docs/native-port-plan.md, "Native
-// backend", step 1). Member functions of nrender.cpp's Renderer, compiled with it (#include) until the
-// backend's infrastructure leaves nrender.cpp; not part of the capture-and-replay translator, kept in
-// its own file so it survives the translator's removal (moved here at the owner's request, 2026-12-16).
+// The engine's textures (resource types 1 to 3), as native images: its resource callbacks and texture builder
+// drive them, a loader thread fills them (assets/texture_asset.h reads the packages' format).
+#include "renderer.h"
 
-static bool native_texture_surface(const fmt::TSharp& ts, const fmt::FormatInfo& fi, tiling::Surface& sf) {
-    if (!ts.base || !fi.bpp || fi.bpp % 8 || fi.bpp == 96 || ts.width > 16384 || ts.height > 16384) return false;
-    const bool is3d = ts.type == 10, cube = ts.type == 11;
-    sf.tile_mode = ts.tiling; sf.bpp = fi.bpp; sf.block = fi.block; sf.pow2 = ts.pow2;
-    sf.width = ts.width; sf.height = ts.height; sf.pitch = ts.pitch;
-    sf.depth = is3d ? ts.depth : 1;
-    sf.layers = (ts.type == 12 || ts.type == 13 || cube) ? ts.last_array + 1 : 1;
-    if (cube) sf.layers = std::max(6u, sf.layers - sf.layers % 6);
-    sf.stored_layers = cube ? ts.depth * 6u : (ts.type == 12 || ts.type == 13) ? ts.depth : 1u;
-    sf.levels = std::min(ts.last_level + 1, tiling::kMaxMips);
-    tiling::layout(sf);
-    return sf.total_size != 0;
-}
+namespace d1::ng {
 
-// The engine object carries its native texture's id where the console build kept the T#'s base
-// address: word 0 the id, word 1's base-high byte the mark (0 in every console T#: GPU addresses are
+// The engine object carries its native texture's id where the console build kept the texture's
+// address: word 0 the id, word 1's low byte the mark (0 in every asset as stored: the console's addresses are
 // below 2^40). The asset's other words stay as the package stored them.
 constexpr uint8_t kEngineTextureMark = 0xD1;
+
 static uint32_t marked_texture(const void* obj) {
     uint32_t w[2];
     std::memcpy(w, obj, 8);
@@ -31,9 +18,15 @@ static uint32_t marked_texture(const void* obj) {
 // Engine thread, inside the engine's resource event (its publication gate held). The asset's
 // description is converted once here; the bytes the engine's memory holds now are copied for the
 // loader, which detiles them into the native image.
-// The object's native texture; made (and the object marked) when make is set and it has none. given: the
-// description of a texture the engine made itself (no T# exists for it); else an asset, its T# game data.
-Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id, const fmt::TSharp* given) {
+// The object's native texture; made (and the object marked) when make is set and it has none. made: a
+// texture the engine made itself, in its format code made_format; else the object is an asset.
+// The view of a texture with nothing in it yet: the dummy of its kind.
+uint64_t Renderer::dummy_view(const NativeTexture& e) {
+    const uint64_t kind = uint64_t(e.asset.desc.sampled);
+    return (uint64_t(shader_dim(e.asset.desc.shape)) | kind << 2) << 32 | uint64_t(kind == 0) << 40 | 1ull << 41;
+}
+
+Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t handle, bool make, uint32_t& id, const assets::TextureAsset* made, uint32_t made_format) {
     auto* tag = static_cast<uint8_t*>(obj);
     id = marked_texture(obj);
     NativeTexture* e = id && id < kMaxEngineTextures ? ntex[id].load(std::memory_order_acquire) : nullptr;
@@ -49,31 +42,13 @@ Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t hand
     e->handle = handle;
     e->top = 0xff;
     e->hi_bound = false;
-    e->made = given ? obj : nullptr;
-    if (given) {  // (a texture the engine described at its creation: no T# exists)
-        e->desc = *given;
-    } else {  // the asset's description (game data: the package's words, which the console build gave the GPU)
-        uint32_t words[8];
-        std::memcpy(words, tag, 32);
-        e->desc = fmt::decode_tsharp(words);
-    }
-    e->dim = tex_dim(e->desc.type);
-    if (!given) {  // (an asset: its object goes on past the description)
-        std::memcpy(&e->full_w, tag + 0x28, 2);
-        std::memcpy(&e->full_h, tag + 0x2a, 2);
-        std::memcpy(&e->full_d, tag + 0x2c, 2);
-        e->full_mips = tag[0x31];
-        e->streamed = tag[0x34] != 0 && e->full_mips > 1;
-    } else {  // (its object is the description alone)
-        e->full_w = uint16_t(e->desc.width), e->full_h = uint16_t(e->desc.height), e->full_d = uint16_t(std::max(1u, e->desc.depth));
-        e->full_mips = uint8_t(e->desc.last_level + 1), e->streamed = false;
-    }
-    const uint8_t kind = e->desc.nfmt == 4 ? 1u : e->desc.nfmt == 5 ? 2u : 0u;
-    e->view.store(uint64_t((int(e->dim) & 3) | kind << 2) << 32 | uint64_t(kind == 0) << 40 | 1ull << 41,
-                  std::memory_order_release);  // (the dummy view until the first upload)
+    e->made = made ? obj : nullptr;
+    e->memory = 0;
+    e->asset = made ? *made : assets::read_texture_asset(obj);
+    e->view.store(dummy_view(*e), std::memory_order_release);  // (until the first upload)
     ++ntex_gen;
-    uint32_t w1 = e->desc.dfmt << 20 | e->desc.nfmt << 26;  // (the format, where an asset's description has it)
-    if (!given) std::memcpy(&w1, tag + 4, 4);  // (an asset's other bits stay as the package stored them)
+    uint32_t w1 = (made_format & 63) << 20 | (made_format >> 8 & 15) << 26;  // (the format, where an asset's header has it)
+    if (!made) std::memcpy(&w1, tag + 4, 4);  // (an asset's other bits stay as the package stored them)
     w1 = (w1 & ~0xFFu) | kEngineTextureMark;
     std::memcpy(tag, &id, 4);
     std::memcpy(tag + 4, &w1, 4);
@@ -82,17 +57,14 @@ Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t hand
 
 // A texture the engine makes itself, described at the call: its native texture, the object marked with its id.
 // Its contents come from the engine's writes (engine_texture_write); until the first, the dummy view.
-// (format: the engine's data format, laid out as the native texture keeps a description: linear, no base)
+// (format: the engine's format code)
 bool Renderer::engine_texture_create(void* obj, uint32_t handle, uint32_t format, uint32_t width, uint32_t height, uint32_t mips) {
     if (!ntex_on || !obj || !width || !height || !mips || width > 16384 || height > 16384) return false;
-    fmt::TSharp desc{};
-    desc.dfmt = format & 63, desc.nfmt = (format >> 8) & 15, desc.dst_sel = (format >> 12) & 0xFFF;
-    desc.width = width, desc.height = height, desc.depth = 1, desc.pitch = width;
-    desc.last_level = mips - 1, desc.type = height == 1 ? 8 : 9, desc.tiling = 8;
-    if (fmt::vk_format(desc.dfmt, desc.nfmt) == VK_FORMAT_UNDEFINED || !fmt::data_format(desc.dfmt).bpp) return false;
+    assets::TextureAsset made;
+    if (!assets::made_texture(format, width, height, mips, made)) return false;
     std::unique_lock w(ntex_mu);
     uint32_t id = 0;
-    NativeTexture* e = engine_texture_entry(obj, handle, true, id, &desc);
+    NativeTexture* e = engine_texture_entry(obj, handle, true, id, &made, format);
     if (e) e->hi_bound = true;
     return e != nullptr;
 }
@@ -111,25 +83,23 @@ void Renderer::engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uin
                                 // object has none of the asset fields a mip event reads)
     NativeTextureJob j;
     j.tex = id;
+    uint64_t memory = 0;
+    assets::TextureStorage storage;
     {
         std::unique_lock w(ntex_mu);
         j.gen = e->gen;
         switch (ev) {
         case TexEvent::bind:  // every mip the asset describes, at this memory
-            e->desc.base = low;
+            e->memory = low;
             e->hi_bound = true;
             break;
         case TexEvent::repoint:  // the same bytes moved: nothing to upload
-            e->desc.base = low;
+            e->memory = low;
             return;
         case TexEvent::mips: {  // the resident chain: the low mips at low, or every mip at high
-            if (!low && !high) low = e->desc.base;  // (the top mip released: the low chain stays where it is)
-            const auto plan = binding::mip_plan(obj, low, high);
-            e->desc.base = plan.base;
-            e->desc.width = plan.width, e->desc.height = plan.height, e->desc.depth = std::max(1u, plan.depth);
-            e->desc.pitch = 0;  // (laid out for these dimensions, as the engine's constructor does)
-            e->desc.last_level = plan.levels ? plan.levels - 1 : 0;
-            e->desc.base_level = 0, e->desc.min_lod = 0;
+            if (high) e->memory = high;
+            else if (low) e->memory = low;  // (else the top mip released: the low chain stays where it is)
+            assets::set_resident_mips(e->asset, high != 0);
             e->hi_bound = high != 0;
             if (!high && e->top != 0xff && e->top <= 1) {  // (the top mip dropped: mips 1.. stay as they are)
                 if (e->top == 0) e->top = 1, ++ntex_drops, native_texture_publish(*e);
@@ -138,24 +108,30 @@ void Renderer::engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uin
             break;
         }
         }
-        j.ts = e->desc;
+        memory = e->memory, j.desc = e->asset.desc, storage = e->asset.storage;
     }
-    const auto fi = fmt::data_format(j.ts.dfmt);
-    tiling::Surface sf;
-    if (!native_texture_surface(j.ts, fi, sf) || fmt::vk_format(j.ts.dfmt, j.ts.nfmt) == VK_FORMAT_UNDEFINED) {
+    if (!memory || !assets::stored_layout(j.desc, storage, j.stored)) {
         ++ntex_rejected;
         return;
     }
     // (the engine's event hands its memory over for the call: the loader's copy is taken here)
-    if (sf.total_size > (256ull << 20) || !guest_readable_range(j.ts.base, sf.total_size)) { ++ntex_rejected; return; }
-    const auto* bytes = reinterpret_cast<const uint8_t*>(j.ts.base);
-    j.tiled.assign(bytes, bytes + sf.total_size);
+    if (j.stored.total_size > (256ull << 20) || !guest_readable_range(memory, j.stored.total_size)) { ++ntex_rejected; return; }
+    const auto* bytes = reinterpret_cast<const uint8_t*>(memory);
+    j.bytes.assign(bytes, bytes + j.stored.total_size);
     ntex_snapshot_ns += now_ns() - t0;
     {
         std::lock_guard lk(ntex_qm);
         ntex_q.push_back(std::move(j));
     }
     ntex_cv.notify_one();
+}
+
+// Levels first.. of a texture whose bytes the engine wrote: a flat image of those.
+static assets::TextureDesc level_desc(const assets::TextureAsset& a, uint32_t first, uint32_t levels) {
+    assets::TextureDesc d = a.desc;
+    d.width = std::max(1u, uint32_t(a.full_width) >> first), d.height = std::max(1u, uint32_t(a.full_height) >> first);
+    d.depth = d.layers = 1, d.levels = levels, d.shape = VK_IMAGE_VIEW_TYPE_2D;
+    return d;
 }
 
 // The engine's texture builder composed mips first_level.. of the texture (linear 4x4 blocks, each mip
@@ -165,19 +141,19 @@ void Renderer::engine_texture_built(void* obj, uint32_t handle, const uint8_t* b
     if (!ntex_on || !obj || !levels) return;
     ++ntex_events;
     uint32_t id = 0;
+    uint64_t bytes = 0;
     NativeTextureJob j;
     {
         std::unique_lock w(ntex_mu);
         NativeTexture* e = engine_texture_entry(obj, handle, false, id);
         if (!e) return;
-        j.tex = id, j.gen = e->gen, j.ts = e->desc, j.first_level = first_level, j.levels = levels;
+        const auto& a = e->asset;
+        if (!a.desc.blocks) { ++ntex_rejected; return; }
+        for (uint32_t k = 0; k < levels; ++k) bytes += engine_texture_build_mip_bytes(a.desc.element_bytes, a.full_width, a.full_height, first_level + k);
+        j.tex = id, j.gen = e->gen, j.first_level = first_level, j.linear = true;
+        j.desc = level_desc(a, first_level, levels);
     }
-    const auto fi = fmt::data_format(j.ts.dfmt);
-    if (!fi.block || !fi.bpp) { ++ntex_rejected; return; }
-    uint64_t bytes = 0;
-    for (uint32_t k = 0; k < levels; ++k)
-        bytes += engine_texture_build_mip_bytes(fi.bpp / 8, ntex[id].load()->full_w, ntex[id].load()->full_h, first_level + k);
-    j.linear.assign(blocks, blocks + bytes);
+    j.bytes.assign(blocks, blocks + bytes);
     {
         std::lock_guard lk(ntex_qm);
         ntex_q.push_back(std::move(j));
@@ -198,13 +174,13 @@ void Renderer::engine_texture_write(const void* obj, const uint8_t* src, uint32_
         std::unique_lock w(ntex_mu);
         NativeTexture* e = ntex[id].load(std::memory_order_acquire);
         if (!e) return;
-        const auto fi = fmt::data_format(e->desc.dfmt);
-        if (fi.block || !fi.bpp) { ++ntex_rejected; return; }
-        const uint64_t pitch = uint64_t(e->full_w) * (fi.bpp / 8);
-        e->written.resize(pitch * e->full_h);
-        for (uint32_t y = 0; y < rows && y < e->full_h; ++y)
+        const auto& a = e->asset;
+        if (a.desc.blocks || !a.desc.element_bytes) { ++ntex_rejected; return; }
+        const uint64_t pitch = uint64_t(a.full_width) * a.desc.element_bytes;
+        e->written.resize(pitch * a.full_height);
+        for (uint32_t y = 0; y < rows && y < a.full_height; ++y)
             std::memcpy(e->written.data() + y * pitch, src + uint64_t(y) * stride, std::min<uint64_t>(row_bytes, pitch));
-        j.tex = id, j.gen = e->gen, j.ts = e->desc, j.first_level = 0, j.levels = 1, j.linear = e->written;
+        j.tex = id, j.gen = e->gen, j.first_level = 0, j.linear = true, j.bytes = e->written, j.desc = level_desc(a, 0, 1);
     }
     {
         std::lock_guard lk(ntex_qm);
@@ -215,14 +191,11 @@ void Renderer::engine_texture_write(const void* obj, const uint8_t* src, uint32_
 
 // The texture's view for draws, from its image and resident mips (ntex_mu held exclusively).
 void Renderer::native_texture_publish(NativeTexture& e) {
-    const uint8_t kind = e.desc.nfmt == 4 ? 1u : e.desc.nfmt == 5 ? 2u : 0u;
-    uint64_t packed = uint64_t((int(e.dim) & 3) | kind << 2) << 32 | uint64_t(kind == 0) << 40 | 1ull << 41;
+    uint64_t packed = dummy_view(e);
     if (e.img && e.top != 0xff) {
         Image* img = e.img.get();
-        const VkComponentMapping comp{swz(e.desc.dst_sel & 7), swz(e.desc.dst_sel >> 3 & 7), swz(e.desc.dst_sel >> 6 & 7),
-                                      swz(e.desc.dst_sel >> 9 & 7)};
         const uint32_t first = std::min<uint32_t>(e.top, img->levels - 1);
-        const ViewHandle vh = view(img, view_type(e.dim), comp, first, false);
+        const ViewHandle vh = view(img, e.asset.desc.shape, e.asset.desc.swizzle, first, false);
         packed = uint64_t(vh.id) | uint64_t((vh.dim & 3) | ((vh.kind & 3) << 2)) << 32 | uint64_t(vh.filterable ? 1 : 0) << 40 |
                  1ull << 41;
     }
@@ -268,56 +241,34 @@ bool Renderer::engine_texture_resident(const void* obj) {
 // published, so no draw recorded in between can name a buried image.
 void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& replaced) {
     NativeTexture* e = ntex[j.tex].load(std::memory_order_acquire);
-    uint16_t full_w0, full_h0, full_d0;
-    uint8_t full_mips;
-    bool streamed;
+    assets::TextureAsset a;  // (as authored)
     {
         std::shared_lock r(ntex_mu);
         if (!e || e->gen != j.gen) return;  // (the id went to another texture)
-        full_w0 = e->full_w, full_h0 = e->full_h, full_d0 = e->full_d, full_mips = e->full_mips, streamed = e->streamed;
+        a = e->asset;
     }
-    const bool built = j.levels != 0;  // (a build's mips, linear already; else what the engine's memory holds, tiled)
-    fmt::TSharp ts = j.ts;
-    const auto fi = fmt::data_format(ts.dfmt);
-    const VkFormat f = fmt::vk_format(ts.dfmt, ts.nfmt);
-    tiling::Surface sf;
-    if (built) {
-        ts.width = std::max(1u, uint32_t(full_w0) >> j.first_level), ts.height = std::max(1u, uint32_t(full_h0) >> j.first_level);
-        ts.depth = 1, ts.type = 9, sf.levels = j.levels, sf.depth = sf.layers = 1, streamed = false;
-    } else if (!native_texture_surface(ts, fi, sf) || j.tiled.size() != sf.total_size) { ++ntex_rejected; return; }
-    const bool is3d = ts.type == 10, cube = ts.type == 11;
-    const bool full = !streamed || (ts.width == full_w0 && ts.height == full_h0);
-    const uint32_t dst0 = built ? j.first_level : full ? 0 : 1;
-    const uint32_t full_w = streamed || built ? full_w0 : ts.width;
-    const uint32_t full_h = streamed || built ? full_h0 : ts.height;
-    const uint32_t full_d = is3d ? (streamed ? std::max<uint32_t>(1, full_d0) : ts.depth) : 1;
-    const uint32_t levels = streamed || built ? std::max<uint32_t>(1, full_mips) : sf.levels;
+    const assets::TextureDesc& ts = j.desc;
+    const VkFormat f = ts.format;
+    const bool is3d = ts.volume(), cube = ts.cube();
+    const bool whole = !a.streamed || (ts.width == a.full_width && ts.height == a.full_height);
+    const uint32_t dst0 = j.linear ? j.first_level : whole ? 0 : 1;
+    const bool authored = a.streamed || j.linear;  // (the image has every authored mip; these are some of them)
+    const uint32_t full_w = authored ? a.full_width : ts.width, full_h = authored ? a.full_height : ts.height;
+    const uint32_t full_d = is3d ? (a.streamed ? std::max<uint32_t>(1, a.full_depth) : ts.depth) : 1;
+    const uint32_t levels = authored ? std::max<uint32_t>(1, a.full_levels) : ts.levels;
     if (!full_w || !full_h || !levels || levels > tiling::kMaxMips || dst0 >= levels) { ++ntex_rejected; return; }
-    const uint32_t n = std::min(sf.levels, levels - dst0);  // (the builder composes five mips; a texture may have fewer)
+    const uint32_t n = std::min(ts.levels, levels - dst0);  // (the builder composes five mips; a texture may have fewer)
 
-    // Every level the descriptor describes, linear, at the descriptor's own dimensions.
-    const uint32_t bytes = fi.bpp / 8, block = fi.block ? 4 : 1;
-    auto elems = [block](uint32_t v) { return (v + block - 1) / block; };
-    std::vector<uint64_t> soff(sf.levels), ssize(sf.levels);
-    uint64_t stotal = 0;
-    for (uint32_t lv = 0; lv < sf.levels; ++lv) {
-        const uint32_t slices = is3d ? std::max(1u, sf.depth >> lv) : sf.layers;
-        ssize[lv] = uint64_t(elems(std::max(1u, ts.width >> lv))) * elems(std::max(1u, ts.height >> lv)) * bytes * slices;
-        soff[lv] = stotal;
-        stotal += (ssize[lv] + 15) & ~15ull;
-    }
+    // The levels as plain rows.
+    const uint32_t bytes = ts.element_bytes;
+    const assets::LinearLevels at = assets::linear_levels(ts);
     static thread_local std::vector<uint8_t> linear;
-    linear.resize(stotal);
-    if (built) {
+    linear.resize(at.total);
+    if (j.linear) {
         uint64_t from = 0;
-        for (uint32_t lv = 0; lv < sf.levels && from + ssize[lv] <= j.linear.size(); from += ssize[lv], ++lv)
-            std::memcpy(linear.data() + soff[lv], j.linear.data() + from, ssize[lv]);
-    } else {
-    const uint32_t missing = first_missing_mip(ts, fi, sf, is3d, j.tiled.data());
-    for (uint32_t lv = 0; lv < std::min(missing, sf.levels); ++lv)
-        tiling::detile(sf, lv, j.tiled.data(), linear.data() + soff[lv]);
-    if (missing < sf.levels) fill_missing_mips(missing, linear.data(), soff, ssize, ts, fi, sf, is3d);
-    }
+        for (uint32_t lv = 0; lv < ts.levels && from + at.size[lv] <= j.bytes.size(); from += at.size[lv], ++lv)
+            std::memcpy(linear.data() + at.offset[lv], j.bytes.data() + from, at.size[lv]);
+    } else if (assets::unpack_texture(ts, j.stored, at, j.bytes.data(), linear.data())) ++st.mips_filled;
 
     // Destination levels dst0..dst0+n-1 of the full image. A compressed low descriptor is
     // rounded up to whole blocks, so a source level can be wider than its destination.
@@ -325,10 +276,10 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
     uint64_t dtotal = 0;
     for (uint32_t k = 0; k < n; ++k) {
         const uint32_t dl = dst0 + k;
-        const uint32_t sw = elems(std::max(1u, ts.width >> k)), sh = elems(std::max(1u, ts.height >> k));
-        const uint32_t dw = elems(std::max(1u, full_w >> dl)), dh = elems(std::max(1u, full_h >> dl));
-        const uint32_t ss = is3d ? std::max(1u, sf.depth >> k) : sf.layers;
-        const uint32_t ds = is3d ? std::max(1u, full_d >> dl) : sf.layers;
+        const uint32_t sw = ts.elements(std::max(1u, ts.width >> k)), sh = ts.elements(std::max(1u, ts.height >> k));
+        const uint32_t dw = ts.elements(std::max(1u, full_w >> dl)), dh = ts.elements(std::max(1u, full_h >> dl));
+        const uint32_t ss = is3d ? std::max(1u, ts.depth >> k) : ts.layers;
+        const uint32_t ds = is3d ? std::max(1u, full_d >> dl) : ts.layers;
         if (sw < dw || sh < dh || ss != ds) { ++ntex_rejected; return; }
         doff[k] = dtotal;
         dtotal += (uint64_t(dw) * dh * bytes * ds + 15) & ~15ull;
@@ -347,13 +298,13 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
         std::shared_lock r(ntex_mu);
         if (e->gen != j.gen) return;
         const Image* cur = e->img.get();
-        if (cur && cur->format == f && cur->w == full_w && cur->h == full_h && cur->d == full_d && cur->layers == sf.layers &&
+        if (cur && cur->format == f && cur->w == full_w && cur->h == full_h && cur->d == full_d && cur->layers == ts.layers &&
             cur->levels == levels && cur->cube == cube && cur->is3d == is3d)
             target = e->img.get();
     }
     std::unique_ptr<Image> fresh;
     if (!target) {
-        fresh = make_image(f, full_w, full_h, full_d, sf.layers, levels, cube, is3d, false, false);
+        fresh = make_image(f, full_w, full_h, full_d, ts.layers, levels, cube, is3d, false, false);
         if (!fresh) { ++ntex_rejected; return; }
         target = fresh.get();
     }
@@ -367,10 +318,10 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
     std::vector<VkBufferImageCopy> regions(n);
     for (uint32_t k = 0; k < n; ++k) {
         const uint32_t dl = dst0 + k;
-        const uint32_t sw = elems(std::max(1u, ts.width >> k)), sh = elems(std::max(1u, ts.height >> k));
-        const uint32_t dw = elems(std::max(1u, full_w >> dl)), dh = elems(std::max(1u, full_h >> dl));
-        const uint32_t slices = is3d ? std::max(1u, full_d >> dl) : sf.layers;
-        const uint8_t* src = linear.data() + soff[k];
+        const uint32_t sw = ts.elements(std::max(1u, ts.width >> k)), sh = ts.elements(std::max(1u, ts.height >> k));
+        const uint32_t dw = ts.elements(std::max(1u, full_w >> dl)), dh = ts.elements(std::max(1u, full_h >> dl));
+        const uint32_t slices = is3d ? std::max(1u, full_d >> dl) : ts.layers;
+        const uint8_t* src = linear.data() + at.offset[k];
         uint8_t* dst = sb.map + doff[k];
         if (sw == dw && sh == dh) std::memcpy(dst, src, uint64_t(dw) * dh * bytes * slices);
         else for (uint32_t z = 0; z < slices; ++z)
@@ -379,7 +330,7 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
                             uint64_t(dw) * bytes);
         VkBufferImageCopy& r = regions[k];
         r.bufferOffset = base_off + doff[k];
-        r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, dl, 0, is3d ? 1u : sf.layers};
+        r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, dl, 0, is3d ? 1u : ts.layers};
         r.imageExtent = {std::max(1u, full_w >> dl), std::max(1u, full_h >> dl), is3d ? std::max(1u, full_d >> dl) : 1u};
     }
     before_upload(target);
@@ -406,3 +357,4 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
     ntex_bytes += dtotal;
 }
 
+}  // namespace d1::ng

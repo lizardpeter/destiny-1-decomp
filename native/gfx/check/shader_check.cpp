@@ -148,7 +148,7 @@ struct Gpu {
     }
     bool init(char* err, size_t n) {
         if (!create_context(ctx, -1, nullptr, 0, err, n)) return false;
-        // set 0 as the renderer declares it (nrender.cpp): image arrays, sampler array; set 1: the constant
+        // set 0 as the renderer declares it (renderer/device.cpp): image arrays, sampler array; set 1: the constant
         // buffers, pushed
         VkDescriptorSetLayoutBinding b[13]{};
         VkDescriptorBindingFlags bf[13]{};

@@ -2,7 +2,7 @@
 // A draw's pipeline state (ng::RenderState) from the state the engine's setters keep natively
 // (native_fixed_state.h): copied field for field, nothing decoded.
 #include "native_fixed_state.h"
-#include "nrender.h"
+#include "render_api.h"
 
 namespace d1 {
 inline ng::RenderState to_render_state(uint8_t prim, const NativeFixedState& f) {

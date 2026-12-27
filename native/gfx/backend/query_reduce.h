@@ -1,5 +1,5 @@
 #pragma once
-#include "spirv.h"
+#include "../spirv.h"
 
 namespace d1::ng {
 // Reduce the true 64-bit sample counts to a visibility predicate. OR the

@@ -40,7 +40,7 @@ cmake -S native -B build/win -G Ninja -DCMAKE_TOOLCHAIN_FILE=$PWD/native/cmake/w
 cmake --build build/win
 ```
 
-It draws with `gfx/nrender.cpp` (see `docs/native-renderer-design.md`), presents to an
+It draws with `gfx/renderer/` (see `docs/native-renderer-design.md`), presents to an
 SDL2 window (`src/frontend_sdl.cpp`) and needs a Vulkan 1.4 driver.
 
 ```bash

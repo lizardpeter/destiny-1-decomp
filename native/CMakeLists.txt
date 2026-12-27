@@ -98,7 +98,7 @@ if(D1_DX12)
   add_library(d1_gfx STATIC gamma_vs.h gamma_ps.h
     gfx/dx12/assets.cpp gfx/dx12/context.cpp gfx/dx12/device.cpp gfx/dx12/display.cpp
     gfx/dx12/gamma.cpp gfx/dx12/package.cpp gfx/dx12/queries.cpp gfx/dx12/targets.cpp
-    gfx/backend/engine_shaders.cpp gfx/gcn_decode.cpp gfx/tiling.cpp)
+    gfx/backend/engine_shaders.cpp gfx/gcn_decode.cpp gfx/assets/tiling.cpp)
   target_compile_definitions(d1_gfx PUBLIC D1_DX12)
   target_include_directories(d1_gfx PUBLIC gfx PRIVATE src ../include ${CMAKE_CURRENT_BINARY_DIR})
   target_link_libraries(d1_gfx PUBLIC d3d12 dxgi)
@@ -107,13 +107,31 @@ add_library(d1_gfx STATIC
   gfx/gcn_decode.cpp
   gfx/spirv.cpp
   gfx/recompile.cpp
-  gfx/tiling.cpp
+  gfx/assets/tiling.cpp
   gfx/formats.cpp
-  gfx/nrender.cpp
+  gfx/assets/texture_asset.cpp
+  gfx/renderer/api.cpp
+  gfx/renderer/attachment_reads.cpp
+  gfx/renderer/buffers.cpp
+  gfx/renderer/device.cpp
+  gfx/renderer/draws.cpp
+  gfx/renderer/lists.cpp
+  gfx/renderer/passes.cpp
+  gfx/renderer/pipelines.cpp
+  gfx/renderer/present.cpp
+  gfx/renderer/queries.cpp
+  gfx/renderer/render_states.cpp
+  gfx/renderer/shaders.cpp
+  gfx/renderer/stats.cpp
+  gfx/renderer/submission.cpp
+  gfx/renderer/targets.cpp
+  gfx/renderer/textures.cpp
+  gfx/renderer/uploads.cpp
   gfx/backend/render_targets.cpp
   gfx/backend/engine_shaders.cpp
   gfx/backend/gpu_memory.cpp
   gfx/backend/images.cpp
+  gfx/backend/render_sync.cpp
   gfx/backend/descriptors.cpp
   gfx/backend/samplers.cpp
   gfx/backend/shader_library.cpp
@@ -127,6 +145,12 @@ add_library(d1_gfx STATIC
   gfx/check/shader_check.cpp
   gfx/check/vk_check.cpp
   gfx/vk/vk_context.cpp)
+# The renderer's files are compiled as one: a draw passes through several of them in some 500 ns, and the compiler
+# joins its small steps only within one compilation (apart, a draw took a fifth longer).
+get_target_property(d1_renderer_sources d1_gfx SOURCES)
+list(FILTER d1_renderer_sources INCLUDE REGEX "^gfx/renderer/")
+set_source_files_properties(${d1_renderer_sources} PROPERTIES UNITY_GROUP renderer)
+set_target_properties(d1_gfx PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
 # The shader check (a GCN interpreter against the recompiled shader on the device) rounds every operation
 # as the hardware does.
 set_source_files_properties(gfx/check/gcn_interp.cpp gfx/check/shader_check.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
@@ -197,7 +221,13 @@ if(D1_DX12)
   target_sources(d1-native PRIVATE gfx/dx12/host.cpp)
   set_target_properties(d1-native PROPERTIES OUTPUT_NAME d1-dx12)
 else()
-  target_sources(d1-native PRIVATE src/presenter.cpp src/native_gfx.cpp src/frame_latency.cpp src/package_scan.cpp)
+  target_sources(d1-native PRIVATE src/presenter.cpp src/frame_latency.cpp src/package_scan.cpp)
+  # (compiled as one, as the renderer's files are: every draw goes through them)
+  set(d1_device_sources src/device/command_memory.cpp src/device/draws.cpp src/device/install.cpp src/device/lists.cpp
+      src/device/resources.cpp src/device/submission.cpp)
+  target_sources(d1-native PRIVATE ${d1_device_sources})
+  set_source_files_properties(${d1_device_sources} PROPERTIES UNITY_GROUP device)
+  set_target_properties(d1-native PROPERTIES UNITY_BUILD ON UNITY_BUILD_MODE GROUP)
 endif()
 if(WIN32)
   target_sources(d1-native PRIVATE src/os_win.cpp src/os_win_text.cpp src/audio_wasapi.cpp src/voice_wasapi.cpp win/d1-native.rc)
@@ -594,6 +624,12 @@ add_executable(native-mapping-contract-test tests/native_mapping_contract_test.c
 target_include_directories(native-mapping-contract-test PRIVATE src)
 add_test(NAME native-mapping-contract COMMAND native-mapping-contract-test)
 
+add_executable(render-sync-test tests/render_sync_test.cpp gfx/backend/render_sync.cpp)
+target_include_directories(render-sync-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
+add_test(NAME render-sync COMMAND render-sync-test)
+add_executable(texture-asset-test tests/texture_asset_test.cpp gfx/assets/texture_asset.cpp gfx/formats.cpp gfx/assets/tiling.cpp)
+target_include_directories(texture-asset-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
+add_test(NAME texture-asset COMMAND texture-asset-test)
 add_executable(native-resource-binding-test tests/native_resource_binding_test.cpp)
 target_include_directories(native-resource-binding-test PRIVATE gfx)
 add_test(NAME native-resource-binding COMMAND native-resource-binding-test)
@@ -621,7 +657,7 @@ add_executable(native-shader-slots-test tests/native_shader_slots_test.cpp)
 target_include_directories(native-shader-slots-test PRIVATE gfx)
 add_test(NAME native-shader-slots COMMAND native-shader-slots-test)
 
-add_executable(tiling-layout-contract-test gfx/tests/tiling_layout_contract_test.cpp gfx/tiling.cpp)
+add_executable(tiling-layout-contract-test gfx/tests/tiling_layout_contract_test.cpp gfx/assets/tiling.cpp)
 add_test(NAME tiling-layout-contract COMMAND tiling-layout-contract-test)
 
 # Image-free checks for the enhanced geometry loops. Original-image comparisons

@@ -13,9 +13,9 @@
 #include "../gfx/backend/low_latency.h"
 #endif
 #include "../gfx/backend/window_wish.h"
-#include "../gfx/display_notice.h"
+#include "../gfx/backend/display_notice.h"
 #ifndef D1_DX12
-#include "../gfx/nrender.h"
+#include "../gfx/render_api.h"
 #endif
 #include "frame_latency.h"
 #include "frontend.h"

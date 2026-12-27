@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "display_notice.h"
-#include "vk/vk.h"
+#include "../vk/vk.h"
 
 namespace d1::ng {
 using namespace vk;

@@ -131,12 +131,12 @@ static void* hook_function(uint64_t guest, const void* host) {
     return tramp;
 }
 
-// Exported for other subsystems (native_gfx.cpp): hook an eboot function by offset.
+// Exported for other subsystems (device/install.cpp): hook an eboot function by offset.
 void* hook_eboot_function(uint64_t off, const void* host) {
     return hook_function(rt().modules[0].base + off, host);
 }
 
-// Exported (native_gfx.cpp): replace an eboot function outright (5-byte jmp to a near stub that
+// Exported (device/install.cpp): replace an eboot function outright (5-byte jmp to a near stub that
 // jumps to the host function; nothing of the original runs). False if no near stub is left.
 bool replace_eboot_function(uint64_t off, const void* host) {
     const uint64_t guest = rt().modules[0].base + off;

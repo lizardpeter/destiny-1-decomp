@@ -7,7 +7,7 @@
 #include <cstring>
 
 #include "../gfx/backend/vertex_layouts.h"
-#include "../gfx/native_buffer_binding.h"
+#include "../gfx/backend/buffer_binding.h"
 
 static void check(bool ok) { if (!ok) std::abort(); }
 

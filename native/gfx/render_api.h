@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <vector>
 #include "../src/native_mapping_contract.h"
-#include "native_buffer_binding.h"
+#include "backend/buffer_binding.h"
 
 namespace d1::tiling { struct Surface; }
 namespace d1::ng {
@@ -153,7 +153,7 @@ void submit_recorded(const std::vector<uint32_t>& handles);
 // The engine bound a texture (resource types 1-3), moved its memory, or changed its resident
 // mips; its descriptor at `obj` is current. The renderer owns one image per texture object.
 // Engine textures (resource types 1-3) are native textures; the engine object carries the id
-// (native/gfx/nrender.cpp, "Engine textures"). The engine's resource events, with its publication
+// (native/gfx/renderer/textures.cpp). The engine's resource events, with its publication
 // gate held: bind (address: the memory the asset was loaded into), repoint (the bytes moved), the
 // resident mips (low chain at low, or every mip at high).
 void engine_texture_bind(void* obj, uint32_t handle, uint64_t address, bool repoint);

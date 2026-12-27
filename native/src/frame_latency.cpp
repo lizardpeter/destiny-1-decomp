@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "../gfx/backend/low_latency.h"
-#include "../gfx/nrender.h"
+#include "../gfx/render_api.h"
 #include "frame_intervals.h"
 #include "frame_pace.h"
 #include "port.h"

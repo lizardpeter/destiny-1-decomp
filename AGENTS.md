@@ -63,8 +63,8 @@ graphics backend:
   of time or at load, cached. That is the only conversion allowed.
 
 **Hard rules.**
-1. Do not change, extend, fix or optimise the capture-and-replay renderer (`native/gfx/nrender.*`,
-   `native/src/native_gfx.cpp`) or any other translation code, except to delete it, unless the owner
+1. Do not change, extend, fix or optimise the capture-and-replay renderer (what the ratchet's first row counts:
+   `native/gfx/renderer/`, `native/gfx/render_api.h`, `native/src/device/`) or any other translation code, except to delete it, unless the owner
    explicitly asks for that change as a named stopgap. Its size may only shrink.
 2. Never write native code that reads the engine's PS4 state: device-struct offsets, register words,
    T#/S#/V# descriptors, PM4, or addresses and descriptor words matched to resources. Never keep a side

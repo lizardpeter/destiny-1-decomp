@@ -1,5 +1,31 @@
 # Native renderer design (Vulkan 1.4, no shadPS4)
 
+## The files (2026-12-27)
+
+`nrender.cpp` and `native_gfx.cpp` in the dated sections below are these files now.
+
+| `native/gfx/` | |
+|---|---|
+| `render_api.h` | what the game calls |
+| `renderer/renderer.h` | the renderer's shared state, how a frame goes through it, and its locks |
+| `renderer/device.cpp` | the device, buffers and images, the constant memory, start-up |
+| `renderer/lists.cpp`, `draws.cpp`, `passes.cpp`, `attachment_reads.cpp` | the engine's calls as Vulkan commands: lists, the whole path of a draw, render passes and clears, draws that sample their own pass |
+| `renderer/pipelines.cpp`, `shaders.cpp`, `render_states.cpp` | pipelines and what they are made of |
+| `renderer/textures.cpp`, `buffers.cpp`, `targets.cpp`, `uploads.cpp` | resources, and the ring their contents go through |
+| `renderer/submission.cpp`, `present.cpp`, `queries.cpp` | command buffers to the GPU and what may be reused, frames to the window, occlusion |
+| `renderer/api.cpp`, `stats.cpp` | the calls of `render_api.h`; figures for the log |
+| `backend/render_sync.h` | when the GPU must wait: every barrier between passes, copies and the engine's sync calls (tests/render_sync_test.cpp) |
+| `backend/` (the rest) | parts that know nothing of a frame: memory, images, descriptors, samplers, shader library, window, latency |
+| `../src/device/` | the engine's side: what its overridden device layer calls (`device_lists.h`), the contexts' state worked out for a draw, their lists, the constant memory, submission |
+| `assets/texture_asset.h` | a package's texture, read as it loads: header to a PC description, tiled bytes to rows (tests/texture_asset_test.cpp) |
+
+The renderer's files are compiled as one, and the device's (unity builds, `native/CMakeLists.txt`): a draw takes some
+500 ns and goes through several of them. Each also compiles by itself.
+
+What is still in the console's form, and is converted once: shader programs (at the first start, stored) and the
+packages' textures (header and tiling, as each loads). The engine's own names for formats (data and number format codes)
+are used at its calls (`formats.h`).
+
 Status 2026-10-14:
 - The device layer is mapped: see `D1_NATIVE_RENDERER_DEVICE_LAYER_2026-10-14.md`.
 - Our own GCN decoder, SPIR-V builder and translator are done: all 384 shaders seen in-world

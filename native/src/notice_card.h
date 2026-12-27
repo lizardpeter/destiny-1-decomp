@@ -6,7 +6,7 @@
 #include <optional>
 #include <string>
 
-#include "../gfx/display_notice.h"
+#include "../gfx/backend/display_notice.h"
 #include "os.h"
 #include "picture.h"
 

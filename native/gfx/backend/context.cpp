@@ -4,7 +4,7 @@
 #include "samplers.h"
 #include "vertex_layouts.h"
 #include "../../src/device_lists.h"
-#include "../nrender.h"
+#include "../render_api.h"
 
 #include <atomic>
 #include <cstring>
@@ -14,22 +14,22 @@
 namespace d1 { void log(const char* fmt, ...); }
 namespace d1::ng {
 // A texture the engine made itself (its object a description alone, its bytes written where it names): made
-// native now, from the bytes there, and the object marked with its id as an asset's is (engine_textures.inc).
+// native now, from the bytes there, and the object marked with its id as an asset's is (renderer/textures.cpp).
 void engine_texture_write(const void* obj, const uint8_t* src, uint32_t stride, uint32_t row_bytes, uint32_t rows);
 bool engine_texture_create(void* obj, uint32_t handle, uint32_t format, uint32_t width, uint32_t height, uint32_t mips);
 }  // namespace d1::ng
 
 namespace d1::nb {
 namespace {
-// The native texture an engine texture object carries (engine_textures.inc: word 0 the id, word 1's
-// base-high byte 0xD1), 0 for any other object (render targets' T#s, the engine's CPU-written textures).
+// The native texture an engine texture object carries (renderer/textures.cpp: word 0 the id, word 1's
+// base-high byte 0xD1), 0 for any other object (render targets, the engine's CPU-written textures).
 uint32_t engine_texture_id(const void* obj) {
     uint32_t w[2];
     std::memcpy(w, obj, 8);
     return (w[1] & 0xFF) == 0xD1 ? w[0] : 0;
 }
-// The render-target fill a record's T# (or a copy of it) names: word 7, 0xD2 << 24 | fill << 8 | id
-// (render_targets.h); kNoFill for any other T#.
+// The render-target fill that a target record's sampled part (or a copy of it) names: word 7, 0xD2 << 24 | fill << 8 | id
+// (render_targets.h); kNoFill for any other object.
 uint32_t record_ref(const void* tsharp) {
     uint32_t w7;
     std::memcpy(&w7, static_cast<const uint8_t*>(tsharp) + 28, 4);
@@ -79,7 +79,7 @@ namespace {
 // The draw's stage for an engine stage (GNM 2: vertex, 1: pixel; -1: one no draw reads).
 int draw_stage(uint32_t stage) { return stage == 2 ? 0 : stage == 1 ? 1 : -1; }
 // A texture slot as the engine bound it: an engine texture (the native texture's id its object carries),
-// a render-target fill (the fill its T# names, read through the view the fill was made with), an object
+// a render-target fill (the fill it names, read through the view the fill was made with), an object
 // naming nothing native (bound, read as the placeholder: a blocker at the resolve), or nothing. False: the
 // slot names what it named.
 bool set_texture(ContextState& c, uint32_t stage, uint32_t slot, uint64_t obj) {

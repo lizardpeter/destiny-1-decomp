@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 namespace d1::ng {
-// The translator publishes a four-bit pipeline signature mask per slot.
+// A shader's textures are a mask of four bits per slot.
 // Convert its low bits into the actual 16-bit texture-slot set without
 // scanning sixteen entries for every draw. Unknown (~0) stays conservative.
 constexpr uint16_t shader_slots(uint64_t m){

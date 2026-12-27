@@ -48,8 +48,8 @@ replaces in the same change (no fallback), lowers the ratchet, and is built, lau
    images at the engine's own offsets (aliasing as the engine aliases); `set_render_targets` begins
    rendering; the engine's flush/wait/decompress/unbind calls are the barriers. Deletes: targets
    matched by words or address, feedback and hazard guessing, snapshots.
-6. **The translator is gone.** `nrender.cpp`'s capture/replay code and the Gnm helper calls are deleted;
-   the ratchet's markers reach 0.
+6. **The translator is gone.** Done (2026-12-27): every marker but the size of the files it lived in is 0. Those
+   files are the renderer now, one per job (`native/gfx/renderer/`; [the map](native-renderer-design.md#the-files-2026-12-27)).
 
 Order from here (decided 2026-12-16, after steps 1's textures, buffers and shaders):
 1. Render targets carry their native image (step 5 first): the engine's record fill
@@ -1112,7 +1112,7 @@ the texture by handle from `bind` removes that inference.
 
 ### Status: textures and buffers done, shaders not yet
 
-`Renderer::native_texture_*` in `native/gfx/nrender.cpp` owns every engine texture (resource types
+`Renderer::native_texture_*` in `native/gfx/renderer/textures.cpp` owns every engine texture (resource types
 1-3). The engine's bind and resident-mips events (`resource_bind` and `h_mips` in
 `native/src/native_gfx.cpp`) copy the bytes the new descriptor describes; a loader thread detiles them and
 uploads them into the texture's one image; draws bind by the engine object they captured. Removed with it:

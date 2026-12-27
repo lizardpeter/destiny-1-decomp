@@ -1,6 +1,6 @@
 // The native backend's images: Vulkan images in device memory (gpu_memory.h), created straight into
 // the GENERAL layout every image lives in, and destroyed with their views. The renderer's images extend
-// nb::Image with what the translator still keeps about them.
+// nb::Image with what they keep about one.
 #pragma once
 #include <cstdint>
 #include <mutex>

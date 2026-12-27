@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cstring>
 
-#include "../native_buffer_binding.h"
+#include "buffer_binding.h"
 
 namespace d1::nb {
 

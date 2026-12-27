@@ -1,5 +1,5 @@
 #pragma once
-#include "native_cbm_contract.h"
+#include "command_memory_contract.h"
 #include <array>
 #include <mutex>
 #include <vector>

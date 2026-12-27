@@ -5,7 +5,7 @@
 #include <random>
 #include <vector>
 
-#include "../tiling.h"
+#include "../assets/tiling.h"
 
 using namespace d1;
 

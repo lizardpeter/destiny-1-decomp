@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <iterator>
 
-#include "native_memory_policy.h"
+#include "backend/memory_policy.h"
 
 namespace d1 { void log(const char* fmt, ...); }
 namespace d1::nb {

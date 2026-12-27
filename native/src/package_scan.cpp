@@ -282,7 +282,7 @@ bool build_object(const ShaderEntry& e, BuiltShader& b) {
 
 #include "../gfx/check/shader_check.h"
 #include "os.h"
-#include "../gfx/nrender.h"
+#include "../gfx/render_api.h"
 #include "../gfx/recompile.h"
 #include <atomic>
 #include <condition_variable>

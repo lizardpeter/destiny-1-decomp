@@ -3014,3 +3014,15 @@ The slots (slot, offset, functions):
 
 - 271 commits of theirs since our copy of 2026-12-23. Their mission scripts run here with the commands listed in mission-scripts.md; the raids stay on the older files.
 - Doors, bridges and lifts that content makes (row kind 22) are moved for the first time. Layout and stamps read in the client (`004040f0`, `005d3eb0`).
+
+## 2026-12-27: the renderer in files by job
+
+- `nrender.cpp` (5,598 lines) and `engine_textures.inc` are 18 files in `native/gfx/renderer/`, `native_gfx.cpp` (1,373) 7 in
+  `native/src/device/` (native-renderer-design.md, "The files"), where a second layer that only passed calls on is gone. Moved
+  by whole functions; the lines compared before and after: none lost.
+- The last console image descriptor left the renderer: a texture's header is read once as it loads (`assets/texture_asset`). Against the code it
+  replaces, 3.2 million layouts from random headers and mip changes: no difference, but for textures of no size, now refused.
+- Every barrier between passes, copies and the engine's waits is decided in one class with a test (`backend/render_sync`). In Earth patrol the
+  same shares as before: 79% of the engine's waits done at their pass's end, 13% with nothing to wait for, 0.478 attachments ordered per pass.
+- Compiled apart, a draw took a fifth longer (about 560 ns against 470, a driver that takes no time). Compiled as one, with a draw's path in one
+  file and nothing allocated at a pass's end, old and new are level (alternated: 603, 532 ns before; 564 and the last run's after). Runs vary by 10%.

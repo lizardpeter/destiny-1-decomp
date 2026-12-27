@@ -88,25 +88,10 @@ uint32_t color_to_data_format(uint32_t c) {
     return c;
 }
 
-TSharp decode_tsharp(const uint32_t t[8]) {
-    TSharp s{};
-    s.base = (uint64_t(t[0]) | uint64_t(t[1] & 0xFF) << 32) << 8;
-    s.dfmt = (t[1] >> 20) & 0x3F;
-    s.nfmt = (t[1] >> 26) & 0xF;
-    s.min_lod = (t[1] >> 8) & 0xFFF;
-    s.width = (t[2] & 0x3FFF) + 1;
-    s.height = ((t[2] >> 14) & 0x3FFF) + 1;
-    s.dst_sel = t[3] & 0xFFF;
-    s.base_level = (t[3] >> 12) & 0xF;
-    s.last_level = (t[3] >> 16) & 0xF;
-    s.tiling = (t[3] >> 20) & 0x1F;
-    s.pow2 = (t[3] >> 25) & 1;
-    s.type = (t[3] >> 28) & 0xF;
-    s.depth = (t[4] & 0x1FFF) + 1;
-    s.pitch = ((t[4] >> 13) & 0x3FFF) + 1;
-    s.base_array = t[5] & 0x1FFF;
-    s.last_array = (t[5] >> 13) & 0x1FFF;
-    return s;
+VkComponentMapping swizzle(uint32_t code) {
+    static constexpr VkComponentSwizzle of[8] = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO,
+                                                 VK_COMPONENT_SWIZZLE_R,    VK_COMPONENT_SWIZZLE_G,   VK_COMPONENT_SWIZZLE_B,    VK_COMPONENT_SWIZZLE_A};
+    return {of[code & 7], of[code >> 3 & 7], of[code >> 6 & 7], of[code >> 9 & 7]};
 }
 
 VkFormat unorm_of(VkFormat f) {

@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <mutex>
 
-#include "native_descriptor_slots.h"
+#include "backend/descriptor_slots.h"
 #include "recompile.h"
 #include "vk/vk.h"
 

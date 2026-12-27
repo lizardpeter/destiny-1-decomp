@@ -14,7 +14,7 @@
 #include "port.h"
 #include "os.h"
 #include "../gfx/backend/low_latency.h"
-#include "../gfx/nrender.h"
+#include "../gfx/render_api.h"
 #include "frame_latency.h"
 #include "frame_telemetry.h"
 #include "native_submission.h"

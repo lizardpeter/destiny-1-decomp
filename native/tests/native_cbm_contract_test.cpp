@@ -1,4 +1,4 @@
-#include "native_cbm_contract.h"
+#include "backend/command_memory_contract.h"
 #include <cstdio>
 #include <cstdlib>
 #include <random>

@@ -33,9 +33,9 @@
 #include "../gfx/dx12/pacing.h"
 #endif
 #include "../gfx/backend/window_wish.h"
-#include "../gfx/display_notice.h"
+#include "../gfx/backend/display_notice.h"
 #ifndef D1_DX12
-#include "../gfx/nrender.h"
+#include "../gfx/render_api.h"
 #endif
 
 #ifdef _WIN32

@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "../gfx/display_notice.h"
+#include "../gfx/backend/display_notice.h"
 #include "frame_stats.h"
 #include "os.h"
 

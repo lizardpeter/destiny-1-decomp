@@ -3,7 +3,7 @@
 // T# by 0081a330); each target fill is a new fill, and the engine's copies of the record (the target
 // set 0081b130 builds, the device's and saved state's record ids, the T# copies) name the fill they
 // were made from, as fill << 8 | id (a "fill reference"). Images are opaque here (the renderer's
-// handles, bit 1: the T# reads the stencil plane). Lock-free reads; writes under the caller's lock.
+// handles, bit 1: the stencil plane is read). Lock-free reads; writes under the caller's lock.
 #pragma once
 #include <cstdint>
 

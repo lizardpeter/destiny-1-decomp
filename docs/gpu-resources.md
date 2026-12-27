@@ -88,7 +88,7 @@ made at its creation. They end at the engine's own frees: `tag_object_free` (P00
 resource callbacks (`src/.../gfx/resource_callbacks.cpp`, enhanced P0073): the bind, re-point, mip and release
 leaves hand it to the native texture, buffer or shader.
 
-The renderer (`gfx/nrender.cpp`):
+The renderer (`gfx/renderer/`):
 - **Textures** are keyed by resource id plus the T# without its base address.
 - **Buffers** are kept as whole-buffer copies keyed by resource id plus offset.
 - Neither is write-protected or version-checked.
