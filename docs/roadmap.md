@@ -24,6 +24,12 @@ recording draws is 9 ms. Open, in priority order:
 9. Later: take over the engine's graphics-memory pools so textures and buffers are allocated as Vulkan
    objects directly.
 
+## Later, not started
+
+- **DirectStorage** for the packages on NVMe drives (the owner's wish, 2026-12-27; not yet). First measure what loading
+  waits for: the disk, the unpacking (Oodle, on the CPU) or the textures' tiling. Only the first is DirectStorage's to fix;
+  GPU unpacking takes GDeflate or Zstandard, not the packages' Oodle.
+
 ## Decompilation
 
 1. Attribute functions to source files. The binary has source-path and assert strings and full RTTI
