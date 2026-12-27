@@ -2976,3 +2976,15 @@ The slots (slot, offset, functions):
   screen a pair of boots put on and another dismantled, for its 3 Legendary Marks.
 - The new character had no body (B0358) and no stats (B0359).
 - Bench: the live pad (`D1_PAD_FILE`) drives the creation screens; a program that reads the player's place from memory walks recorded routes.
+
+## 2026-12-27: using items (P0215)
+
+- `0x192` for an item without an instance uses it: syntheses, packages, consumables. In patrol 93 a Heavy Ammo Synthesis took the heavy weapon from 0 to 87
+  rounds, one was gone from the stack, and the menu showed the five minutes. Before the loadout carried the effect (member 7) the menu was right and no
+  ammo came. Engrams are decoded by the tests, not yet in the game.
+- **Seen once each, cause not found:**
+  - A Guardian died some 14 s after appearing in patrol 93 ("Misadventure"), at 12 fps with drawing off. The two starts after it were fine.
+  - The game stopped in lavapipe's queue thread, letting go of an object through a pointer that was not one (`libvulkan_lvp.so+0xfda20`, address `0xcaf0dee8`),
+    as drawing was switched back on by the test layer that swallows draws. It may be the layer, or something destroyed while the GPU still used it. A run with the
+    Vulkan validation layer would tell.
+- Bench: a Vulkan layer that swallows draws lets the software-rendered game run at 12 fps instead of 0.8, so ten-second effects and fights can be tested.

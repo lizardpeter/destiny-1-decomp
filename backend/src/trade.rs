@@ -13,7 +13,7 @@ pub const BUY: u16 = 0x385;
 pub const EQUIP: u16 = 0x193;
 /// {i64 instance}
 pub const UNEQUIP: u16 = 0x194;
-/// {{bool instanced, i64 instance, i16 item index}, i32}: the item's own action, which is "shard" (a dismantle) for gear
+/// {{bool instanced, i64 instance, i16 item index}, i32}: the item's own action: "shard" (a dismantle) for gear, else a use
 pub const ACTION: u16 = 0x192;
 
 /// A sale of a vendor's: vendor_sales.tsv.
@@ -36,11 +36,7 @@ pub fn sale(vendor: i64, sale: i64) -> Option<&'static Sale> {
         text.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| {
             let c: Vec<&str> = l.split('\t').collect();
             let n = |i: usize| c[i].parse::<i64>().expect("a number");
-            let price = c[6].split(',').filter(|p| !p.is_empty()).map(|p| {
-                let (item, quantity) = p.split_once(':').expect("item:quantity");
-                (item.parse().expect("item"), quantity.parse().expect("quantity"))
-            });
-            ((n(0), n(1)), Sale { item: n(2) as usize, level: n(3) as i32, required: n(4) as i32, quantity: n(5) as i32, price: price.collect() })
+                        ((n(0), n(1)), Sale { item: n(2) as usize, level: n(3) as i32, required: n(4) as i32, quantity: n(5) as i32, price: quantities(c[6]) })
         }).collect()
     }).get(&(vendor, sale))
 }
@@ -106,36 +102,159 @@ fn add(a: &mut Account, k: usize, offset: i64, hash: u32, quantity: i32) -> i32 
     fit
 }
 
-fn bought(a: &mut Account, k: usize, state: &Unlocks, offset: i64, sale: &Sale) -> Result<&'static gear::Item, String> {
-    let row = row(sale.item)?;
-    if row.bucket == TEMPORARY || inventory::bucket(row.bucket).is_none() {
-        return Err(format!("item {} stands for rewards the backend does not know", sale.item));
+/// What an item's action does when it is used (item_uses.tsv; 0026ebf0).
+#[derive(Clone, Debug, PartialEq)]
+struct Use {
+    seconds: i64,
+    /// the character's timer it sets to now + seconds: how long the effect lasts, and how long until the next use
+    timer: Option<usize>,
+    /// the item it gives
+    gives: Option<usize>,
+    used_up: bool,
+    /// the whole stack at once
+    all: bool,
+    /// performed when the item is received: the item itself is never kept
+    by_itself: bool,
+    /// an engram: gear comes out
+    decodes: bool,
+    takes: Vec<(usize, i32)>,
+}
+
+fn quantities(list: &str) -> Vec<(usize, i32)> {
+    list.split(',').filter(|p| !p.is_empty()).map(|p| {
+        let (item, quantity) = p.split_once(':').expect("item:quantity");
+        (item.parse().expect("item"), quantity.parse().expect("quantity"))
+    }).collect()
+}
+
+fn use_of(index: usize) -> Option<&'static Use> {
+    static T: std::sync::OnceLock<std::collections::HashMap<usize, Use>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let text = include_str!("../../analysis/ps4-0133/investment/item_uses.tsv");
+        text.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| {
+            let c: Vec<&str> = l.split('\t').collect();
+            let n = |i: usize| c[i].parse::<i64>().expect("a number");
+            let some = |i: usize| usize::try_from(n(i)).ok();
+            (n(0) as usize, Use { seconds: n(1), timer: some(2), gives: some(3), used_up: n(4) != 0, all: n(5) != 0, by_itself: n(6) != 0,
+                                  decodes: n(7) != 0,
+                                  takes: quantities(c[8]) })
+        }).collect()
+    }).get(&index)
+}
+
+/// What a request works with: the account being changed, the character, its unlock state, the id offset and the time.
+struct Work<'a> {
+    a: &'a mut Account,
+    k: usize,
+    state: &'a Unlocks,
+    offset: i64,
+    now: i64,
+}
+
+impl Work<'_> {
+    /// Perform an item's action (0026ebf0): what it takes, its timer, what it gives. The item itself is the caller's to remove.
+    fn perform(&mut self, index: usize, how: &Use) -> Result<(), String> {
+        for &(item, quantity) in &how.takes {
+            take(self.a, self.k, item, quantity)?;
+        }
+        if let Some(t) = how.timer {
+            let timers = &mut self.a.characters[self.k].timers;
+            let left = timers.get(&t).copied().unwrap_or(0) - self.now;
+            if left > 0 {
+                return Err(format!("item {index} again in {left} s"));
+            }
+            timers.insert(t, self.now + how.seconds);
+        }
+        if how.decodes {
+            return self.decode(index);
+        }
+        match how.gives {
+            Some(item) => self.receive(item, 1, 0, 0),
+            None if how.timer.is_some() => Ok(()),
+            None => Err(format!("item {index} stands for rewards the backend does not know")),
+        }
     }
-    let everywhere = || a.vault.iter().chain(a.characters[k].items.iter());
-    if COLLECTIONS.contains(&row.bucket) && everywhere().any(|i| i.hash == row.hash) {
-        return Err("one at a time, and there is one".to_string());
+
+    /// The gear an engram becomes, in the slot the engram is for.
+    fn decode(&mut self, index: usize) -> Result<(), String> {
+        let row = row(index)?;
+        let level = invest::level(&self.a.characters[self.k]).0 as i32;
+        let mut rng = (self.now as u32).wrapping_mul(31).wrapping_add(self.a.items_created as u32);
+        let item = crate::drops::decoded(self.a, self.offset, self.k, (row.bucket, row.tier.unwrap_or(0)), level, self.state, &mut rng)?
+            .ok_or_else(|| format!("no gear for engram {index}"))?;
+        self.keep(item)
     }
-    for &(index, quantity) in &sale.price {
-        take(a, k, index, quantity)?;
+
+    /// Put an item among the character's; its slot opens with the first item for it, as with a drop (loot::give).
+    fn keep(&mut self, item: Item) -> Result<(), String> {
+        let ch = &mut self.a.characters[self.k];
+        if inventory::room(&ch.items, item.hash) < 1 {
+            return Err("no room for it".to_string());
+        }
+        for f in gear::by_hash(item.hash).map(|r| gear::equip_flags(r).0).unwrap_or_default() {
+            ch.flags.insert(f, 2);
+        }
+        ch.items.push(item);
+        Ok(())
     }
-    if !row.unique {
-        let fit = add(a, k, offset, row.hash, sale.quantity);
-        return if fit == sale.quantity { Ok(row) } else { Err(format!("room for {fit} of {}", sale.quantity)) };
+
+    /// The character gets an item (0026c890): kept, or used at once when its action is performed by itself.
+    fn receive(&mut self, index: usize, quantity: i32, level: i32, required: i32) -> Result<(), String> {
+        let row = row(index)?;
+        if let Some(how) = use_of(index).filter(|u| u.by_itself) {
+            return (0..quantity).try_for_each(|_| self.perform(index, how));
+        }
+        if row.bucket == TEMPORARY || inventory::bucket(row.bucket).is_none() {
+            return Err(format!("item {index} stands for rewards the backend does not know"));
+        }
+        self.not_held(row)?;
+        if !row.unique {
+            let fit = add(self.a, self.k, self.offset, row.hash, quantity);
+            return if fit == quantity { Ok(()) } else { Err(format!("room for {fit} of {quantity}")) };
+        }
+        if inventory::bucket(row.bucket).is_some_and(|b| b.list == List::Account) {
+            return Err(format!("item {index} is an instance of the account's: not known where it is kept"));
+        }
+        let mut item = crate::account::new_item(self.a, self.offset, row.hash);
+        gear::make_instance_at(&mut item, self.state, level, required)?;
+        self.keep(item)
     }
-    if inventory::bucket(row.bucket).is_some_and(|b| b.list == List::Account) {
-        return Err(format!("item {} is an instance of the account's: not known where it is kept", sale.item));
+
+    /// Refuses a second one of what is held once.
+    fn not_held(&self, row: &gear::Item) -> Result<(), String> {
+        let mut everywhere = self.a.vault.iter().chain(self.a.characters[self.k].items.iter());
+        if COLLECTIONS.contains(&row.bucket) && everywhere.any(|i| i.hash == row.hash) {
+            return Err("one at a time, and there is one".to_string());
+        }
+        Ok(())
     }
-    if inventory::room(&a.characters[k].items, row.hash) < 1 {
-        return Err("no room for it".to_string());
+
+    fn buy(&mut self, sale: &Sale) -> Result<&'static gear::Item, String> {
+        self.not_held(row(sale.item)?)?;
+        for &(index, quantity) in &sale.price {
+            take(self.a, self.k, index, quantity)?;
+        }
+        self.receive(sale.item, sale.quantity, sale.level, sale.required)?;
+        row(sale.item)
     }
-    let mut item = crate::account::new_item(a, offset, row.hash);
-    gear::make_instance_at(&mut item, state, sale.level, sale.required)?;
-    // the slot opens with the first item for it, as with a drop (loot::give)
-    for f in gear::equip_flags(row).0 {
-        a.characters[k].flags.insert(f, 2);
+
+    /// Use an item of the character's: one of a stack, or an instance.
+    fn use_item(&mut self, index: usize, instance: Option<i64>) -> Result<&'static gear::Item, String> {
+        let how = use_of(index).ok_or_else(|| format!("item {index}: what using it does is not known"))?;
+        let row = row(index)?;
+        let mine = |i: &Item| i.hash == row.hash && !i.equipped && instance.is_none_or(|id| i.id == id);
+        let items = &mut self.a.characters[self.k].items;
+        let at = items.iter().position(mine).ok_or("not an item the character carries")?;
+        if how.used_up {
+            let stack = &mut items[at];
+            stack.quantity -= if how.all { stack.quantity } else { 1 };
+            if stack.quantity <= 0 {
+                items.remove(at);
+            }
+        }
+        self.perform(index, how)?;
+        Ok(row)
     }
-    a.characters[k].items.push(item);
-    Ok(row)
 }
 
 /// Put on an item the active character carries; what it wore in that slot goes back to the inventory. The client has
@@ -238,11 +357,12 @@ pub fn answer(id: u16, body: &invest::Value) -> Result<String, String> {
     let named = |r: &gear::Item| format!("{} ({})", r.name.as_deref().unwrap_or("an item"), r.hash);
     let said = crate::loot::with_active(|a, k, state, offset| {
         let mut work = a.clone();
+        let mut on = Work { a: &mut work, k, state, offset, now: invest::server_time() };
         let said = match id {
             BUY => {
                 let (vendor, n) = (int(0)?, int(1)?);
                 let sale = sale(vendor, n).ok_or_else(|| format!("vendor {vendor} has no sale {n}"))?;
-                let row = bought(&mut work, k, state, offset, sale).map_err(|e| format!("vendor {vendor} sale {n}: {e}"))?;
+                let row = on.buy(sale).map_err(|e| format!("vendor {vendor} sale {n}: {e}"))?;
                 format!("bought {} x{} of vendor {vendor} (sale {n}) for {:?}", named(row), sale.quantity, sale.price)
             }
             EQUIP => format!("wears {}", named(put_on(&mut work.characters[k], int(0)?)?)),
@@ -250,10 +370,11 @@ pub fn answer(id: u16, body: &invest::Value) -> Result<String, String> {
             ACTION => {
                 let what = member(body, 0).ok_or("a request without its item")?;
                 let part = |i: usize| member(&what, i).map(|v| v.int()).ok_or("a request without its item");
-                if part(0)? == 0 {
-                    return Err(format!("item {}, a stack: using one is not known", part(2)?));
+                let (index, instance) = (part(2)?, if part(0)? != 0 { Some(part(1)?) } else { None });
+                match instance {
+                    Some(id) if can_dismantle(index) => format!("dismantled {}", named(dismantled(&mut work, k, offset, id, index)?)),
+                    _ => format!("used {}", named(on.use_item(usize::try_from(index).map_err(|_| "no item")?, instance)?)),
                 }
-                format!("dismantled {}", named(dismantled(&mut work, k, offset, part(1)?, part(2)?)?))
             }
             _ => return Err(format!("no such request {id:#x}")),
         };
@@ -378,6 +499,52 @@ mod tests {
         });
     }
 
+    /// The Cryptarch: an engram is the price, and gear of its slot, for the class and near the level, comes out.
+    #[test]
+    fn an_engram_becomes_gear() {
+        let sales = || (0..).map_while(|n| sale(17, n).map(|s| (n, s)));
+        let (n, s) = sales().find(|(_, s)| use_of(s.item).is_some_and(|u| u.decodes) && s.price[0].0 != GLIMMER
+            && gear::items()[s.item].bucket == 8 && gear::items()[s.item].tier == Some(3)).expect("a decode");
+        player("decoder", &[(s.price[0].0, 1)], 0, || {
+            let before = crate::account::characters()[0].items.len();
+            buy(17, n).unwrap();
+            let items = crate::account::characters()[0].items.clone();
+            assert_eq!((items.len(), have(s.price[0].0), have(s.item)), (before, 0, 0));
+            let got = gear::by_hash(items.last().unwrap().hash).unwrap();
+            assert_eq!((got.slot, got.tier), (Some(8), Some(3)), "{:?}", got.name);
+            let made = items.last().unwrap().reported.clone().unwrap();
+            println!("{:?} item level {} quality {} for level {}", got.name, made.item_level, made.quality_level, made.equip_level);
+            assert!(buy(17, n).is_err());
+        });
+    }
+
+    /// Ammo Synthesis: one is used, its hidden item (717) sets the ten second timer that gives the ammo, and the next has to wait
+    /// five minutes. Another kind shares that wait.
+    #[test]
+    fn a_synthesis_sets_its_timers() {
+        player("synth", &[(716, 3), (714, 1), (733, 1)], 0, || {
+            let request = |index: i64| answer(ACTION, &Struct(vec![Some(Struct(vec![Some(Int(0)), Some(Int(0)), Some(Int(index))])), Some(Int(0))]));
+            let now = invest::server_time();
+            request(716).unwrap();
+            let timers = crate::account::characters()[0].timers.clone();
+            assert_eq!(have(716), 2);
+            assert!((299..=302).contains(&(timers[&0] - now)) && (9..=12).contains(&(timers[&2] - now)), "{timers:?}");
+            // the game is told of the ten second one, not of the wait
+            assert!((0..45).filter(|&t| gear::timer_is_simulated(t)).take(3).eq(1..4) && !gear::timer_is_simulated(0));
+            let invest::Value::Array(told) = gear::effects_value(&timers, now) else { panic!() };
+            assert_eq!(told[0], Some(Struct(vec![Some(Int(2)), Some(Int(timers[&2]))])));
+            assert_eq!(told[1], Some(Struct(vec![Some(Int(-1)), Some(Int(0))])));
+            assert!(request(716).unwrap_err().contains("again in"));
+            assert!(request(714).unwrap_err().contains("again in"));
+            assert_eq!((have(716), have(714), have(717)), (2, 1, 0), "refused: nothing used");
+            crate::account::with(|a| a.characters[0].timers.values_mut().for_each(|t| *t -= 301));
+            request(714).unwrap();
+            assert_eq!(have(714), 0);
+            assert!(request(733).unwrap_err().contains("not known") && have(733) == 1, "a use nobody knows keeps the item");
+            assert!(request(716 + 1).is_err());
+        });
+    }
+
     #[test]
     fn a_dismantled_rifle_leaves_its_parts() {
         let rifle = first(|r| r.slot == Some(2) && r.tier == Some(4) && can_dismantle(r.index));
@@ -416,17 +583,17 @@ mod tests {
                         if account { &mut a.vault } else { &mut a.characters[0].items }.push(item);
                     }
                 }
-                match bought(&mut a, 0, &state, 0, s) {
+                match (Work { a: &mut a, k: 0, state: &state, offset: 0, now: 1000 }).buy(s) {
                     Ok(_) => {
                         made += 1;
                         let kept: i32 = a.vault.iter().chain(&a.characters[0].items).filter(|i| i.hash == row.hash).map(|i| i.quantity).sum();
-                        assert!(kept >= s.quantity, "vendor {vendor} sale {n}");
+                        assert!(kept >= s.quantity || use_of(s.item).is_some_and(|u| u.by_itself), "vendor {vendor} sale {n}");
                     }
                     Err(e) => *refused.entry((row.bucket, e.split(|c: char| c.is_ascii_digit()).next().unwrap_or("").to_string())).or_insert(0) += 1,
                 }
             }
         }
         println!("{made} made; refused, by section: {refused:?}");
-        assert!(made > 8000, "{made} made; {refused:?}");
+        assert!(made > 8450, "{made} made; {refused:?}");
     }
 }

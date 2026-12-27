@@ -125,6 +125,9 @@ pub struct Character {
     pub loot: Vec<crate::loot::Pending>,
     #[serde(default)]
     pub loot_received: Vec<String>,
+    /// Until when (server time, seconds) each timer of a used item runs: its effect, or the wait before the next (crate::trade).
+    #[serde(default)]
+    pub timers: std::collections::BTreeMap<usize, i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]

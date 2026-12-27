@@ -668,6 +668,31 @@ pub fn perk_index(hash: u32) -> Option<i64> {
         .map(|i| i as i64)
 }
 
+/// Does the game simulate a timer's effect? The timers' table (investment root +0x118, second list: 8-byte rows {u32 hash, i16
+/// perk}) names a row of the perk table, with its flag at +6. 1 to 3 are the ammo of the three syntheses.
+pub fn timer_is_simulated(timer: usize) -> bool {
+    use crate::progression::{i16_at, tag, tag_array};
+    let b = tag(0x118);
+    let (n, s) = tag_array(b, 0x18);
+    if timer as i64 >= n {
+        return false;
+    }
+    let perk = i16_at(b, s + 8 * timer + 4);
+    let b = tag(0x4d8);
+    let (n, s) = tag_array(b, 8);
+    (0..n).contains(&(perk as i64)) && i16_at(b, s + 8 * perk as usize + 6) != 0
+}
+
+/// Loadout member 7 (+0x6E8, 0x808045AD: 8 x {i8 timer, i64 until}): the effects of used items that run at `now`, as 00288500
+/// lists them. The game takes them from here: the timers of the active character alone only show in the menus.
+pub fn effects_value(timers: &std::collections::BTreeMap<usize, i64>, now: i64) -> Value {
+    use Value::*;
+    let mut list: Vec<Option<Value>> = timers.iter().filter(|&(&t, &until)| until > now && timer_is_simulated(t)).take(8)
+        .map(|(&t, &until)| Some(Struct(vec![Some(Int(t as i64)), Some(Int(until))]))).collect();
+    list.resize(8, Some(Struct(vec![Some(Int(-1)), Some(Int(0))])));
+    Array(list)
+}
+
 /// The hash of a perk table row.
 pub fn perk_hash(row: u16) -> Option<u32> {
     let b = crate::progression::tag(0x4d8);

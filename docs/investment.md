@@ -867,18 +867,30 @@ bound). No separate Oodle runtime is needed. Tests: `tools/packages/test_package
 | `0x385` (901) | `0x80801777 {i8 vendor, i16 sale, i64 the client's time}` | takes the price, gives the item |
 | `0x193` (403) | `0x80801942 {i64 instance}` | wears it; what was in the slot goes back to the inventory |
 | `0x194` (404) | `0x8080189A {i64 instance}` | takes it off; refused for weapons, armour, the subclass and the Ghost |
-| `0x192` (402) | `0x80801767 {{bool instanced, i64 instance, i16 item index}, i32 action}` | dismantles it, if its action is "shard" |
+| `0x192` (402) | `0x80801767 {{bool instanced, i64 instance, i16 item index}, i32 action}` | dismantles it, if its action is "shard"; decodes an engram; without an instance, uses one of the stack |
 
 Each is answered, then the profile and the peer view are pushed. What is refused is answered alike (no failure status is known) and changes nothing.
 
 - **The sales** are the client's: a vendor definition's list at `+0x28`, 0x70 bytes each (`tools/packages/vendor_sales.py` -> `vendor_sales.tsv`, 8,773
   sales of 124 vendors): item `+0x3c`, quantity `+0x40`, price list `+0x18`, level `+0x28`. The unlock expressions at the
   start of a sale are left to the client. The level is what the item is sold at; `+0x38` replaces the character level it needs. A price is taken from the item's own section (account's or character's), as `0026d6e0` counts it.
-- **Not made:** sales whose item is in section 19 (311). They stand for a package's contents or a bounty's rewards, which the client does not name.
+- **Packages:** a sale of something performed on receipt (action `+0x49`) gives what its reward list names. 8,477 of the 8,773 sales are made. **Not made:** those whose
+  contents were the server's own (bounty rewards, faction donations and rank packages, some boxes and special engrams): the client does not name them.
 - **What a dismantle leaves** was the server's own: the amounts are from D1 Reimagined's capture of the live game (one to three items of each kind);
   an exotic gives the one shard it is known for, a common item nothing.
-- Left: using a stack (`0x192` without an instance: ammo syntheses, packages), selling (`0x387`), refunds (`0x389`), what a vendor offers this week (every
+- Left: turning in bounties (`0026ef30`), selling (`0x387`), refunds (`0x389`), what a vendor offers this week (every
   sale in the list can be bought, the client greys out some).
+
+**Using an item** (`0026ebf0`, its checks `0026e690`): the action block at definition `+0x08`: seconds `+0x00`, unlock expression `+0x08`, costs `+0x18`, rewards
+`+0x28`, name `+0x38`, item given `+0x42`, progression `+0x44`, timer `+0x46`, used up `+0x47`, whole stack `+0x48`, performed on receipt `+0x49`
+(`tools/packages/item_actions.py` -> `item_uses.tsv`, 907 items).
+
+- **Timers:** 64 x i64 in the active character (`+0x6DC0`, member 13): when each runs out, in the server's time. A synthesis is refused while its own runs (timer 0, five
+  minutes) and gives an item that starts a second one (1 to 3, ten seconds).
+- **The effect:** root `+0x118`, second list, names a perk for each timer. `00288500` lists up to eight running ones whose perk the game simulates. The server
+  has to send that list in the loadout (member 7, `+0x6E8`: {i8 timer, i64 until}); with the active character's timers alone the menu counts down and no ammo comes.
+- **An engram** (action "decode"): what came out was the server's choice and is lost. Ours takes gear of the engram's slot, tier and class, near the character's level,
+  each as likely. **It is a stand-in**, not the live game's odds.
 
 **An item's level** (`0026e3d0`, which also makes a vendor's preview): definition `+0x30` leads to {level `+0x00`, quality `+0x08`, a rule
 `+0x0c` for the character level it needs: step, add, most, fixed} (`tools/packages/item_actions.py` -> `item_levels.tsv`). The level given with a sale

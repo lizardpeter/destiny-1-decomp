@@ -356,6 +356,14 @@ def sales():
     struct.pack_into("<q", item, 0x30, 0x20)
     struct.pack_into("<i4xh2x4i", item, 0x50, 0, 5, 1, -4, 20, 0)
     assert item_actions.level(bytes(item)) == (0, 5, 1, -4, 20, 0)
+    assert item_actions.use(bytes(item)) is not None                # (timer 0, item 0: the block is all zeros)
+    synthesis = bytearray(0xa0)
+    struct.pack_into("<q", synthesis, 8, 0x20)
+    struct.pack_into("<q", synthesis, 0x28, 300)
+    struct.pack_into("<hhhbBBB", synthesis, 0x28 + 0x40, 64, 717, -1, 0, 1, 0, 0)
+    assert item_actions.use(bytes(synthesis)) == (300, 0, 717, 1, 0, 0, 0, "")
+    struct.pack_into("<hhhbBBB", synthesis, 0x28 + 0x40, -1, -1, -1, -1, 1, 0, 0)
+    assert item_actions.use(bytes(synthesis)) is None
     assert item_actions.runs([1, 2, 3, 7]) == [[1, 3], [7, 7]]
     committed = (vendor_table.INVESTMENT / "vendor_sales.tsv").read_text().splitlines()[1:]
     assert committed[0].split("\t") == vendor_sales.COLUMNS

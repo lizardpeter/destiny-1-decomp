@@ -751,6 +751,7 @@ pub fn add_character(a: &mut crate::account::Account, offset: i64, creation: Str
         lost_items: vec![],
         loot: vec![],
         loot_received: vec![],
+        timers: Default::default(),
     });
     starting_state(a, offset, a.characters.len() - 1);
     a.activity = None;
@@ -1144,7 +1145,11 @@ fn character_with_loadout(ch: &crate::account::Character, at: usize) -> Value {
         v => return v,
     };
     f.resize(at + 2, None);
-    f[at] = Some(crate::gear::loadout_value(&ch.items, level(ch).0, &character_stats(ch)));
+    let mut loadout = crate::gear::loadout_value(&ch.items, level(ch).0, &character_stats(ch));
+    if let Value::Struct(m) = &mut loadout {
+        m[7] = Some(crate::gear::effects_value(&ch.timers, server_time()));
+    }
+    f[at] = Some(loadout);
     // next member: 0x80801923 {f32 progress, i32 grimoire, i16}
     f[at + 1] = Some(level_value(ch));
     Value::Struct(f)
@@ -1157,7 +1162,7 @@ fn character_stats(ch: &crate::account::Character) -> Vec<(i8, i32)> {
 
 /// The character's level (the level progression's record walked through its steps, 0x274AF0)
 /// and the progress towards the next level (0..1).
-fn level(ch: &crate::account::Character) -> (i64, f32) {
+pub(crate) fn level(ch: &crate::account::Character) -> (i64, f32) {
     let defs = crate::progression::definitions();
     let Some(r) = ch.records.iter().find(|r| r.progression == defs.level_progression) else { return (0, 0.0) };
     let (done, left, next, _) = crate::progression::walk_steps(defs.progression(r.progression), r.total);
@@ -1282,6 +1287,11 @@ pub fn profile_baseline() -> FamilyUpdate {
         c[5] = Some(crate::gear::equipment_value(&ch.items));
         // member 10 (+0x3E90): what lies in the world for the character
         c[10] = Some(crate::loot::records_value(&ch.loot));
+        // member 13 (+0x6DC0, 64 x i64): until when each effect of a used item lasts (crate::trade; 0026ebf0 sets them,
+        // 0026e690 refuses the next use before then)
+        if !ch.timers.is_empty() {
+            c[13] = Some(Array((0..64).map(|t| Some(Int(ch.timers.get(&t).copied().unwrap_or(0)))).collect()));
+        }
         // member 3: the character's inventory (every item it carries)
         c[3] = Some(crate::gear::inventory_value(&ch.items, &ch.lost_items));
         // member 8 (+0x3660, 0x808047A7): the character's progressions, {7-bit count, up to
@@ -1734,6 +1744,7 @@ mod tests {
                 lost_items: vec![],
                 loot: vec![],
                 loot_received: vec![],
+                timers: Default::default(),
             };
             crate::account::with(|a| {
                 a.characters = vec![make(71, 346000), make(72, 900)];

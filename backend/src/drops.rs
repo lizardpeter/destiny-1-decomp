@@ -95,23 +95,58 @@ pub fn activity_level(activity: i32) -> Option<i32> {
     .copied()
 }
 
-/// The items a character of `class` (0 Titan, 1 Hunter, 2 Warlock) may get at an activity of
-/// `level`, each with the source nearest that level.
-pub fn candidates(class: i64, level: i32) -> Vec<(u32, Source)> {
+/// The gear a character of `class` (0 Titan, 1 Hunter, 2 Warlock) can use in these slots and tiers, each item with its source
+/// nearest `level`.
+fn gear_near(class: i64, level: i32, slots: &[u8], tiers: std::ops::RangeInclusive<u8>) -> Vec<(u32, Source)> {
     let class = ["titan", "hunter", "warlock"].get(class as usize).copied();
     let mut out: Vec<(u32, Source)> = items()
         .iter()
-        .filter(|it| it.slot.is_some_and(|s| GEAR_SLOTS.contains(&s)) && it.talent_grid.is_some())
-        .filter(|it| it.tier.is_some_and(|t| (2..=4).contains(&t)))
+        .filter(|it| it.slot.is_some_and(|s| slots.contains(&s)) && it.talent_grid.is_some())
+        .filter(|it| it.tier.is_some_and(|t| tiers.contains(&t)))
         .filter(|it| it.class.is_none() || it.class.as_deref() == class)
-        .filter_map(|it| {
-            let s = sources().get(&it.hash)?.iter().filter(|s| (s.level - level).abs() <= LEVEL_SPREAD)
-                .min_by_key(|s| ((s.level - level).abs(), -s.level))?;
-            Some((it.hash, *s))
-        })
+        .filter_map(|it| Some((it.hash, *sources().get(&it.hash)?.iter().min_by_key(|s| ((s.level - level).abs(), -s.level))?)))
         .collect();
     out.sort_by_key(|(h, _)| *h);
     out
+}
+
+/// The items a character of `class` may get at an activity of `level`.
+pub fn candidates(class: i64, level: i32) -> Vec<(u32, Source)> {
+    let mut out = gear_near(class, level, &GEAR_SLOTS, 2..=4);
+    out.retain(|(_, s)| (s.level - level).abs() <= LEVEL_SPREAD);
+    out
+}
+
+/// An item made of a source: its level, a quality in its range, its required level.
+fn made(a: &mut crate::account::Account, offset: i64, (hash, source): (u32, Source), unlocks: &dyn crate::progression::UnlockState,
+        rng: &mut u32) -> Result<crate::account::Item, String> {
+    let mut item = crate::account::new_item(a, offset, hash);
+    crate::gear::make_instance(&mut item, unlocks)?;
+    let (q0, q1) = source.quality;
+    let quality = q0 + ((next(rng) as i64 * (q1 - q0 + 1).max(1) as i64) >> 16) as i32;
+    let rep = item.reported.get_or_insert_default();
+    (rep.item_level, rep.quality_level, rep.equip_level) = (source.level, quality, source.required.0);
+    Ok(item)
+}
+
+/// What an engram decodes into. The outcome was the server's; which items is a **placeholder** like a completion's drop: with equal
+/// weight among the gear of the engram's slot and tier the character's class can use, at the sources nearest its level (none far
+/// above it: LEVEL_SPREAD). None: there is no such item.
+pub fn decoded(a: &mut crate::account::Account, offset: i64, character: usize, (slot, tier): (u8, u8), level: i32,
+               unlocks: &dyn crate::progression::UnlockState, rng: &mut u32) -> Result<Option<crate::account::Item>, String> {
+    let class = crate::invest::creation_class(&a.characters[character].creation);
+    let mut pool = gear_near(class, level, &[slot], tier..=tier);
+    // what it can wear soon, when there is any
+    if pool.iter().any(|(_, s)| s.required.0 <= level + LEVEL_SPREAD) {
+        pool.retain(|(_, s)| s.required.0 <= level + LEVEL_SPREAD);
+    }
+    let nearest = pool.iter().map(|(_, s)| (s.level - level).abs()).min().unwrap_or(0);
+    pool.retain(|(_, s)| (s.level - level).abs() <= nearest + LEVEL_SPREAD);
+    if pool.is_empty() {
+        return Ok(None);
+    }
+    let pick = pool[(next(rng) as usize * pool.len()) >> 16];
+    made(a, offset, pick, unlocks, rng).map(Some)
 }
 
 fn next(rng: &mut u32) -> u32 {
@@ -154,14 +189,7 @@ pub fn completion_drop(
         tracing::info!("drops: item {hash} not made: bucket {bucket:?} and Lost Items full");
         return Ok(None);
     };
-    let mut item = crate::account::new_item(a, offset, hash);
-    crate::gear::make_instance(&mut item, unlocks)?;
-    let (q0, q1) = source.quality;
-    let quality = q0 + ((next(rng) as i64 * (q1 - q0 + 1).max(1) as i64) >> 16) as i32;
-    let rep = item.reported.get_or_insert_with(Default::default);
-    rep.item_level = source.level;
-    rep.quality_level = quality;
-    rep.equip_level = source.required.0;
+    let item = made(a, offset, (hash, source), unlocks, rng)?;
     Ok(Some((item, place)))
 }
 
