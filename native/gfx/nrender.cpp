@@ -418,8 +418,7 @@ struct Renderer {
         VkIndexType itype = VK_INDEX_TYPE_UINT16;
         uint32_t slot_words[32]{};  // push constants: each stage's texture slots (recompile.h)
         bool words_set = false;     // (all of them, once, in this command buffer)
-        uint32_t cb_valid = 0;      // constant bindings set (bit stage * 16 + slot)
-        Bound::Cb cb[2][16]{};
+        VkPipeline cb_pipe = VK_NULL_HANDLE;  // the pipeline whose constants were last pushed
     };
     // What one recording (a submission's command buffer) is in the middle of: the main
     // recorder serves the submitting thread; others record lists on the engine's threads.
@@ -3690,7 +3689,7 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
     const VkCommandBuffer cmd = R.cmd;
     const uint64_t t0 = L.run.clock();
     const uint32_t cbs = b.due_cb & b.p->cb_read;
-    const unsigned what = b.due | (cbs ? kBindConstants : 0u);
+    const unsigned what = b.due | (cbs || b.cb_pipe != b.pipe ? kBindConstants : 0u);
     b.due = 0, b.due_cb &= ~cbs;
     ++L.run.binds;
     if (what & kBindStreams) {
@@ -3736,14 +3735,15 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
         // uniform buffers pushed with the pipeline layout (set 1): each the range bound of the game's own
         // constant memory, read in place (the engine allocates constants in kConstChunk chunks and nothing it
         // binds lies past its chunk; ctx_alloc aligns them for uniform buffers); none bound reads zeros
+        // All the pipeline reads go with every change and every pipeline: Intel's driver (Arc, 101.9261) seems to lose
+        // the ones a push leaves out, which the spec keeps (B0366: every text but the frame's first drawn as boxes).
         VkDescriptorBufferInfo bi[32];
         VkWriteDescriptorSet w[32];
         uint32_t n = 0;
-        for (uint32_t sm = cbs; sm; sm &= sm - 1) {
+        b.cb_pipe = b.pipe;
+        for (uint32_t sm = b.p->cb_read; sm; sm &= sm - 1) {
             const uint32_t i = __builtin_ctz(sm);
             const Bound::Cb& c = d.cb[i >> 4][i & 15];
-            Bound::Cb& was = b.cb[i >> 4][i & 15];
-            if ((b.cb_valid >> i & 1) && was.addr == c.addr && was.size == c.size) continue;
             const uint32_t size = std::min<uint32_t>(std::max(16u, (c.size + 15) & ~15u), gcn::kConstBufferBytes);
             bi[n] = {cb_zero.buf, 0, size};
             if (c.addr >= 0x10000) {
@@ -3764,7 +3764,6 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
             w[n].dstBinding = i, w[n].descriptorCount = 1;
             w[n].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, w[n].pBufferInfo = &bi[n];
             ++n;
-            was = c, b.cb_valid |= 1u << i;
         }
         if (n) vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, gcn::kConstBufferSet, n, w);
     }

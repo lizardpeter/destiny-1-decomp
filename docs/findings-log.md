@@ -3001,4 +3001,6 @@ The slots (slot, offset, functions):
 - **The statistics' draw times were wrong** since 1c6abb9c: one draw in 64 was timed and multiplied by 64, but always a list's first, the dearest. The
   first log says 80 us a state binding where the engine-side timer has 5 us for the whole draw. The draw timed is a random one now.
 - In the world: 366 draws a frame, 3 ms of recording, 50 to 68 fps with the check running and 115 to 117 without it (1920x1080, a black scene).
-- The text drawn as boxes is still there (character screen): every string whole or not at all. Not found yet.
+- **The text drawn as boxes** (B0366): every string whole or not at all, and only the class name right. In a frame of ours that string is the one
+  pushed with pixel constant 13, the atlas's size; the later ones push their colour alone. Each push names every constant the pipeline reads now.
+  To be confirmed on the Arc: software rendering never showed it.
