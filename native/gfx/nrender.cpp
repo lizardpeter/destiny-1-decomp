@@ -1485,7 +1485,7 @@ uint64_t Renderer::constant_memory(void* base, uint64_t size) {
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(ctx.device, cmem_buf, &req);
     const uint32_t bits = req.memoryTypeBits & hp.memoryTypeBits;
-    uint32_t type = find_memory_type(ctx, bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    uint32_t type = heap.import_type(bits);  // (B0368)
     if (type == UINT32_MAX) {
         vkDestroyBuffer(ctx.device, cmem_buf, nullptr), cmem_buf = VK_NULL_HANDLE;
         return refuse("no host-coherent memory type for it");
@@ -3166,9 +3166,9 @@ struct Renderer::ListScope {
         tr = &R;
         relock();
         if (R.cur == UINT32_MAX) {  // the list's first segment: its command buffer
+            g.retire_completed();  // (before the number is given: with the GPU idle it says everything up to the last one is done: B0369)
             R.submit_no = ++g.submit_seq;
             ++g.st.submits;
-            g.retire_completed();
             g.begin_record();
             while (R.cur == UINT32_MAX) {  // every slot is recorded and waiting for the queue thread
                 const uint64_t t = now_ns();

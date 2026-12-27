@@ -3006,6 +3006,9 @@ The slots (slot, offset, functions):
   Confirmed on the Arc; software rendering never showed it.
 - **Models and textures flicker there** (B0368, open). The owner saw the same after being asked to turn the late latch off (the log does not say how it was set). The newest validation layers run here, unlike 1.3.275: Ubuntu's
   1.4.321 package unpacked beside the system's (`VK_LAYER_PATH`, `LD_LIBRARY_PATH`) finds no synchronization hazard on the character screen.
+  The Arc fixes of October (exact arithmetic, invariant positions, no comparison samplers) are all still in the shaders. New since then:
+  the constant memory read in place. It was imported as the first coherent memory type, 1 there, not by the choice the other
+  allocations use; a host-cached one is preferred now, and the log lists every type and the one taken. Not confirmed on the Arc.
 
 ## 2026-12-27: D1 Reimagined's newer scripts (P0216)
 

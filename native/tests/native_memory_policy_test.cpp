@@ -9,6 +9,11 @@ int main(){
     auto o=memory_type_order(31,flags,5,6,1);
     check(o.count==3&&o.indices[0]==3&&o.indices[1]==2&&o.indices[2]==4);
     check(memory_type_order(3,flags,5,6,1).count==0);
+    // the game's own memory on an integrated GPU (device-local; + visible, coherent; + cached): the cached type, though it is
+    // the last (B0368); the other where the driver does not take the memory as cached
+    const uint32_t laptop[]={1,7,15};
+    check(memory_type_order(7,laptop,3,6,8).indices[0]==2);
+    check(memory_type_order(3,laptop,3,6,8).indices[0]==1);
     std::mt19937 rng(0xD10133);
     for(unsigned it=0;it<100000;++it){
         uint32_t f[32]; for(auto& v:f)v=rng()&31;

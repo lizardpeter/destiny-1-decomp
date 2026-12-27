@@ -6,6 +6,7 @@
 
 #include "native_memory_policy.h"
 
+namespace d1 { void log(const char* fmt, ...); }
 namespace d1::nb {
 using namespace d1::vk;
 
@@ -40,6 +41,21 @@ VkDeviceMemory GpuMemory::allocate(VkMemoryRequirements req, VkMemoryPropertyFla
         }
     }
     return VK_NULL_HANDLE;
+}
+
+uint32_t GpuMemory::import_type(uint32_t bits) const {
+    const auto& props = ctx_->memory;
+    uint32_t flags[32]{};
+    for (uint32_t i = 0; i < props.memoryTypeCount; ++i) flags[i] = props.memoryTypes[i].propertyFlags;
+    const auto order = ng::memory_type_order(bits, flags, props.memoryTypeCount,
+                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    const uint32_t type = order.count ? order.indices[0] : UINT32_MAX;
+    for (uint32_t i = 0; i < props.memoryTypeCount; ++i)
+        log("native renderer: memory type %u (heap %u):%s%s%s%s%s%s", i, props.memoryTypes[i].heapIndex,
+            flags[i] & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? " device-local" : "", flags[i] & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT ? " host-visible" : "",
+            flags[i] & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ? " coherent" : "", flags[i] & VK_MEMORY_PROPERTY_HOST_CACHED_BIT ? " cached" : "",
+            bits >> i & 1 ? " | takes the game's memory" : "", i == type ? ", used for it" : "");
+    return type;
 }
 
 Alloc GpuMemory::image_memory(VkMemoryRequirements req, VkImage image, bool requires_dedicated, bool prefers_dedicated) {
