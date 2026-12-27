@@ -3003,7 +3003,9 @@ The slots (slot, offset, functions):
 - In the world: 366 draws a frame, 3 ms of recording, 50 to 68 fps with the check running and 115 to 117 without it (1920x1080, a black scene).
 - **The text drawn as boxes** (B0366): every string whole or not at all, and only the class name right. In a frame of ours that string is the one
   pushed with pixel constant 13, the atlas's size; the later ones push their colour alone. Each push names every constant the pipeline reads now.
-  To be confirmed on the Arc: software rendering never showed it.
+  Confirmed on the Arc; software rendering never showed it.
+- **Models and textures flicker there** (B0368, open). The owner saw the same after being asked to turn the late latch off (the log does not say how it was set). The newest validation layers run here, unlike 1.3.275: Ubuntu's
+  1.4.321 package unpacked beside the system's (`VK_LAYER_PATH`, `LD_LIBRARY_PATH`) finds no synchronization hazard on the character screen.
 
 ## 2026-12-27: D1 Reimagined's newer scripts (P0216)
 

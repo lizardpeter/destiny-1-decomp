@@ -809,7 +809,8 @@ pub fn loadout_value(items: &[crate::account::Item], level: i64, stats: &[(i8, i
         .map(|e| {
             let (id, index) = e.map_or((0, -1), |(id, it)| (id, it.index));
             let item = e.map(|(_, it)| it);
-            let pattern = item.and_then(|it| it.pattern).unwrap_or(0);
+            // (an empty entry names none: record 0 is the Ghost, which an unarmed Guardian then held as a weapon: B0367)
+            let pattern = item.map_or(-1, |it| it.pattern.unwrap_or(0));
             // member 3 (@0xC): the item's base gear index (0x54C5B0 table: the definition
             // arrangement's base). 0x54DFF0 resolves its parts (weapon / armor models) from it into
             // the player's per-slot part handles (player record +0x9C8); member 4 (@0xE, 7 x
@@ -1030,6 +1031,17 @@ pub fn inventory_value(items: &[crate::account::Item], lost: &[crate::account::I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Guardian without weapons has none: object record 0 is the Ghost (B0367: it stayed in the hand).
+    #[test]
+    fn an_empty_slot_names_no_object() {
+        let Value::Struct(m) = loadout_value(&[], 1, &[]) else { panic!() };
+        let Some(Value::Array(entries)) = &m[6] else { panic!() };
+        for e in entries {
+            let Some(Value::Struct(e)) = e else { panic!() };
+            assert_eq!([&e[0], &e[1], &e[2]].map(|v| v.as_ref().unwrap().int()), [0, -1, -1]);
+        }
+    }
 
     #[test]
     fn item_table_from_the_packages() {

@@ -418,7 +418,11 @@ struct Renderer {
         VkIndexType itype = VK_INDEX_TYPE_UINT16;
         uint32_t slot_words[32]{};  // push constants: each stage's texture slots (recompile.h)
         bool words_set = false;     // (all of them, once, in this command buffer)
-        VkPipeline cb_pipe = VK_NULL_HANDLE;  // the pipeline whose constants were last pushed
+        VkPipeline cb_pipe = VK_NULL_HANDLE;  // the pipeline all of this was last bound for
+        void bind_streams(VkCommandBuffer cmd) const {  // (each run of consecutive slots in one call)
+            for (uint32_t m = vmask, s = 0, n; m; m &= ~(((1u << n) - 1) << s))
+                s = __builtin_ctz(m), n = __builtin_ctz(~(m >> s)), vkCmdBindVertexBuffers2(cmd, s, n, vb + s, voff + s, vsize + s, nullptr);
+        }
     };
     // What one recording (a submission's command buffer) is in the middle of: the main
     // recorder serves the submitting thread; others record lists on the engine's threads.
@@ -3688,8 +3692,12 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
     DrawState& b = R.dstate;
     const VkCommandBuffer cmd = R.cmd;
     const uint64_t t0 = L.run.clock();
+    // A pipeline is given all it reads, and a kind of state that changes goes whole: Intel's driver (Arc, 101.9261) has
+    // been seen to lose what a partial push leaves out, which the spec keeps (B0366, B0368).
+    const bool fresh = b.cb_pipe != b.pipe;
+    if (fresh) b.cb_pipe = b.pipe, b.dyn_key = ~0ull, b.dynamic = {}, b.vp = {}, b.sc = {}, b.ib = VK_NULL_HANDLE, b.words_set = false;
     const uint32_t cbs = b.due_cb & b.p->cb_read;
-    const unsigned what = b.due | (cbs || b.cb_pipe != b.pipe ? kBindConstants : 0u);
+    const unsigned what = b.due | (fresh ? kBindAll : cbs ? kBindConstants : 0u);
     b.due = 0, b.due_cb &= ~cbs;
     ++L.run.binds;
     if (what & kBindStreams) {
@@ -3706,21 +3714,15 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
             size[i] = std::min<uint64_t>(uint64_t(std::max(v.records, 1u)) * v.stride, v.buffer.size - v.offset);
             m |= 1u << i;
         }
-        uint32_t changed = m;
-        for (uint32_t c = m & b.vmask; c; c &= c - 1)
-            if (const uint32_t k = __builtin_ctz(c); b.vb[k] == vb[k] && b.voff[k] == off[k] && b.vsize[k] == size[k]) changed &= ~(1u << k);
-        while (changed) {  // (each run of consecutive slots in one call)
-            const uint32_t s0 = __builtin_ctz(changed);
-            uint32_t e = s0 + 1;
-            while (e < 16 && (changed >> e & 1)) ++e;
-            vkCmdBindVertexBuffers2(cmd, s0, e - s0, &vb[s0], &off[s0], &size[s0], nullptr);
-            for (uint32_t k = s0; k < e; ++k) {
-                if (lt_on) lt_ref(vb[k], off[k]);
-                b.vb[k] = vb[k], b.voff[k] = off[k], b.vsize[k] = size[k];
-            }
-            changed &= ~(((1u << e) - 1) & ~((1u << s0) - 1));
+        bool changed = fresh || (m & ~b.vmask);
+        for (uint32_t c = m; c; c &= c - 1) {
+            const uint32_t k = __builtin_ctz(c);
+            changed |= b.vb[k] != vb[k] || b.voff[k] != off[k] || b.vsize[k] != size[k];
+            b.vb[k] = vb[k], b.voff[k] = off[k], b.vsize[k] = size[k];
+            if (lt_on) lt_ref(vb[k], off[k]);
         }
         b.vmask = (b.vmask & ~b.due_vb) | m, b.due_vb = 0;
+        if (changed) b.bind_streams(cmd);
     }
     if ((what & kBindIndex) && (d.ready >> 16 & 1)) {
         const VkBuffer ib = VkBuffer(d.index.buffer.buffer);
@@ -3735,12 +3737,9 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
         // uniform buffers pushed with the pipeline layout (set 1): each the range bound of the game's own
         // constant memory, read in place (the engine allocates constants in kConstChunk chunks and nothing it
         // binds lies past its chunk; ctx_alloc aligns them for uniform buffers); none bound reads zeros
-        // All the pipeline reads go with every change and every pipeline: Intel's driver (Arc, 101.9261) seems to lose
-        // the ones a push leaves out, which the spec keeps (B0366: every text but the frame's first drawn as boxes).
         VkDescriptorBufferInfo bi[32];
         VkWriteDescriptorSet w[32];
         uint32_t n = 0;
-        b.cb_pipe = b.pipe;
         for (uint32_t sm = b.p->cb_read; sm; sm &= sm - 1) {
             const uint32_t i = __builtin_ctz(sm);
             const Bound::Cb& c = d.cb[i >> 4][i & 15];
@@ -3771,15 +3770,15 @@ void Renderer::emit(ListRecording& L, const Bound& d) {
         // per slot: the texture's bindless view | its sampler << 16, the sampler forced to nearest filtering
         // when a texture it reads (as the bound pipeline's shader pairs them) cannot be filtered
         // (only the words the pipeline's shaders read: another's are worked out when it is bound)
-        uint32_t lo = 32, hi = 0;  // (the words that changed)
+        bool changed = !b.words_set;
         for (uint32_t m = b.words_set ? b.p->words_read : ~0u; m; m &= m - 1) {
             const uint32_t k = __builtin_ctz(m), s = k >> 4, i = k & 15;
             const uint32_t nearest = b.p->sampler_textures[k] & d.tex_mask[s] & ~d.tex_filter_mask[s];
             const uint32_t word = d.tex_view[s][i] | uint32_t(nearest ? d.smp_near[s][i] : d.smp_lin[s][i]) << 16;
-            if (word != b.slot_words[k]) b.slot_words[k] = word, lo = std::min(lo, k), hi = k + 1;
+            changed |= word != b.slot_words[k], b.slot_words[k] = word;
         }
-        if (!b.words_set) lo = 0, hi = 32, b.words_set = true;
-        if (lo < hi) vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, lo * 4, (hi - lo) * 4, b.slot_words + lo);
+        b.words_set = true;
+        if (changed) vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof b.slot_words, b.slot_words);
     }
     if (what & kBindFixed) {
         // the render state pipelines leave dynamic (VK_EXT_graphics_pipeline_library parts), for the pass's depth target
@@ -3855,6 +3854,7 @@ bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall& call)
     emit(L, d);
     t0 = r.clock();
     const Pipeline* const p = b.p;
+    bool own = false;  // (a stream of the draw's own)
     for (uint32_t m = p->vertex_slots & (call.inline_data ? ~0u : ~b.vmask); m; m &= m - 1) {
         const uint32_t slot = __builtin_ctz(m);
         const VertexStream& v = d.vb[slot];
@@ -3873,10 +3873,9 @@ bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall& call)
             if ((off = rec_ring(r, size, 16)) == UINT64_MAX) return skip("ring full");
             std::memset(ring.map + off, 0, size);
         }
-        const VkDeviceSize sz = std::max<uint64_t>(size, 16);
-        vkCmdBindVertexBuffers2(cmd, slot, 1, &ring.buf, &off, &sz, nullptr);
-        b.vb[slot] = ring.buf, b.voff[slot] = off, b.vsize[slot] = sz, b.vmask |= 1u << slot;
+        b.vb[slot] = ring.buf, b.voff[slot] = off, b.vsize[slot] = std::max<uint64_t>(size, 16), b.vmask |= 1u << slot, own = true;
     }
+    if (own) b.bind_streams(cmd);
     // indices: the bound index buffer's own; a quad list without one (draw_quads) through the fixed quad index
     // buffer (quad q: vertices 4q, 4q+1, 4q+2, 4q, 4q+2, 4q+3), from its first vertex
     uint32_t count = call.count, first_index = 0;
