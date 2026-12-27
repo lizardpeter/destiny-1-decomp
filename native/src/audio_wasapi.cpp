@@ -1,9 +1,9 @@
 // The sound device on Windows: WASAPI in shared mode, driven by the engine's event.
 //
-// Windows' audio engine mixes in periods, 10 ms by default. A 48 kHz device gets the shortest period its driver has
-// (IAudioClient3, Windows 10: down to 128 samples, 2.7 ms), with other programs still heard. What is kept in its
-// buffer: DeviceBuffer (audio_schedule.h). A device at another rate, or one IAudioClient3 refuses, is opened at the default period with the
-// engine's converter. The thread is under MMCSS, so a busy game doesn't hold it up.
+// Windows' audio engine mixes in periods, 10 ms by default. The device gets the shortest period its driver has
+// (IAudioClient3, Windows 10: down to 128 samples, 2.7 ms at 48 kHz), with other programs still heard. That is only given at
+// the device's own rate: the game's 48 kHz is brought to it here (pc_resample.h). What is kept in its buffer: DeviceBuffer
+// (audio_schedule.h). A device IAudioClient3 refuses is opened at the default period with the engine's converter. The thread is under MMCSS, so a busy game doesn't hold it up.
 #include "audio_device.h"
 
 #include "wasapi.h"
@@ -18,6 +18,7 @@
 #include "audio_schedule.h"
 #include "port.h"
 #include "pc_audio.h"
+#include "pc_resample.h"
 
 namespace d1::audio {
 namespace {
@@ -54,7 +55,8 @@ struct Stream {
     Com<IMMDevice> device;
     Com<IAudioClient> client;
     Com<IAudioRenderClient> render;
-    uint32_t channels = 0, period = 0, buffer = 0;
+    uint32_t channels = 0, period = 0, buffer = 0, rate = kRate;  // (in the stream's samples, at its rate)
+    Resampler resampler;                                          // when that isn't the game's
     DeviceBuffer own;
     double woken = 0;
     bool watching = false;
@@ -63,7 +65,11 @@ struct Stream {
         if (watching) devices->UnregisterEndpointNotificationCallback(&g_changes);
     }
 
-    // The shortest period of a 48 kHz device.
+    // `n` samples of the stream's as the game's.
+    uint32_t of_the_game(uint32_t n) const { return uint32_t((uint64_t(n) * kRate + rate - 1) / rate); }
+    void kept() { g_buffered = of_the_game(own.keep()) + (rate == kRate ? 0 : uint32_t(resampler.delay())); }
+
+    // The device's shortest period, at its own rate.
     bool open_short_period(const WAVEFORMATEXTENSIBLE& f) {
         Com<IAudioClient3> c;
         if (FAILED(device->Activate(__uuidof(IAudioClient3), CLSCTX_ALL, nullptr, c.out()))) return false;
@@ -112,7 +118,7 @@ struct Stream {
         WAVEFORMATEX* mix = nullptr;
         if (FAILED(r = ask->GetMixFormat(&mix))) return failed("no mix format", r);
         channels = mix->nChannels;
-        const uint32_t rate = mix->nSamplesPerSec;
+        const uint32_t own_rate = mix->nSamplesPerSec;
         DWORD mask = mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE ? reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mix)->dwChannelMask : 0;
         CoTaskMemFree(mix);
         // The layouts the mix knows; any other gets stereo, placed by the engine's converter.
@@ -123,9 +129,11 @@ struct Stream {
         };
         const bool known = is(1, 4, 4) || is(2, 3, 3) || is(4, 0x33, 0x603) || is(6, 0x3f, 0x60f) || is(8, 0x63f, 0x63f);
         if (!known) channels = 2, mask = 3;
-        const WAVEFORMATEXTENSIBLE f = float_format(kRate, channels, mask);
-        const bool shortest = known && rate == kRate && open_short_period(f);
-        if (!shortest && !open_converted(f, r)) return failed("the stream can't be opened", r);
+        const bool shortest = known && (own_rate == kRate || Resampler::takes(kRate, own_rate)) &&
+                              open_short_period(float_format(own_rate, channels, mask));
+        if (!shortest && !open_converted(float_format(kRate, channels, mask), r)) return failed("the stream can't be opened", r);
+        rate = shortest ? own_rate : kRate;
+        if (rate != kRate) resampler.set(kRate, rate, channels);
         if (FAILED(r = client->GetBufferSize(&buffer))) return failed("no buffer", r);
         if (FAILED(r = client->SetEventHandle(g_event))) return failed("no event", r);
         if (FAILED(r = client->GetService(__uuidof(IAudioRenderClient), render.out()))) return failed("no render client", r);
@@ -136,10 +144,10 @@ struct Stream {
             SUCCEEDED(session->QueryInterface(__uuidof(IAudioSessionControl2), session2.out())))
             session2->SetDuckingPreference(TRUE);
         char driver[64];
-        std::snprintf(driver, sizeof driver, "WASAPI%s, %u Hz", shortest ? ", shortest period" : "", rate);
-        own.set(period, buffer, known && rate == kRate);
-        g_buffered = own.keep();
-        out = {channels, period, device_name(device.p), driver};
+        std::snprintf(driver, sizeof driver, "WASAPI%s, %u Hz", shortest ? ", shortest period" : "", own_rate);
+        own.set(period, buffer, shortest || (known && own_rate == kRate), rate);
+        kept();
+        out = {channels, of_the_game(period), device_name(device.p), driver};
         return true;
     }
 
@@ -148,17 +156,18 @@ struct Stream {
         UINT32 held;
         if (FAILED(client->GetCurrentPadding(&held))) return false;
         const double now = now_ms();
-        if (const auto change = own.woke(now - woken, kRate / 1000., held)) {
-            g_buffered = own.keep();
+        if (const auto change = own.woke(now - woken, rate / 1000., held)) {
+            kept();
             log(change == DeviceBuffer::kLess ? "audio: the device is punctual; %.1f ms kept in it now" : "audio: the device came up short; %.1f ms kept in it now",
-                own.keep() * 1000. / kRate);
+                own.keep() * 1000. / rate);
         }
         woken = now;
         if (held >= own.keep()) return true;
         const uint32_t n = own.keep() - held;
         BYTE* p;
         if (FAILED(render->GetBuffer(n, &p))) return false;
-        take(reinterpret_cast<float*>(p), n, channels);
+        if (rate == kRate) take(reinterpret_cast<float*>(p), n, channels);
+        else resampler.fill(reinterpret_cast<float*>(p), n, take);
         return SUCCEEDED(render->ReleaseBuffer(n, 0));
     }
 };

@@ -67,10 +67,10 @@ private:
 // that then comes too late adds one again, for good.
 class DeviceBuffer {
 public:
-    // room: the buffer's size. steady: the device takes whole periods (no converter between).
-    void set(uint32_t period, uint32_t room, bool steady) {
+    // room: the buffer's size. steady: the device takes whole periods (no converter of Windows' between).
+    void set(uint32_t period, uint32_t room, bool steady, uint32_t rate = 48000) {
         period_ = std::max(period, 1u), room_ = room;
-        least_ = std::max((240 + period_ - 1) / period_, steady ? 1u : 2u) * period_;
+        least_ = std::max((rate / 200 + period_ - 1) / period_, steady ? 1u : 2u) * period_;
         keep_ = std::min(room, std::max(least_, 2 * period_));
         settling_ = true, calm_ = 0, wakes_ = 0;
     }

@@ -60,9 +60,10 @@ is on the PC audio device (P0085, `pc_audio.h`, `native_audio.cpp`, `audio_devic
   call are retired with it.
 - **Speaker order.** The mixer writes 7.1 as L R C LFE, back L R, side L R (`00f135e0`; the default speaker angles in
   `00eed100` show mask bits 0x600 are the sides). The former port had back and side swapped.
-- **Device.** Windows: WASAPI directly (`audio_wasapi.cpp`): shared mode, event-driven, the thread under MMCSS. A 48 kHz
-  device gets the shortest period its driver has (IAudioClient3; 2.7 ms at best, 10 ms is usual), any other the
-  system's converter at the default period. The stream moves when the default device changes. Elsewhere: SDL.
+- **Device.** Windows: WASAPI directly (`audio_wasapi.cpp`): shared mode, event-driven, the thread under MMCSS. The
+  device gets the shortest period its driver has (IAudioClient3; 2.7 ms at best, 10 ms is usual), which Windows gives only at the
+  device's own rate: one that isn't at 48 kHz has the game's mix brought to its rate here (`pc_resample.h`, 0.4 to 0.7 ms of
+  delay). A device that refuses gets the system's converter at the default period. The stream moves when the default device changes. Elsewhere: SDL.
 - **Delay** (`audio_schedule.h`). A sound the game starts is in Wwise's next frame, from its front. A frame is 256 samples (5.3 ms;
   P0144, `wwise/frame_size.h`); on the console 1024, a constant in 25 of Wwise's functions. It is begun as late as it can be: the
   device takes its periods at even times, so the time it will come up short is known, and the mix starts that much earlier: the

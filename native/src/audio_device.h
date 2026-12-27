@@ -8,14 +8,14 @@ namespace d1::audio {
 
 struct Device {
     uint32_t channels;  // 1, 2, 4, 6 or 8, in the order of WAVEFORMATEXTENSIBLE's mask
-    uint32_t period;    // samples asked for at a time
+    uint32_t period;    // samples asked for at a time (at 48 kHz, whatever the device's own rate)
     std::string name, driver;
 };
 using Take = void (*)(float* out, uint32_t frames, uint32_t channels);
 
 bool device_open(Take take, Device& out, std::string& why);  // why: what failed
 bool device_running();                                       // false once it is gone or no longer the default
-uint32_t device_buffered();                                  // samples the device keeps of its own, now
+uint32_t device_buffered();                                  // samples the device keeps of its own, now (at 48 kHz)
 void device_close();
 void mixer_thread_priority();  // the calling thread is the one that makes the sound
 

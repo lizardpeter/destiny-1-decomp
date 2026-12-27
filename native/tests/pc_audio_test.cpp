@@ -1,12 +1,13 @@
 // The audio output's streams and mix (pc_audio_mix.h): samples pass in order whatever the block sizes, streams
 // add up, layouts fold onto fewer speakers, and a closed stream plays out. When a mix begins (audio_schedule.h): in time, and no
-// earlier than that takes.
+// earlier than that takes. The device's own rate (pc_resample.h): tones come through as they are, whatever is asked at a time.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
 #include "audio_schedule.h"
 #include "pc_audio_mix.h"
+#include "pc_resample.h"
 
 using d1::audio::DeviceBuffer;
 using d1::audio::Mix;
@@ -241,7 +242,53 @@ static void device_buffer() {
     CHECK(b.woke(10, 48, 960) == B::kMore);  // woken before the device took anything
 }
 
+// Tones at the device's rate: how loud they come out, and everything else that does (in dB below).
+static void rates() {
+    using d1::audio::Resampler;
+    CHECK(!Resampler::takes(48000, 22050) && !Resampler::takes(48000, 44101));
+    for (const uint32_t to : {44100u, 88200u, 96000u, 176400u, 192000u, 384000u}) {
+        CHECK(Resampler::takes(48000, to));
+        for (const double hz : {50., 1000., 9000., 16000., 20000.}) {
+            Resampler r;
+            r.set(48000, to, 2);
+            CHECK(r.delay() < 48);  // (1 ms)
+            uint64_t taken = 0, made = 0;
+            unsigned seed = 7;
+            std::vector<float> out;
+            while (made < to / 2) {
+                seed = seed * 1103515245 + 12345;
+                const uint32_t n = 1 + (seed >> 16) % 900;
+                out.resize(size_t(made + n) * 2);
+                r.fill(out.data() + made * 2, n, [&](float* p, uint32_t frames, uint32_t channels) {
+                    CHECK(channels == 2);
+                    for (uint32_t i = 0; i < frames; ++i, ++taken)
+                        p[i * 2] = float(0.5 * std::sin(2 * M_PI * hz * double(taken) / 48000)), p[i * 2 + 1] = 0.25f;
+                });
+                made += n;
+            }
+            CHECK(std::fabs(double(taken) - double(made) * 48000 / to) < 100);  // no drift
+            // the tone's own part (least squares), and the rest
+            double ss = 0, cc = 0, sc = 0, xs = 0, xc = 0, rest = 0;
+            const uint64_t from = 2000;
+            const auto at = [&](uint64_t i) { return 2 * M_PI * hz * double(i) / to; };
+            for (uint64_t i = from; i < made; ++i) {
+                const double a = std::sin(at(i)), b = std::cos(at(i)), x = out[i * 2];
+                ss += a * a, cc += b * b, sc += a * b, xs += x * a, xc += x * b;
+            }
+            const double det = ss * cc - sc * sc, p = (xs * cc - xc * sc) / det, q = (xc * ss - xs * sc) / det;
+            for (uint64_t i = from; i < made; ++i) {
+                const double e = out[i * 2] - p * std::sin(at(i)) - q * std::cos(at(i));
+                rest += e * e;
+                CHECK(std::fabs(out[i * 2 + 1] - 0.25f) < 1e-5);
+            }
+            const double level = 20 * std::log10(std::hypot(p, q) / 0.5), noise = 10 * std::log10(rest / double(made - from) / 0.125);
+            if (std::fabs(level) > 0.01 || noise > -84) std::printf("%u Hz, %.0f Hz tone: level %.4f dB, the rest %.1f dB\n", to, hz, level, noise), std::exit(1);
+        }
+    }
+}
+
 int main() {
+    rates();
     in_order();
     layouts();
     streams_and_closing();
