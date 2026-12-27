@@ -410,7 +410,7 @@ What the Breach still lacks, and what each needs:
 
 **The waves in the game** (`D1B_START_SLICE=24`): each squad came on its own trigger, in the order 108, 110, 111, 112, 114, 115,
 116, 106, 107, also after four deaths. The test program did not win the garage fight, so the last squad and the door came at
-the 300 s limit. Through the exit, `pt_exit` (119) fired, slice sets 96 and then 104 loaded with their rows bound, and the
+the 300 s limit (2026-12-27: it did win, and one kill before the last brought them; below). Through the exit, `pt_exit` (119) fired, slice sets 96 and then 104 loaded with their rows bound, and the
 graveyard phase placed its six squads.
 
 **The tripmines** (`breach_tripmines.es`). Made at rest and moved to 1 on 104, 0.2 s apart, as a live host did. In the game
@@ -420,6 +420,18 @@ against D1 Reimagined's reading; why is not known.
 **The loot chest** (`breach_chest.es`, `loot.rs`). `o_chest_primary_weapon` (prop 7, (535, -737)), made as the mission starts. Seen in
 the game: opened, the client reports 1851 with 1131 (`tutorial_weapon_special`), and the host gives the class's special weapon
 (Preacher Mk. 20, Calcutta-LR2 or Tengoku FR2; the Warlock's is inferred), once a run.
+
+### A Guardian Rises fought through, 2026-12-27
+
+A new Titan at level 2 with the Khvostov, a program walking, aiming and firing (drawing switched off, 12 fps), in three starts: 24, 96 and 104.
+
+- **The Breach:** 108, 110 to 112, 114 to 116, 106 and 107 each brought their squads, across a dozen deaths. The garage was won: the exit squad and the doors came
+  with the kills, not at the limit. Then `pt_exit`, 96, the Divide.
+- **The Divide stood still (B0363).** The phase waited until all six squads were dead. A player who runs past some reaches the doorway the marker shows, and nothing
+  happened there. The phase's own trigger in it (row 29/39) is named `pt_obj_backup_adv`, "objective backup advance". `act_cosmo_m0_highway_mission5.esp`
+  (ours) goes on at either. Seen: through the doorway with two squads alive, the hangar's phase begins.
+- **The hangar:** "Find the ship", then "Clear out the Fallen": both squads killed, the activity completes, rewards, the outro played to its end, results 30 s later.
+- D1 Reimagined's notes say of many missions' triggers "declared and not waited on". Others may hold a player up in the same way; not checked.
 
 ### The end of A Guardian Rises, seen in the game
 

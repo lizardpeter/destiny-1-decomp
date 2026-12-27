@@ -3371,6 +3371,24 @@ mod tests {
     }
 
     #[test]
+    fn whoever_runs_past_the_graveyard_is_let_on() {
+        let Some(dir) = mission_dir("act_cosmo_m0_highway") else { return };
+        let m = Arc::new(Mission::load("act_cosmo_m0_highway", &dir).unwrap());
+        let names = Arc::new(RowNames::load(&rows_file(), &HashSet::from([m.group, 0x9243_DFFB])).unwrap());
+        let world: Shared = Default::default();
+        world.lock().unwrap().ready = true;
+        start(m.clone(), names, world.clone(), Some(fnv1("graveyard")));
+        let last = || world.lock().unwrap().commands.iter().filter_map(|c| if let Command::Phase { name: p, .. } = c { Some(p.clone()) } else { None }).last();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(last().as_deref(), Some("cosmo_m0_phase02_graveyard"), "none of the Fallen is dead, the player is not across");
+        // pt_obj_backup_adv, in the doorway that the objective's marker shows
+        world.lock().unwrap().triggered.insert(RowKey { group: m.group, kind: 29, index: 39 });
+        std::thread::sleep(Duration::from_millis(1500));
+        world.lock().unwrap().stop = true;
+        assert_eq!(last().as_deref(), Some("cosmo_m0_phase03_hangar"));
+    }
+
+    #[test]
     fn a_start_where_the_mission_begins_skips_nothing() {
         // the third phase is back where the first was
         let root = "@activity_bundle(0x10)\n@phase(\"p1\", \"a\")\n@phase(\"p2\", 0x99)\n@phase(\"p3\", \"a\")\nm_mission1 p1\nm_mission2 p2\nm_mission3 p3\n";

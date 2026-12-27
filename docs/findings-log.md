@@ -2987,4 +2987,5 @@ The slots (slot, offset, functions):
   - The game stopped in lavapipe's queue thread, letting go of an object through a pointer that was not one (`libvulkan_lvp.so+0xfda20`, address `0xcaf0dee8`),
     as drawing was switched back on by the test layer that swallows draws. It may be the layer, or something destroyed while the GPU still used it. A run with the
     Vulkan validation layer would tell.
+- A Guardian Rises was fought through from the rifle to the results screen (mission-scripts.md), and one soft lock fixed on the way (B0363).
 - Bench: a Vulkan layer that swallows draws lets the software-rendered game run at 12 fps instead of 0.8, so ten-second effects and fights can be tested.
