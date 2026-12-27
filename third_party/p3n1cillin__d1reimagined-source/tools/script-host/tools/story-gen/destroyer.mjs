@@ -7,6 +7,10 @@ export const W = "mission_destroyer";
 // No name was found for the mission's two encounter bundles: each is a file named for its group id.
 const BLOCK = "bundle_b3cdc348";
 const OBJECTS = "bundle_50e92c05";
+const LZ = "bundle_4e8d6ed0";
+const SHIP = "bundle_6c4aec54";
+const BOW = "bundle_3fb99687";
+const GATE = "bundle_92fe2532";
 
 const sq = (n) => `${n}_squad`;
 const nums = (prefix, from, to) => Array.from({ length: to - from + 1 }, (_, i) => sq(`${prefix}${String(from + i).padStart(2, "0")}`));
@@ -25,7 +29,8 @@ export const spec = {
   phaseBundle: W,
   start: ["breech", "goto_block_phase"],
   pad: 24,
-  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). The other slice bundles (0x92fe2532, 0xeb839ccf and the rest) are not written.`,
+  generic: true, // the door devices are not a hand tuning of the squads: the other bundles keep their helpers
+  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). The other slice bundles (0xeb839ccf and the rest) are not written. Doors that are device rows (type 22) are sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1.`,
   rootComment: `Summoner's Circle (world ${W}; activity 240 and the activities that name the same world). The root starts nothing of its own: it declares the five phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the place of the outro phase (phase_destroyer_outro) is inferred; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its cinematics and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: breech is slice set 8 and block slice set 0). One run of the live capture (Xbox 360, build 51539; label capture) shows the party start in slice 8 (the fixture's) and move 8, 152, 0. A phase's region here is the slice its first objective is served in: the walk to the block in breech (8) and the other phases in block (0); slice 152 is passed through and has no phase of its own. The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
   sliceNote: "# slices: one run of the live capture (Xbox 360, build 51539); test targets, not constants",
@@ -38,8 +43,14 @@ export const spec = {
       objectives: ["goto_bubble_block"],
       areas: { goto_bubble_block: "block" },
       decls: [["location", "block"]],
+      handles: [LZ, SHIP, BOW, GATE],
       body: `${READY}
 goto_bubble_block.announce()
+# one run of the live capture creates these four at 1 on the way to the block: the first two as the party arrives, the others later in the walk (here they come with the objective: inferred)
+${LZ}.open_landing_zone()
+${SHIP}.open_stern_door()
+${BOW}.open_bow_door()
+${GATE}.open_gate()
 sleep_until(goto_bubble_block.reached())
 goto_bubble_block.finish()`,
     },
@@ -50,7 +61,10 @@ goto_bubble_block.finish()`,
       comment: `the core. One objective, collect_loot (no trigger of its own), active in slice 0; its count goes up in one run of the live capture, but counters are not observable. The block's bundle (${BLOCK}, served on the entry to slice 0) places the first group of its squads (the summoners, the mezzanine squads, the shadows and two sentries, in the five steps that run shows them change) as the objective starts, each step once the one before is dead (ours: that the steps are sequential is not observed); the 20 object rows (dynamic and explosive) the export holds in the second bundle (${OBJECTS}, served on the same entry) are placed with them (ours). What completes the objective is not observed: the wait after the squads is an open value of ours. The loot and squad rows of the phase and the core point are not written.`,
       objectives: ["collect_loot"],
       encs: [BLOCK, OBJECTS],
+      handles: [GATE],
       body: `collect_loot.announce()
+${GATE}.open_gate()  # again, for a start at this phase
+# One run of the live capture shuts the catacomb gate as this objective starts; not written, so that nobody is shut out.
 ${OBJECTS}.arm_objects()
 ${BLOCK}.begin_recon()
 sleep_until(${BLOCK}.recon_cleared())
@@ -64,7 +78,9 @@ collect_loot.finish()`,
       comment: `the containment. Three objectives in the order one run of the live capture shows them: goto_carry (a volume with its own trigger: done when the party is in the volume is inferred from the row names), get_key and place_key (no trigger of their own). The block's second group of squads (the hounds and the sentries, in the four steps that run shows them change) is placed as the first objective starts, each step once the one before is dead (ours); the carry prefab of the bundle is not shown changing in that run and is not written. Nothing observed says what completes the key objectives (the key and its point rows are not written): each wait is an open value of ours.`,
       objectives: ["goto_carry", "get_key", "place_key"],
       encs: [BLOCK],
-      body: `goto_carry.announce()
+      handles: [GATE],
+      body: `${GATE}.open_gate()  # one run of the live capture opens it again during this phase (at the key); here as it starts
+goto_carry.announce()
 ${BLOCK}.begin_contain()
 sleep_until(goto_carry.reached())
 goto_carry.finish()
@@ -73,7 +89,8 @@ sleep(10)  # open value: ours, nothing observed says what completes the key pick
 get_key.finish()
 place_key.announce()
 sleep(10)  # open value: ours, nothing observed says what completes the key placing
-place_key.finish()`,
+place_key.finish()
+# One run of the live capture shuts the catacomb gate again as the key is placed; not written, so that nobody is shut out.`,
     },
     {
       name: "kraken_block_phase",
@@ -99,6 +116,46 @@ set_activity_complete()`,
     },
   ],
   encounters: [
+    {
+      bundle: LZ,
+      id: 0x4e8d6ed0,
+      header: `The landing zone: the bundle 0x4e8d6ed0 (public content of the same slice). Written: its landing zone device alone, which one run of the live capture creates at position 1 as the party arrives.`,
+      body(e) {
+        e.decl("device", "lz_device");
+        return `def open_landing_zone():
+    lz_device.set_device_position(1)`;
+      },
+    },
+    {
+      bundle: SHIP,
+      id: 0x6c4aec54,
+      header: `The ship's stern door: the bundle 0x6c4aec54 (no name found for it). Written: its one device row, which that run creates at position 1 as the party arrives.`,
+      body(e) {
+        e.decl("device", "stern_door_device");
+        return `def open_stern_door():
+    stern_door_device.set_device_position(1)`;
+      },
+    },
+    {
+      bundle: BOW,
+      id: 0x3fb99687,
+      header: `The bow door: the bundle 0x3fb99687 (slice set 152; no name found for it). Written: its door device, which that run creates at position 1 on the walk to the block.`,
+      body(e) {
+        e.decl("device", "bow_door_device");
+        return `def open_bow_door():
+    bow_door_device.set_device_position(1)`;
+      },
+    },
+    {
+      bundle: GATE,
+      id: 0x92fe2532,
+      header: `The catacomb gate: the bundle 0x92fe2532 (no name found for it). Written: the catacomb gate device, as one run of the live capture orders it. Not written: the tower door device (that run does not show it ordered).`,
+      body(e) {
+        e.decl("device", "catacomb_gate_device");
+        return `def open_gate():
+    catacomb_gate_device.set_device_position(1)`;
+      },
+    },
     {
       bundle: BLOCK,
       id: 0xb3cdc348,

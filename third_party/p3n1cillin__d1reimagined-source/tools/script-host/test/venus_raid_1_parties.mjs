@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// What a made-up party does in each part of the raid, as plain functions of the made-up client's world (venus_raid_1_client.mjs).
+// What a made-up party does in each part of the raid, as plain functions of the made-up client's world (raid_client.mjs).
 // Each maker returns a function to call once a tick; it forgets everything when the party was wiped.
-const fresh = (make) => { let f, seen = -1; return (w) => { if (w.wiped !== seen) { seen = w.wiped; f = make(w); } f(w); }; };
+export const fresh = (make) => { let f, seen = -1; return (w) => { if (w.wiped !== seen) { seen = w.wiped; f = make(w); } f(w); }; };
 
 // The opening: nobody stands on a plate until the Vex take one; then somebody goes there, kills the Praetorian and wins it back.
 // kps Vex shot a second, a Praetorian on his way to a plate first when `keen` (else by chance); walks: seconds to a lost plate.

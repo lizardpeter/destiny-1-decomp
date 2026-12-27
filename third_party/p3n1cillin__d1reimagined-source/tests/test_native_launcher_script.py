@@ -21,6 +21,49 @@ BASH = None if os.name == "nt" else shutil.which("bash")
 UNSET_SENTINEL = "__D1_SDL_UNSET__"
 
 
+class PlayTogetherTests(unittest.TestCase):
+    def test_this_releases_start_script_already_plays_together(self):
+        text = (REPO / "linux" / "d1-linux.sh").read_text(encoding="utf-8")
+        self.assertEqual(load(LAUNCHER).together_patch(text), (text, None))
+
+
+class ReadyBuiltTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        app = self.app = load(LAUNCHER)
+        app.D1N_HOME = self.root / "native"
+        app.D1N_HOME.mkdir()
+        (self.root / "RELEASE.txt").write_text(f"Project Tiger tester release 0.0.0\n\nSource commit (project-tiger-source): {'a' * 40}\n")
+        (app.D1N_HOME / "d1native").write_bytes(b"x")
+        (app.D1N_HOME / "Makefile").write_text("all:\n")       # newer than the program, as unpacked files can be
+        os.utime(app.D1N_HOME / "d1native", (1, 1))
+        app.which = lambda cmd: False
+        app.has_lib = lambda so: True
+
+    def missing(self):
+        return [n for n, _ in self.app.native_missing()]
+
+    def test_the_releases_ready_built_d1native_needs_no_compiler_and_no_make(self):
+        (self.app.D1N_HOME / "d1native.release").write_text("a" * 40 + "\n")
+        self.assertEqual(self.app.native_built(), "ok")
+        self.assertEqual(self.missing(), ["python3", "fc-match"])
+        window = type("W", (), {"mgr": "apt-get"})()
+        items, problem = self.app.Launcher.native_items(window)
+        self.assertIsNone(problem)
+        self.assertNotIn("make", [a for _label, argv in items for a in argv])
+
+    def test_another_commits_marker_or_none_builds_as_before(self):
+        for marker in ("b" * 40, None):
+            if marker:
+                (self.app.D1N_HOME / "d1native.release").write_text(marker + "\n")
+            else:
+                (self.app.D1N_HOME / "d1native.release").unlink()
+            self.assertEqual(self.app.native_built(), "stale")
+            self.assertEqual(self.missing(), ["gcc", "make", "python3", "fc-match"])
+
+
 class NativeScriptWaylandSdlTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

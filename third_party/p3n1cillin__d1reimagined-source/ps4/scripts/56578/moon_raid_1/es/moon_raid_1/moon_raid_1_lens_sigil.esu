@@ -3,16 +3,27 @@
 #
 # es\moon_raid_1\moon_raid_1_lens_sigil.esu
 #
-# The Bridge's near sigil (rows specops_lens_sigil.*): a platform and the
-# monitor over it. Our name for the class; the far one is its own class
-# because its platform object has another name.
+# The bridge's plate on the near side (rows specops_lens_sigil.*): the plate, the
+# ground over it and its monitor. Its light is on while it builds or holds the bridge,
+# and its ring fills as the bridge grows (the plate's own timer, as with the plates of
+# the Vault). Our name for the class.
 
 object o_sigil_platform
+objective_timer _ring bind(o_sigil_platform)
 trigger_volume tv_sigil
 player_monitor pm_sigil bind(tv_sigil)
 
 def raise():
     o_sigil_platform.create()
+    o_sigil_platform.set_device_position(0)
 
 def occupied():
     return pm_sigil.test_any_inside()
+
+def fill(seconds):
+    _ring.activate(seconds)
+    o_sigil_platform.set_device_position(1)
+
+def dim():
+    _ring.set_rate_multiplier(-5)
+    o_sigil_platform.set_device_position(0)

@@ -200,7 +200,9 @@ const STASH = {
 
 **The squads are the ones one run of the live capture shows change; which phase and objective each belongs to is ours.** The blast's squads (the dropship, the snipers, the left and right Taken, the centre anchor) in the order that run shows them, split over the first two phases; the ship's two psion squads, served on the entry to 168; the ball's squads, served on the entry to 8, in the order that run shows them, split by us over the goto-bridge, gantry, goto-boss and boss objectives, each group behind the bundle trigger its name says it belongs to (inferred from the row names).
 
-**Trigger rows are \`row\`; what each gates is inferred.** The goto objectives' triggers end their objectives; the ball bundle's ten triggers are declared and the script waits on the nine whose names say what they place (the remove-elevator-squad trigger and the ketch-peace-out trigger are declared only). Trigger firing is never on the wire.`,
+**Trigger rows are \`row\`; what each gates is inferred.** The goto objectives' triggers end their objectives; the ball bundle's ten triggers are declared and the script waits on the nine whose names say what they place (the remove-elevator-squad trigger and the ketch-peace-out trigger are declared only). Trigger firing is never on the wire.
+
+**The doors, the elevator, the ball panels and the crate are ordered as one run of the live capture orders them;** where this script has no event of its own for an order the moment is inferred and the script says so. Closing orders on anything that blocks the way are not written, so that nobody is shut out. The elevator car returns for the next player. Most are device rows (type 22), sent only with \`D1_AH_SCRIPTS_DEVICE_ROWS=1\`.`,
   names: "The phase bundle is the world's own name (`mission_elevator`); no name was found for the three encounter bundles of the visited slices, so each is a file named for its group id. The phase bundle also holds the mission's phase objects (not all written); the bundles of the slices that run never visits are not used.",
   bundles: [
     ["`mission_elevator`", "`0x5bf0aa06`", "the five phase rows (type 60), their objectives, triggers, volumes and objects (78 rows)"],
@@ -224,8 +226,8 @@ const STASH = {
   openList: "Open: the elevator and checkpoint objectives (never appear in that run); what completes the gantry objective and the loot; the conditions of every trigger; the cinematics.",
   notWritten: [
     "The dialogue and music sequences and the objectives' own incoming and completion lines beyond waiting on them.",
-    "The phase bundle's door controller, pipes, gantry ghost link, elevator device and objects, nav points, loot button object and filter.",
-    "The blast's initial squads, mid snipers, skiff, blights, Taken fx and schism loop objects; the ship's snipers, anchors, psion spawn trigger, hangar door and device; the ball's first ambush sniper, ball elevators and their monitors, panels and crate devices, hop-on and filters, spawn overrides, teleport point and ketch monitor.",
+    "The phase bundle's pipes, gantry ghost link, elevator device and objects, nav points, loot button object and filter.",
+    "The blast's initial squads, mid snipers, skiff, blights, Taken fx and schism loop objects; the ship's snipers, anchors, psion spawn trigger and hangar door object; the ball's first ambush sniper, ball elevator objects, hop-on and filters, spawn overrides, teleport point and ketch monitor.",
     "The shade performance (declared, not driven).",
     "The firing areas and the squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,
@@ -248,7 +250,7 @@ const LIGHT = {
 **The squads are the ones one run of the live capture shows change; which phase and objective each belongs to is ours.** The citadel's ambient squads (40); the strength bundle's ambient squads (88, the first visit) and the three ambush groups the export holds (a, b and c) together on the return to 88; the selection's ambient squads, the boss squad with its reinforcements, thralls, anchors and Oryx, and the ambush that follows (80); the launch tubes' D, E and F ambushes (24), the E ambush's squads and the D ambush's last items placed together in the second tubes phase (ours). The two bundles of the slices the party never visits in the normal path (\`0xd1250fdc\`, \`0x61b7ee6b\`) are not used.
 
 **Trigger rows are \`row\`; what each gates is inferred.** The phase triggers end the phases that wait on them (inferred from the names: a trigger named for a location is bound to the phase's location of that name). The moon bay trigger is declared and not waited on: that run shows the activity complete in slice 24 and the moon bay is slice set 56, which it does not visit (open). The secret door trigger is not used.`,
-  names: "The phase bundle is the world's own name (`mission_deja`); no name was found for the four script bundles of the visited slices, so each is a file named for its group id. The phase bundle also holds the doors' devices and the music row (not written); `0xd1250fdc` and `0x61b7ee6b` and the bundles of the slices that run never visits are not used.",
+  names: "The phase bundle is the world's own name (`mission_deja`); no name was found for the four script bundles of the visited slices, so each is a file named for its group id. The phase bundle also holds the strength and launch-tubes doors' devices (ordered), the secret door's and the music row (not written); `0xd1250fdc` and `0x61b7ee6b` and the bundles of the slices that run never visits are not used.",
   bundles: [
     ["`mission_deja`", "`0xff0bf112`", "the eleven phase rows (type 60), the seven objectives (rows with no phase prefix), the triggers and volumes (86 rows)"],
     ["`bundle_f9ce1750`", "`0xf9ce1750`", "the lower citadel: three ambient squads (30 rows)"],
@@ -278,8 +280,8 @@ const LIGHT = {
   openList: "Open: the secret branch (the explore-ketch and clear-ketch objectives, the secret door trigger and volume, activity 239); what completes the shard, the dummy objective and the escape; the moon bay trigger; the conditions of every trigger; the cinematics.",
   notWritten: [
     "The music row and the objectives' own incoming and completion lines beyond waiting on them.",
-    "The phase bundle's door devices (strength, launch tubes, secret), the nav points and the quarantine, third-door, approaching-surface, approaching-arena, secret-door and trans-to-selection volumes (no phase prefix) and the secret door trigger.",
-    "The lower citadel's AI objective and volumes; the strength bundle's other ambient squads, doors, locks, keys, receptacles and monitor; the selection's boss door, crystal and blight objects, spawners, performances and triggers; the launch tubes' F suppressor, E suppressors, E and F triggers, doors and locks.",
+    "The secret door device (the strength and launch-tubes doors are ordered, as are the boss door, the first to fourth doors and their locks; the device rows need D1_AH_SCRIPTS_DEVICE_ROWS=1), the nav points and the quarantine, third-door, approaching-surface, approaching-arena, secret-door and trans-to-selection volumes (no phase prefix) and the secret door trigger.",
+    "The lower citadel's AI objective and volumes; the strength bundle's other ambient squads, keys, receptacles and monitor; the selection's crystal and blight objects, spawners, performances and triggers; the launch tubes' F suppressor, E suppressors, E and F triggers.",
     "The secret-path bundles and the two unused bundles.",
     "The squad groups and firing areas (the rows list no children).",
     COMMON_NOT_WRITTEN,

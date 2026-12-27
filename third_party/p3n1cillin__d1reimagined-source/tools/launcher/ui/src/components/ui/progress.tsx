@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2023 shadcn
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors (changes)
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors (changes)
 // SPDX-License-Identifier: MIT
 import * as React from "react";
 import * as ProgressPrimitive from "@radix-ui/react-progress";

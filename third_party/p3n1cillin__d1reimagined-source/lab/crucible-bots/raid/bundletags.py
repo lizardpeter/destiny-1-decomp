@@ -19,7 +19,7 @@ for want in sys.argv[7:]:
     b = [x for x in ex['bundles'] if x['bundle'] == int(want, 16)][0]
     d = rd(b['tag'])
     refs = [u32(d, i) for i in range(0, len(d) - 3, 4)]
-    refs = list(dict.fromkeys(v for v in refs if v >> 24 == 0x80 and v >> 16 != 0x8080 and v != b['tag']))
+    refs = list(dict.fromkeys(v for v in refs if v >> 24 in (0x80, 0x81) and v >> 16 != 0x8080 and v != b['tag']))
     cl, miss = {}, 0
     for t in refs:
         w = rd(t)

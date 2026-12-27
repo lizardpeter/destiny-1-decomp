@@ -3,7 +3,7 @@
 # d1-deploy <commit> [tag]: back up the live release + src HEAD, build the four servers at <commit>, publish with d1-release.
 # Replaces the per-PR copies (deploy741.sh, deploy748.sh, ...). Prints the publish time read from the `current` symlink
 # (never estimate it) and the sets that were running at publish, which keep their old binaries until they stop.
-# --from gitlab: fetch from the GitLab standby (remote "backup") instead of GitHub ("origin"); see FAILOVER.md (website repo).
+# --from gitlab: fetch from the GitLab standby (remote "backup") instead of GitHub ("origin").
 # --dry-run: fetch and resolve <commit>, print it, change nothing.
 # Rollback: ln -sfn /srv/d1/releases/<old> /srv/d1/current.new && mv -T /srv/d1/current.new /srv/d1/current
 set -euo pipefail

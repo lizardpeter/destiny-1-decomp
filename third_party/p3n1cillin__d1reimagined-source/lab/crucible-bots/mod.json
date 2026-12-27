@@ -15,6 +15,7 @@
  "overlay": false,
  "fps": 30,
  "pve_bots": false,
+ "shared_bots": false,
  "team_gap": false,
  "holds": {
   "venus_raid_1": [

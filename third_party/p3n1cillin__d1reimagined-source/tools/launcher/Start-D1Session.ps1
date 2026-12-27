@@ -24,10 +24,11 @@
               the committed ps4/fixtures/56578/scripts/activities.txt with the `regions=5:104,6:105` entry
               of AGR's phases 5 and 6 (the bridge's own phase log lines; docs/STATUS.md,
               notes/ps4-56578-story-missions-2026-11-05.md) added to its row 164, staged beside the run.
-              "Tower characters" (on unless D1_LAUNCHER_TOWER_NPCS=0; its placements are a stand-in) also places the
+              "Tower characters" (on unless D1_LAUNCHER_TOWER_NPCS=0) also places the
               characters of all three Tower areas, in this session and in orbit (This PC servers):
               tools/ps4_setup/d1-tower-npcs.py into a staged copy of the mission folder whose
-              world-table-cine-live.txt Tower rows name the new list, with D1_AH_SENSOR_AUTHORITY=3,1,0.
+              world-table-cine-live.txt Tower rows name the new list, with D1_AH_SENSOR_AUTHORITY=3,1,0. The
+              mission1 session on This PC (a tester release's Tower too) does the same with world-table-tower.txt.
 
   Settings: -Settings is a file of D1_KEY=VALUE lines (the launcher's launcher.env). Each emulator knob is
   passed as an optional (`?`) line of a generated profile that includes the session's own, so an emulator
@@ -45,9 +46,9 @@
   with the run's ${RUN} placeholder); mission1 into its session folder (<staging>\<name>), because the contained boot's own folder is named
   only when it starts. The lab does not pass it: no play trace unless a D1_PLAYTRACE setting asks.
 
-  This script changes no firewall rule, adapter, hosts entry or system setting. The contained boot
-  checks the lab network itself and refuses to start without it (tools/ps4_setup/d1-lab-net.cmd,
-  set up once by you; docs/full-game-test.md).
+  This script changes no firewall rule, adapter, hosts entry or system setting. This PC sessions pass the contained boot
+  -LocalContained: an emulator with its own contained network needs nothing set up. With an older one the boot checks the lab
+  network and refuses to start without it (tools/ps4_setup/d1-lab-net.cmd, set up once by you; docs/full-game-test.md).
 
   -DryRun prints what would run, and starts nothing and writes nothing in the lab (the generated
   profile of a dry run goes to the temp folder and is removed).
@@ -79,6 +80,7 @@ $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $nativeRun = $env:D1_LAUNCHER_NATIVE -eq '1' -and $env:D1_SHADPS4 -and ([IO.Path]::GetFullPath($env:D1_SHADPS4).TrimEnd('\') -ieq (Join-Path $Repo 'bin\native'))
 $Setup = Join-Path $Repo 'tools\ps4_setup'
 . (Join-Path $Setup 'D1Paths.ps1')
+. (Join-Path $Setup 'D1Sfo.ps1')
 
 # A location, or its placeholder in a dry run when it is not set up on this machine.
 function Get-Loc([string]$Location, [string]$Child = '') {
@@ -177,6 +179,8 @@ if (-not $testServer) { foreach ($k in $testOnlyKnobs) { $knobs[$k] = '' } }
 $knobs['D1_VIDEO'] = '1'
 # d1native's button prompts have a setting of their own (F10), so the switch being off must be said: nothing set means that one decides.
 if ($nativeRun -and -not $knobs['D1_KBM_PROMPTS']) { $knobs['D1_KBM_PROMPTS'] = '0' }
+# Its game language: the Settings one (the emulator reads it from config.json), passed under the launcher's own name as on Linux.
+if ($nativeRun -and $own['D1_LAUNCHER_LANGUAGE']) { $knobs['D1_LAUNCHER_LANGUAGE'] = $own['D1_LAUNCHER_LANGUAGE'] }
 # Its render size: the Settings one, under d1native's own name (the emulator reads it from config.json).
 if ($nativeRun -and -not $knobs['D1_RESOLUTION']) { $knobs['D1_RESOLUTION'] = if ($own['D1_LAUNCHER_WIDTH'] -and $own['D1_LAUNCHER_HEIGHT']) { "$($own['D1_LAUNCHER_WIDTH'])x$($own['D1_LAUNCHER_HEIGHT'])" } else { '1920x1080' } }
 # Discord rich presence ("Destiny 1 Reimagined", with the session as its state line): on unless the settings say
@@ -184,6 +188,8 @@ if ($nativeRun -and -not $knobs['D1_RESOLUTION']) { $knobs['D1_RESOLUTION'] = if
 # The Settings switch "Show what I'm playing in Discord" is D1_LAUNCHER_DISCORD (0 = off; the launcher's own key, so it is in $own).
 if ($own['D1_LAUNCHER_DISCORD'] -eq '0') { $knobs['D1_DISCORD'] = '0' }
 elseif (-not $knobs.Contains('D1_DISCORD') -or $knobs['D1_DISCORD'] -eq '') { $knobs['D1_DISCORD'] = '1' }
+# Hosted servers: the relay client writes the live status into the emulator's D1_DISCORD_STATUS_FILE; it gets both knobs by
+# inheriting the boot's environment (Start-D1ContainedBoot.ps1), so nothing is passed to it here.
 if (-not $knobs.Contains('D1_DISCORD_STATE')) {
     $knobs['D1_DISCORD_STATE'] = switch ($Session) { { $_ -in 'orbit', 'together', 'test-together' } { 'In orbit' } 'mission1' { if ($activityName) { $activityName } else { 'A Guardian Rises' } } 'tower' { 'The Tower' } }
 }
@@ -222,7 +228,7 @@ function Resolve-Profile([string]$Wanted) {
 # own start (the hosted set plays Mission 1, then goes on to the Tower): it takes Mission 1's branch and profile, with the relay session 'tower'.
 $Hosted = (Resolve-D1ServersMode $(if ($hosting.Contains('D1_SERVERS')) { $hosting['D1_SERVERS'] } else { '' })) -eq 'hosted'
 # The Test server on This PC has its own Guardian: its own store folder, beside the one Our servers and This PC share.
-$testStore = if ($env:D1_LAUNCHER_SERVERS -eq 'test-this-pc' -and -not $Hosted) { Join-Path $env:LOCALAPPDATA 'd1reimagined\player-store-test' } else { '' }
+$testStore = if ($env:D1_LAUNCHER_SERVERS -eq 'test-this-pc' -and -not $Hosted) { Join-Path (Get-D1UserFolder $env:LOCALAPPDATA) 'player-store-test' } else { '' }
 if ($Activity -ne 0 -and $Session -ne 'mission1') { throw "-Activity $Activity needs -Session mission1: a story mission, strike or raid plays on the Mission 1 session (this one is $Session)." }
 if ($Activity -ne 0 -and -not $Hosted) { throw "-Activity $Activity needs hosted servers (our servers): This PC cannot start a story mission, strike or raid." }
 $shared = $Session -in 'together', 'test-together'   # a shared server set: Our servers' or the Test servers' own
@@ -231,6 +237,8 @@ if ($ItemsPort -ne 0 -and (-not $Hosted -or $ItemsPort -lt 1 -or $ItemsPort -gt 
 # #660 A tester release's Tower is Mission 1's own start on either servers: the player plays Mission 1, the post-game watch
 # publishes the rewards screens and CONTINUE goes to the Tower (activity 165 on world-table-tower.txt). The lab's tower stays d1-full-game.ps1's.
 $missionTower = $Session -eq 'tower' -and (Test-D1TesterMode)
+# As our servers' mission1 and tower sets, which have no script bridge either: these sessions run on their own step lists.
+if (-not $Hosted -and -not $DryRun -and ($Session -eq 'mission1' -or $missionTower)) { 'Mission scripts: off for this session. Mission 1 and the Tower play without them: start Orbit for the other missions.' }
 $hostedTower = $Hosted -and $missionTower
 if (-not $Profile) { $Profile = $env:D1_LAUNCHER_PROFILE }
 if (-not $Profile) { $Profile = Join-Path $PSScriptRoot $(if ($Session -eq 'tower' -and -not $missionTower) { 'session-tower.env' } else { 'session-base.env' }) }
@@ -319,7 +327,7 @@ function Get-D1ReleaseVersion([string]$ReleaseFile) {
 $relay = $null
 if ($Hosted) {
     if (-not $relayUrl) { throw 'Hosted servers: no relay address set.' }
-    $appData = Join-Path $env:LOCALAPPDATA 'd1reimagined'
+    $appData = Get-D1UserFolder $env:LOCALAPPDATA
     $keyFile = Join-Path $appData 'tester-key.txt'
     # The key is only checked for being there; it is never printed, logged or copied, and the relay gets the file's path.
     $keyLine = if (Test-Path -LiteralPath $keyFile -PathType Leaf) { @(Get-Content -LiteralPath $keyFile -TotalCount 1)[0] } else { '' }
@@ -407,7 +415,7 @@ if ($Hosted -and -not $DryRun) {
     $env:D1_LAUNCHER_STATUS_FILE = $statusFile
 }
 # Hosted: how the start ended, from the boot's status file ('' = not written). Waits up to $Seconds for it (the relay answers in
-# seconds; 420 covers the relay's up to 300 s for a cold hosted set, and the emulator's 30 s for its network line). 'server-full' is the relay's exact refusal: this script then ends with 75
+# seconds; the caller's limit covers the relay's wait for a cold hosted set and the emulator's for its network line, D1Paths.ps1). 'server-full' is the relay's exact refusal: this script then ends with 75
 # ("wait and start again"), with the relay stopped by the boot. Any other outcome keeps the exit code and text it always had.
 function Wait-HostedOutcome([int]$Seconds) {
     $deadline = (Get-Date).AddSeconds($Seconds)
@@ -437,6 +445,46 @@ function Exit-Session([int]$Code, [int]$WaitSeconds = 0) {
     exit $Code
 }
 
+# Settings "Tower characters" (on unless set to 0, #1091): the characters of all three Tower areas. The hand world
+# tables name the Tower North list only, so without this the plaza's and the hangar's vendors (the Cryptarch, the
+# Postmaster, the Gunsmith...) are not there. A copy of the fixtures' mission folder gets the all-areas list and a
+# table naming it ($Option: --orbit-table or --world-table, which table $Table is). Returns that table's path, or
+# nothing when the setting is off or anything is missing or fails. Hosted sessions serve their own Tower.
+function New-D1TowerTable([string]$Option, [string]$Table) {
+    if ($Hosted -or $own['D1_LAUNCHER_TOWER_NPCS'] -eq '0') { return }
+    $stage = Join-Path (Get-Loc Staging) 'launcher'
+    $stageMission = Join-Path $stage 'mission'
+    $npcTool = Join-Path $Setup 'd1-tower-npcs.py'
+    # The release brings its own Python; a checkout uses the one on PATH. Without one the session still starts.
+    $python = Join-Path $Repo 'bin\python\python.exe'
+    if (-not (Test-Path -LiteralPath $python)) { $python = (Get-Command python -ErrorAction SilentlyContinue).Source }
+    if (-not $python) {
+        $m = 'Tower characters: no Python found, so the Tower keeps only its first area''s characters'
+        if ($DryRun) { $script:planned += $m } else { Write-Warning $m }
+        return
+    }
+    $Fix = Get-Loc Fixtures
+    if (-not (Test-Path -LiteralPath $npcTool)) {
+        $m = "MISSING tools/ps4_setup/d1-tower-npcs.py (PR #438: not in this checkout; update the checkout or turn Tower characters off)"
+        if ($DryRun) { $script:planned += $m } else { Write-Warning $m.Substring(8); return }
+    }
+    $list = 'sensor-clients-city_tower_all-areas.txt'
+    $tablePath = Join-Path $stageMission $Table
+    $script:planned += "would copy $(Join-Path $Fix 'mission') to $stageMission, run: python -I $npcTool --out $(Join-Path $stageMission $list) $Option $tablePath --fixtures $Fix"
+    # On by default, so a failure here costs the extra characters, never the session.
+    if (-not $DryRun) { try {
+        if (Test-Path -LiteralPath $stageMission) { Remove-Item -LiteralPath $stageMission -Recurse -Force }
+        New-Item -ItemType Directory -Force $stage | Out-Null
+        Copy-Item -LiteralPath (Join-Path $Fix 'mission') -Destination $stageMission -Recurse
+        & $python -I $npcTool --out (Join-Path $stageMission $list) $Option $tablePath --fixtures $Fix | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "d1-tower-npcs.py failed (exit $LASTEXITCODE)" }
+    } catch {
+        Write-Warning "Tower characters: $($_.Exception.Message) The Tower keeps only its first area's characters."
+        return
+    } }
+    $tablePath
+}
+
 # -- orbit and tower (not the Tower on hosted servers, which is mission1 below): the lab's own launcher, d1-full-game.ps1 ------------------------------------------------
 if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
     $stage = Join-Path (Get-Loc Staging) 'launcher'
@@ -455,6 +503,7 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
             "launch:RELAY_INSTALL_ID=$($relay.InstallId)", "launch:RELAY_RELEASE=$($relay.Release)", "launch:RELAY_SESSION=$($relay.Session)")
         if ($ItemsPort -gt 0) { $set += "launch:RELAY_ITEMS_PORT=$ItemsPort" }   # d1-full-game.ps1 -> the boot's -RelayItemsPort (the relay client's --items-port)
     }
+    if (-not $Hosted) { $set += 'launch:LOCAL_CONTAINED=1' }   # This PC changes nothing in Windows: the boot's -LocalContained
     $planned = @()   # what a dry run says it would write
 
     if (($Session -eq 'orbit' -or $shared) -and $Hosted) { }   # the served Guardian is the hosted servers' own: nothing to build here
@@ -532,45 +581,30 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
         }
     }
 
-    # Settings "Tower characters" (on unless set to 0, #1091): the characters of all three Tower areas, in the
-    # orbit session as in the tower session. The orbit session's world table names the Tower North hand list
-    # only (15 squads), so without it the plaza's and the hangar's vendors (the Cryptarch, the Postmaster, the
-    # Gunsmith...) are not there when an orbit session goes to the Tower. Hosted sessions serve their own Tower.
-    $towerNpcs = -not $Hosted -and $own['D1_LAUNCHER_TOWER_NPCS'] -ne '0'
-    $stageMission = Join-Path $stage 'mission'
-    $npcTool = Join-Path $Setup 'd1-tower-npcs.py'
-    # The release brings its own Python; a checkout uses the one on PATH. Without one the session still starts.
-    $python = Join-Path $Repo 'bin\python\python.exe'
-    if (-not (Test-Path -LiteralPath $python)) { $python = (Get-Command python -ErrorAction SilentlyContinue).Source }
-    if ($towerNpcs -and -not $python) {
-        $towerNpcs = $false
-        $m = 'Tower characters: no Python found, so the Tower keeps only its first area''s characters'
-        if ($DryRun) { $planned += $m } else { Write-Warning $m }
+    if (New-D1TowerTable '--orbit-table' 'world-table-cine-live.txt') {
+        $set += @('server:D1_AH_WORLD_TABLE=${STAGING}/launcher/mission/world-table-cine-live.txt', 'server:D1_AH_SENSOR_AUTHORITY=3,1,0')
     }
-    if ($towerNpcs) {
-        $Fix = Get-Loc Fixtures
-        if (-not (Test-Path -LiteralPath $npcTool)) {
-            $m = "MISSING tools/ps4_setup/d1-tower-npcs.py (PR #438: not in this checkout; update the checkout or turn Tower characters off)"
-            if ($DryRun) { $planned += $m } else { Write-Warning $m.Substring(8); $towerNpcs = $false }
-        }
-    }
-    if ($towerNpcs) {
-        $list = 'sensor-clients-city_tower_all-areas.txt'
-        $tablePath = Join-Path $stageMission 'world-table-cine-live.txt'
-        $planned += "would copy $(Join-Path $Fix 'mission') to $stageMission, run: python -I $npcTool --out $(Join-Path $stageMission $list) --orbit-table $tablePath --fixtures $Fix"
-        # On by default, so a failure here costs the extra characters, never the session.
-        if (-not $DryRun) { try {
-            if (Test-Path -LiteralPath $stageMission) { Remove-Item -LiteralPath $stageMission -Recurse -Force }
-            New-Item -ItemType Directory -Force $stage | Out-Null
-            Copy-Item -LiteralPath (Join-Path $Fix 'mission') -Destination $stageMission -Recurse
-            & $python -I $npcTool --out (Join-Path $stageMission $list) --orbit-table $tablePath --fixtures $Fix
-            if ($LASTEXITCODE -ne 0) { throw "d1-tower-npcs.py failed (exit $LASTEXITCODE)" }
-        } catch {
-            Write-Warning "Tower characters: $($_.Exception.Message) The Tower keeps only its first area's characters."
-            $towerNpcs = $false
-        } }
-        if ($towerNpcs) {
-            $set += @('server:D1_AH_WORLD_TABLE=${STAGING}/launcher/mission/world-table-cine-live.txt', 'server:D1_AH_SENSOR_AUTHORITY=3,1,0')
+
+    # The mission scripts, with our servers' values (d1-this-pc-scripts.py says "Mission scripts: on" or why they are off, which the
+    # launcher shows). Without them the session is session-base.env's: missions load, but nothing in them happens.
+    $scriptsProfile = ''
+    if ($Session -eq 'orbit' -and -not $Hosted) {
+        $node = if ($env:D1_NODE) { $env:D1_NODE } else { Join-Path $Repo 'bin\node\node.exe' }
+        $python = Join-Path $Repo 'bin\python\python.exe'
+        if (-not (Test-Path -LiteralPath $python)) { $python = (Get-Command python -ErrorAction SilentlyContinue).Source }
+        $out = Join-Path $stage 'mission-scripts.env'
+        if ($DryRun) { $planned += "would run: python -I $(Join-Path $Setup 'd1-this-pc-scripts.py') --node $node --run $stage --out $out (the mission scripts)" }
+        elseif (-not $python) { 'Mission scripts: off for this session. No Python found.' }
+        else {
+            try {
+                $game = Get-D1Path Game
+                $dump = Resolve-D1Dump $game
+                & $python -I (Join-Path $Setup 'd1-this-pc-scripts.py') --node $node --run $stage --out $out `
+                    --game $(if ($dump.Base) { $dump.Base } else { $game }) "--update=$($dump.Update)" | Out-Host
+                if ($LASTEXITCODE -eq 0) { $scriptsProfile = [IO.File]::ReadAllText($out) }
+                elseif ($LASTEXITCODE -ne 3) { "Mission scripts: off for this session. Their setup stopped (exit $LASTEXITCODE)." }   # 3: it said why itself
+            }
+            catch { "Mission scripts: off for this session. $($_.Exception.Message)" }
         }
     }
 
@@ -582,7 +616,7 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
     $includeName = if ((Split-Path $profilePath) -eq $PSScriptRoot) { '../' + (Split-Path $profilePath -Leaf) } else { $profilePath }
     if ($includeName -match '\s') { throw "The profile $profilePath is outside tools/launcher and its path has a blank, which d1-full-game.ps1's @include cannot take. Put the profile in tools/launcher or in a folder without blanks." }
     $genText = @('# Generated by tools/launcher/Start-D1Session.ps1 from the Settings window; every knob is optional.',
-        "@include $includeName", '', '[emulator]')
+        "@include $includeName", '', $scriptsProfile, '[emulator]')
     foreach ($k in $knobs.Keys) { $genText += "# Destiny.exe Settings: $k"; $genText += "?$k=$($knobs[$k])" }
     # The tester terms are accepted: the play trace goes in the run folder, beside the emulator log (the run's boot folder). Last, so it wins.
     if ($PlayTrace) { $genText += '# Destiny.exe tester terms: D1_PLAYTRACE'; $genText += '?D1_PLAYTRACE=${RUN}/boot/playtrace.txt' }
@@ -617,7 +651,7 @@ if (($Session -in 'orbit', 'tower' -or $shared) -and -not $missionTower) {
             else { Write-Warning 'The screens after A Guardian Rises will stay empty: no Python or no run folder for the post-game watch.' }
         }
         # d1-full-game.ps1 returns once the boot is started: hosted, wait here for the relay's answer (ready, or the refusal) before the session is over.
-        if ($code -eq 0) { Exit-Session 0 420 } else { Exit-Session $code }
+        if ($code -eq 0) { Exit-Session 0 ($D1RelayReadySeconds + $D1EmulatorLineSeconds + 120) } else { Exit-Session $code }
     }
     finally { Remove-Item -LiteralPath $gen -Force -ErrorAction SilentlyContinue }   # read once at the start: nothing is left in the repository
 }
@@ -659,8 +693,13 @@ $serverBin = Get-D1ServerBin
 $exeSuffix = if (($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows) { '.exe' } else { '' }
 $oracle = if ($serverBin) { Join-Path $serverBin "d1-oracle$exeSuffix" } else { Get-Loc Workspace 'd1-server\target\release\d1-oracle.exe' }
 $V = Join-Path $Fix 'vendor'
+# The Tower after A Guardian Rises (activity 165, and 0): the same all-areas list as in an orbit session. Every other row of the
+# table is the fixtures' own. d1-agr-run.ps1 already serves D1_AH_SENSOR_AUTHORITY=3,1,0.
+$planned = @()
+$towerTable = New-D1TowerTable '--world-table' 'world-table-tower.txt'
+$worldTable = if ($towerTable) { Get-ShortPath $towerTable } else { Join-Path $mission 'world-table-tower.txt' }
 $extra = @(
-    "D1_AH_WORLD_TABLE=$(Join-Path $mission 'world-table-tower.txt')",
+    "D1_AH_WORLD_TABLE=$worldTable",
     'D1_AH_WORLD_PERIOD_MS=33.333333',
     'D1_AH_SENSE_SCHEMAS=1:0x80800357,2:0x808005D9,3:0x80800830,4:0x80800387,8:0x80802068,0xC:0x80802C30,0xE:0x80802884,0x13:0x80800F32,0x16:0x80803167,0x18:0x8080048A,0x19:0x808010CB,0x1A:0x808029A9,0x1B:0x8080077E,0x1C:0x808005C3,0x25:0x8080228D,0x27:0x80802B18,0x3F:0x8080315E',
     "D1_PROFILE_PUSH_FILE=$S\profile-push.bin",
@@ -671,11 +710,13 @@ $extra = @(
     # seconds. The host's other messages go through it too, as they already do for orbit and tower (full-game.env).
     'D1_RSAT_NATIVE=1'
 )
+# The story and quest knobs of the Orbit session (full-game.env). The responder acts on them only with a player store (D1_STORE).
+$extra += @('D1_QUEST_STARTER=1', 'D1_STORY_FRONTIER=1')
 if ($statusFilePath) { $extra += "D1_DISCORD_STATUS_FILE=$statusFilePath" }
 if ($missionTower) { $extra += 'D1_AH_HOLD_STEPS_IN_SLICE_LOAD=1' }   # as the hosted tower session (#625)
 # #966 D1_LAUNCHER_MISSION_GEAR=1 (off by default): a picked mission's shared Guardian wears a full set (special, heavy, artifact, the
 # Khvostov, armour, class item, Ghost) at the tutorial fixtures' Light (385), with the tutorial's own
-# progress flags. Our servers do the same through the flag file mission-gear.on (ps4/hosting/d1-set-run). Here it applies to local servers
+# progress flags. Our servers do the same by default (mission-gear.off there, ps4/hosting/d1-set-run). Here it applies to local servers
 # that play a pick (-Activity above 0), which this script refuses today (hosted servers only, above): the lines are ready for the
 # day This PC can start one. Fixtures: tools/ps4_setup/d1-mission-gear.py. A plain Mission 1 never takes it.
 if ($own['D1_LAUNCHER_MISSION_GEAR'] -and $own['D1_LAUNCHER_MISSION_GEAR'] -ne '0' -and $Activity -gt 0 -and -not $Hosted) {
@@ -705,6 +746,7 @@ if ($Hosted) {
 # Settings "Frame rate above 30": the 60 Hz engine clock patch instead of d1-lab-served.ps1's default (the stock 30 Hz one).
 $fps60 = ($own['D1_LAUNCHER_FPS60'] -and $own['D1_LAUNCHER_FPS60'] -ne '0') -or $nativeRun
 if ($fps60) { $agr += @('-ClientPatch', (Join-Path $Repo 'ps4\patches\CUSA00219-56578-lab-orbit-60hz.xml')) }
+if (-not $Hosted) { $agr += '-LocalContained' }   # This PC changes nothing in Windows: the boot's -LocalContained
 if (Test-D1TesterMode) { $agr += '-NoAutoSkip' }   # tester sessions: cutscenes play and the player skips (the lab keeps auto-skipping)
 $watch = @($pwsh, '-NoProfile', '-File', (Join-Path $SetupRun 'd1-agr-postgame-watch.ps1'), '-Name', $Name)
 
@@ -729,6 +771,7 @@ if ($DryRun) {
     "would remove before the start: $S\profile-push.bin, .item, .soid, $S\ah-control.txt, $S\account-push.bin"
     if ($Hosted) { 'post-game screens: not started (the hosted servers run their own copy)' } else { Show-Command 'background, hidden: the post-game screens' $watch }
     Show-Command 'waits for "in gameplay (112)"' $agr
+    $planned
     'inputs:'
     $inputs = @(@('schedule', $steps), @('world table', (Join-Path $mission 'world-table-tower.txt')), @('d1-agr-run.ps1', $agr[3]), @('post-game watch', $watch[3]))
     foreach ($i in $inputs) { '  {0,-8} {1}: {2}' -f $(if (Test-Path -LiteralPath $i[1]) { 'ok' } else { 'MISSING' }), $i[0], $i[1] }

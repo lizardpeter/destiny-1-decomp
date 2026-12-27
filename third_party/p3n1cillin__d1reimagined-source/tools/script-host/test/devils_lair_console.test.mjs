@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The Devils' Lair's refinery step, replayed on the content export (D1_BUNDLES_DIR; skips without it) with no lab assist, on the
-// script clock: the waves wait for the console, no squad blocks the step, and Sepiks's adds stop with him. Offline: nothing here says the step works in game.
+// script clock: the waves wait for the console, no clock ends a wave or the tank, and Sepiks's adds stop with him. Offline: nothing here says the step works in game.
 import assert from "node:assert/strict";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -132,21 +132,35 @@ describe("The Devils' Lair's refinery console and waves", { skip: !file && `D1_B
     }
     assert.equal(rowsSent.size, 2);
     assert.equal(placed.size, 8);
-    assert.ok(t.waiting("sq_objective_fallen02a"), "the first web is down and the next wave is out");
+    assert.ok(t.waiting("sq_objective_fallen02b"), "the first web is down and the next wave is out");
   });
 
-  it("releases at the cap on a squad that never dies", async () => {
+  it("holds on a squad that never dies while it is fresh, and goes on once nothing has changed for 180 s", async () => {
     const t = await start();
     t.advance(30);
     t.use();
     t.advance(30);
-    const stuck = "sq_objective_fallen01a";
-    t.report(stuck, 2);
+    t.report("sq_objective_fallen01a", 2);
+    t.advance(120);
     assert.ok(!t.waiting("sq_objective_suppressors01"), "held on the standing squad");
-    // 240 s for 01c's release, 240 s for 01a-c, then the Shanks and the suppressors
-    t.advance(240 * 2 + 90 + 240 + 30);
-    assert.ok(t.waiting("sq_objective_fallen02a"), "the first web is down and the next wave is out");
-    assert.ok(!t.logs.some((l) => l.includes(`${stuck} fell`)), "with the survivor left");
+    assert.ok(!t.waiting("sq_objective_fallen02b"));
+    t.advance(600);
+    assert.ok(t.logs.some((l) => l.includes("nothing changed in this fight")));
+  });
+
+  it("stays in the tank phase until the Devil Walker dies, ten minutes on", async () => {
+    const t = await start(4);
+    const opened = () => t.logs.some((l) => /phase04\.o_cosmo_strike01_door01 .*device position 1 /.test(l));
+    t.advance(40); // the phase's volume wait, then the tank is placed
+    t.report("sq_tank", 1);
+    t.advance(600);
+    assert.ok(t.waiting("sq_tank"), "the tank phase is waiting on it");
+    assert.ok(!t.logs.some((l) => l.includes("sq_tank fell")));
+    assert.ok(!opened(), "the door after the tank stays shut");
+    t.report("sq_tank", 0);
+    t.advance(10);
+    assert.ok(t.logs.some((l) => l.includes("sq_tank fell")));
+    assert.ok(opened(), "then the door opens: " + t.logs.filter((l) => l.includes("door")).join(" | "));
   });
 
   it("places no further adds once Sepiks is dead", async () => {

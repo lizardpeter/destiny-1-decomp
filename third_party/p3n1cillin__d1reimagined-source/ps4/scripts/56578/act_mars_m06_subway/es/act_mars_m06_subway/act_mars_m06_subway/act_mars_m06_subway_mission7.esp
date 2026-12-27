@@ -10,11 +10,14 @@
 # names, ours); the objective is done once they are dead (ours: the gates' own squads,
 # pf_warp_gate1 to 5, never changed in that run and are not written). The last squad that run
 # shows (sq_warpgate5_support_infinite) is placed as the clear starts and the clear is done once
-# it is dead (ours).
+# it is dead, or 60 s after it is placed: it refills by its name, and what ends the step in the
+# original is not in the game's data (ours).
 
 act_mars_m06_subway_objective_nav pf_objective_kill_warp_gates
 act_mars_m06_subway_objective pf_objective_generic_clear
+nav_point ap_subway_conflux
 encounter_handle enc_subway_m06
+encounter_handle bundle_04e6ac69  # recorded sequences
 
 script init(): pass
 
@@ -26,6 +29,22 @@ script main():
     sleep_until(enc_subway_m06.gates_cleared())
     pf_objective_kill_warp_gates.finish()
     pf_objective_generic_clear.announce()
+    pf_objective_generic_clear._player_objective.nav_point_activate(ap_subway_conflux)  # waypoint: the live capture's
     enc_subway_m06.begin_clear()
     sleep_until(enc_subway_m06.clear_cleared())
+    pf_objective_generic_clear._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_objective_generic_clear.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_generic_clear.seq_is_done())
+    sleep(1.1)
+    bundle_04e6ac69.seq_d_subway_clear_s01.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_objective_kill_warp_gates.seq_is_done())
+    bundle_04e6ac69.seq_m_climax_s01.cue_mask(3)
+    bundle_04e6ac69.seq_m_climax_s01.cue_stop()
+# end of recorded sequences

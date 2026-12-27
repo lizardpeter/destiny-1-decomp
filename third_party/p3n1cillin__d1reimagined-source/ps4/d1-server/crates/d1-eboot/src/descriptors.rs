@@ -449,3 +449,28 @@ pub fn render(walk: &Walk) -> String {
 fn pad(depth: usize) -> String {
     "   ".repeat(depth)
 }
+
+/// The image an object of this class starts from before a field of it was ever received: zeros, but for the classes whose
+/// own default block (build 56578) says otherwise. A sender leaves out what stands at its default, so with zeros a named
+/// enemy's full health (class 0x808005D9: a distance of 2048 at +4, two healths of 1 at +0x3C and +0x40) would read as 0.
+/// shortcut: one class, add others when a default of theirs matters.
+pub fn first_image(tag: u32, size: usize) -> Vec<u8> {
+    let mut image = vec![0; size];
+    if tag == 0x8080_05D9 && size >= 0x44 {
+        for (at, v) in [(4, 2048.0f32), (0x3C, 1.0), (0x40, 1.0)] {
+            image[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    image
+}
+
+#[cfg(test)]
+mod first_image_tests {
+    #[test]
+    fn a_named_enemy_starts_with_full_health() {
+        let image = super::first_image(0x8080_05D9, 72);
+        assert_eq!(f32::from_le_bytes(image[0x3C..0x40].try_into().unwrap()), 1.0);
+        assert_eq!(image.len(), 72);
+        assert_eq!(super::first_image(0x8080_0357, 160), vec![0; 160]);
+    }
+}

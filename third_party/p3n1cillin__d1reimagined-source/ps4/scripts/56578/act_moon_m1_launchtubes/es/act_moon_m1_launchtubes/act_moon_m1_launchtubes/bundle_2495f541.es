@@ -133,6 +133,79 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_moon_m1_launchtubes: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending():
+            if idle_after([sq_interior_back, sq_interior_melee, sq_interior_front, sq_drop_initial, sq_drop_a, sq_drop_c, sq_drop_d], []) > 0:
+                cw_0.give_up("sq_interior_back", sq_interior_back, false)
+                cw_1.give_up("sq_interior_melee", sq_interior_melee, true)
+                cw_2.give_up("sq_interior_front", sq_interior_front, false)
+                cw_3.give_up("sq_drop_initial", sq_drop_initial, false)
+                cw_4.give_up("sq_drop_a", sq_drop_a, false)
+                cw_5.give_up("sq_drop_c", sq_drop_c, true)
+                cw_6.give_up("sq_drop_d", sq_drop_d, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_interior_melee:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_drop_c:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_interior_back:
+        return cw_0.still_for()
+    if sq == sq_interior_melee:
+        return cw_1.still_for()
+    if sq == sq_interior_front:
+        return cw_2.still_for()
+    if sq == sq_drop_initial:
+        return cw_3.still_for()
+    if sq == sq_drop_a:
+        return cw_4.still_for()
+    if sq == sq_drop_c:
+        return cw_5.still_for()
+    if sq == sq_drop_d:
+        return cw_6.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -243,6 +316,12 @@ def drop_d_seen():
 def defend_cleared():
     return squads_dead([sq_interior_back, sq_interior_melee, sq_interior_front, sq_drop_initial, sq_drop_a, sq_drop_c, sq_drop_d], [])
 
+# The next Fallen come when a player crosses the volume. The objective is to defend the Ghost, so a
+# player may stay with it: with every enemy so far dead they come after 15 seconds (#1826).
+def walked_or_cleared(volume, squads):
+    sleep_until(volume.is_triggered() or squads_dead(squads, []))
+    sleep_until_timeout(volume.is_triggered(), 15)  # open value: ours
+
 def begin_false_start():
     false_start.wake()
 
@@ -257,7 +336,7 @@ script false_start():
     ship_in(sq_dropship_west__pilot, cps_dropship_west_enter, "enter_45", 1, true)
     sleep(4)
     pt_drop_exit.reset()
-    sleep_until(pt_drop_exit.is_triggered())
+    walked_or_cleared(pt_drop_exit, [sq_interior_back, sq_interior_melee])
     field(sq_interior_front, "0x437C398D")
     sleep(2)
     sq_drop_initial.set_task("0x81B1F773")
@@ -282,8 +361,7 @@ script true_start():
     ship_out(sq_dropship_east__pilot, cps_dropship_east_1_exit, "exit_90", true)
     sleep(15)
     ship_in(sq_dropship_east__pilot, cps_dropship_east_2_enter, "enter_45_stop", 0, true)
-    pt_accel_exit.reset()
-    sleep_until(pt_accel_exit.is_triggered())
+    walked_or_cleared(pt_accel_exit, [sq_interior_back, sq_interior_melee, sq_interior_front, sq_drop_initial, sq_drop_a, sq_drop_c])
     sq_drop_d.set_task("0x6D32C3A5")
     drop_from(sq_dropship_east__pilot, sq_drop_c)
     drop_from(sq_dropship_east__pilot, sq_drop_d)

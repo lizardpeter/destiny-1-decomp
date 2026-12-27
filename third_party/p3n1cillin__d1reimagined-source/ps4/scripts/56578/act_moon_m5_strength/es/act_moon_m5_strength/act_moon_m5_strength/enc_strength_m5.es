@@ -15,7 +15,8 @@
 # that cannot release before a cutter could have flown its exit path. The thrall rushes wait for
 # their volumes with no cap. Not written: the cave thrall, the annex ogre and the intro and guard
 # volumes (the reference places none of them). The gate objects (o_gate_rush, o_gate_intro,
-# o_gate_selection, o_gate_selection_b) are opened by the generic stand-in; o_m3_doors is left
+# o_gate_selection, o_gate_selection_b) are opened by the generic stand-in (the rush gate also has
+# its own move, the chamber bundle's, once the cave's two squads are dead); o_m3_doors is left
 # closed (nothing in the rows or the script says what it is).
 
 @activity_bundle("enc_strength_m5")
@@ -42,6 +43,7 @@ object o_gate_intro
 object o_gate_selection
 object o_gate_selection_b
 c_command_script __cs
+encounter_handle bundle_d53aaa20
 
 def arm_squad(sq):
     sq.set_objective(obj_strength_m5)
@@ -91,13 +93,14 @@ def wait_fall(boss):
 # stand-in (ours): opened when the area's objective starts; the trigger is not in the rows
 def open_doors():
     o_gate_rush.create()
-    o_gate_rush.set_device_position(1)
     o_gate_intro.create()
-    o_gate_intro.set_device_position(1)
     o_gate_selection.create()
-    o_gate_selection.set_device_position(1)
     o_gate_selection_b.create()
-    o_gate_selection_b.set_device_position(1)
+
+# The cave's two squads dead open the rush gate (the tomb ship's room; which squads count is ours, from their places).
+script rush_gate():
+    sleep_until_timeout(sq_cave_ledge.held_down(3) and sq_cave_floor.held_down(3), 180)  # stand-in, ours: from the drop on
+    bundle_d53aaa20.open_rush_gate()
 
 def field(sq, task):
     arm_squad(sq)
@@ -145,6 +148,7 @@ script approach():
     sq_cave_floor.set_task("0x8231A2B3")
     sleep(2)
     sq_cutter__pilot.drop_squad(sq_cave_floor)
+    rush_gate.wake()
     sleep(3)
     ship_out(sq_cutter__pilot, cps_cutter_1_exit, "exit_1", false)
     sleep_until_timeout(ship_gone(sq_cutter), 120)  # open value (ours): a safety net, see SHIP_CAP

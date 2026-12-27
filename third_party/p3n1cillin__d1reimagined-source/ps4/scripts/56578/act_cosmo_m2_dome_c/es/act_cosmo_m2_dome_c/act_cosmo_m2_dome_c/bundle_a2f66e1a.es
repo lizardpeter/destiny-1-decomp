@@ -14,6 +14,7 @@
 
 @activity_bundle(0xa2f66e1a)
 act_cosmo_m2_dome_c_interact obj_placement_m2_o1
+encounter_handle bundle_82945a01  # recorded sequences
 
 def place_group(squads):
     for sq in squads:
@@ -64,3 +65,18 @@ def grid_used():
 # the flag goes once the grid is used or the party has reached the volume (it is only raised by arm_grid)
 def disarm_grid():
     obj_placement_m2_o1.disarm()
+    if obj_placement_m2_o1.used():
+        obj_placement_m2_o1.scan(0.1, 6)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_placement_m2_o1.used())
+    sleep(1.5)
+    bundle_82945a01.seq_d_o1_s017.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(bundle_82945a01.seq_d_o1_s017.is_done())
+    bundle_82945a01.seq_d_o1_s016.cue_start()
+# end of recorded sequences

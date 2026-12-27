@@ -43,8 +43,8 @@ Native work, seeing the game run, needs inputs you dump yourself from a console 
 version CUSA00219 01.33 (executable build 56578). Nobody here can share them, and nothing derived
 from them goes in the repository.
 
-1. **Emulator:** build the project's shadPS4 fork,
-   [project-tiger-shadps4](https://github.com/p3n1cillin/project-tiger-shadps4) (branch `d1`).
+1. **Emulator:** build the project's shadPS4 fork in
+   [emulator/](../emulator/) (fetch its submodules first: `git submodule update --init --recursive`).
 2. **Inputs and generators:** follow [`ps4/BOOTSTRAP.md`](../ps4/BOOTSTRAP.md) for the order, and
    [`ps4/README.md`](../ps4/README.md#local-paths) for where the tools look for your files (`D1_ROOT`).
 3. **Play the first mission:** take the pad with `tools/ps4_setup/d1-agr-run.ps1`, or let

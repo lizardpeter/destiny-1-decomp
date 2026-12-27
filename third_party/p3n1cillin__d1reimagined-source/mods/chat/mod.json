@@ -1,0 +1,18 @@
+{
+    "id": "chat",
+    "name": "Chat",
+    "version": "1.0.0",
+    "author": "Project Tiger",
+    "description": "Text chat with your fireteam and everyone online.",
+    "licence": "GPL-2.0-or-later",
+    "game": "56578",
+    "api": 1,
+    "main": "main.js",
+    "servers": ["our", "test", "this-pc"],
+    "settings": [
+        { "key": "open", "type": "key", "label": "Open chat", "default": "enter" },
+        { "key": "size", "type": "choice", "label": "Text size", "options": ["Small", "Medium", "Large"], "default": "Medium" },
+        { "key": "fade", "type": "bool", "label": "Hide after a few seconds", "default": true },
+        { "key": "language", "type": "bool", "label": "Hide bad language", "default": false }
+    ]
+}

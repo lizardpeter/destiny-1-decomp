@@ -10,6 +10,14 @@
 @activity_bundle(0xa8d24bcb)
 trigger_volume oryx_spawn_line_volume
 player_trigger oryx_spawn_line_trigger bind(oryx_spawn_line_volume)
+sequence top0010_dialogue  # recorded sequences
+sequence top0020_dialogue  # recorded sequences
+sequence top0030_dialogue  # recorded sequences
+sequence top0040_dialogue  # recorded sequences
+sequence top0045_dialogue  # recorded sequences
+sequence top0080_dialogue  # recorded sequences
+sequence top0145_dialogue  # recorded sequences
+sequence top0150_dialogue  # recorded sequences
 
 def arm_squad(sq):
     pass

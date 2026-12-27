@@ -17,6 +17,7 @@ mission_darksnow_objective kill_taken_objective
 trigger_volume reveal_volume
 player_trigger reveal_trigger bind(reveal_volume)
 encounter_handle bundle_0e747941
+encounter_handle bundle_1702136e  # recorded sequences
 
 script init(): pass
 
@@ -24,7 +25,7 @@ script complete(): pass
 
 script main():
     reveal_trigger.reset()
-    sleep_until(reveal_trigger.is_triggered())
+    sleep_until_timeout(reveal_trigger.is_triggered(), 20)  # open value: ours; the spot lies close behind the door, and nobody should wait for it for ever
     sleep(1)
     bundle_0e747941.begin_reveal()
     sleep_until(bundle_0e747941.knight_arrived())
@@ -33,3 +34,16 @@ script main():
     sleep_until(bundle_0e747941.knight_dead())
     sleep(2)
     kill_taken_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(kill_taken_objective.seq_is_done())
+    sleep(1.4)
+    bundle_1702136e.phm_dks_990_140_dialogue_sequence.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(kill_taken_objective.seq_is_done())
+    bundle_1702136e.phm_dks_990_180_dialogue_sequence.cue_start()
+# end of recorded sequences

@@ -172,6 +172,16 @@ class GridSetsCacheTests(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 self.assertEqual(json.load(f), {"7": base.SETS})
 
+    def test_a_failing_grid_tool_raises_with_its_error(self):
+        failed = mock.Mock(stdout="", stderr="no package 0x0123", returncode=1)
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "grid-sets.json")
+            with mock.patch.object(self.tn, "SETS_CACHE", path), mock.patch.object(self.tn.grids, "_env", lambda: {}), \
+                    mock.patch.object(self.tn.subprocess, "run", lambda *a, **kw: failed):
+                with self.assertRaisesRegex(RuntimeError, "no package 0x0123"):
+                    self.tn.sets_of(7)
+            self.assertFalse(os.path.exists(path))
+
     def test_a_truncated_or_corrupt_file_is_rebuilt(self):
         for junk in (b'{"7": {"sets": [5, 5', b"", b"[1, 2]", b'{"7": 3}', b"\xff\xfe"):
             with tempfile.TemporaryDirectory() as root:

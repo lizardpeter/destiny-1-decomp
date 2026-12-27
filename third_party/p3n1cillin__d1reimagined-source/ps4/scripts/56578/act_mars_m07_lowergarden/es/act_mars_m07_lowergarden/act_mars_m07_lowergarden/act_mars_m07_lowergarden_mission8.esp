@@ -13,6 +13,7 @@ act_mars_m07_lowergarden_objective sp_objective_kill
 encounter_handle enc_lowergarden_m07
 trigger_volume tv_boss
 player_trigger pt_boss bind(tv_boss)
+encounter_handle bundle_e44359c7  # recorded sequences
 
 script init(): pass
 
@@ -24,4 +25,12 @@ script main():
     sleep_until(pt_boss.is_triggered())
     enc_lowergarden_m07.place_mino_b()
     sleep_until(enc_lowergarden_m07.mino_b_dead())
+    enc_lowergarden_m07.light_statue_b()
     sp_objective_kill.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_kill.seq_is_up())
+    bundle_e44359c7.seq_dialog_lowergarden_kill.cue_start()
+# end of recorded sequences

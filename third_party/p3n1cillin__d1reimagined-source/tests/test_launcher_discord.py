@@ -88,6 +88,32 @@ class Wiring(unittest.TestCase):
             self.assertEqual(r.stdout, f"1|{state}", (args, r.stderr))
 
 
+class HostedStatus(unittest.TestCase):
+    """On hosted servers the relay client writes D1_DISCORD_STATUS_FILE, the file the game reads."""
+
+    def test_linux_and_macos_give_the_relay_the_emulators_own_file(self):
+        for script, path in SCRIPTS.items():
+            text = path.read_text(encoding="utf-8")
+            lines = text.splitlines()
+            start = next(i for i, line in enumerate(lines) if '"$bin/d1-relay" ' in line and "_d1_relay_args[@]" in line)
+            self.assertTrue(lines[start].lstrip().startswith('D1_DISCORD_STATUS_FILE="$statusfile" '), script)
+            before = "\n".join(lines[start - 6:start])
+            self.assertIn("s/^D1_DISCORD_STATUS_FILE=//p", before, script)
+            self.assertIn('"$out/profile/emulator.env"', before, script)
+            self.assertIn('[[ "${D1_LAUNCHER_DISCORD:-}" != 0 ]] || statusfile=""', before, script)
+
+    def test_windows_hands_it_down_in_the_environment(self):
+        # the emulator's knobs are in the environment before the boot starts, and the boot's relay inherits them
+        game = (ROOT / "tools" / "ps4_setup" / "d1-full-game.ps1").read_text(encoding="utf-8")
+        self.assertLess(game.index("The emulator inherits this process's environment"), game.index("$bootProc = Start-Process"))
+        boot = (ROOT / "tools" / "ps4_setup" / "Start-D1ContainedBoot.ps1").read_text(encoding="utf-8")
+        relay = boot[boot.index("function Start-D1Relay("):boot.index("$p.Id | Set-Content")]
+        for word in ("D1_DISCORD", "UseNewEnvironment", "-Environment "):
+            self.assertNotIn(word, relay)
+        session = (ROOT / "tools" / "launcher" / "Start-D1Session.ps1").read_text(encoding="utf-8")
+        self.assertIn("$env_['D1_DISCORD_STATUS_FILE'] = $statusFilePath", session)
+
+
 class Setting(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

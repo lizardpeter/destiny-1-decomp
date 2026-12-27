@@ -17,6 +17,7 @@ raid_promise_chest chest_rewards
 trigger_volume tv_complete_phase
 player_trigger pt_complete_phase bind(tv_complete_phase)
 encounter_handle raid_promise_nest_boss
+encounter_handle raid_promise_horizon
 
 script init(): pass
 
@@ -28,5 +29,6 @@ script main():
     sleep_until(raid_promise_nest_boss.cleared())
     chest_rewards.reveal()
     pt_complete_phase.reset()
-    sleep_until(pt_complete_phase.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_complete_phase.is_triggered() or raid_promise_horizon.entered())
     po_nest_boss.finish()

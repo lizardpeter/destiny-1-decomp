@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import signal
 from pathlib import Path
 import shutil
 import socket
@@ -470,6 +471,7 @@ class ProcessSupervisor(unittest.TestCase):
 
     def test_a_stale_pid_file_never_signals_an_unrelated_process(self):
         other = subprocess.Popen(['sleep', '120'])
+        self.addCleanup(other.wait, timeout=10)
         self.addCleanup(other.kill)
         self.envdir.mkdir(parents=True, exist_ok=True)
         for what, start in (('right start time, wrong command line', proc_start(other.pid)), ('wrong start time', '1')):
@@ -496,24 +498,33 @@ class ProcessSupervisor(unittest.TestCase):
             'runner and slot not adjacent': [str(self.standin), 'x', '2'],
             'runner path inside a longer argument': [str(self.standin) + '.bak', '2'],
         }
+        # Block in bash itself. A separate sleep can outlive the shell and
+        # hold a test runner's captured output open after the test finishes.
+        def runner(*args):
+            return subprocess.Popen([BASH, '-c', 'read -r _', '_', *args],
+                                    stdin=subprocess.PIPE, start_new_session=True)
+
+        def record(pid):
+            self.pidfile.write_text(f'{pid} {proc_start(pid)}\n', encoding='utf-8')
+            (self.envdir / '2.env').write_text('D1R_TESTER=talice\n', encoding='utf-8')
+
         for what, args in cases.items():
-            with self.subTest(what):
-                other = subprocess.Popen([BASH, '-c', 'sleep 100; true', '_', *args])
-                self.addCleanup(other.kill)
-                self.pidfile.write_text(f'{other.pid} {proc_start(other.pid)}\n', encoding='utf-8')
-                (self.envdir / '2.env').write_text('D1R_TESTER=talice\n', encoding='utf-8')
+            with self.subTest(what), runner(*args) as other:
+                record(other.pid)
                 self.assertEqual(self.slot('stop').returncode, 0)
-                time.sleep(0.3)
-                self.assertTrue(alive(other.pid), f'{what}: must not be signalled')
+                other.communicate(b'ok\n', timeout=10)
+                self.assertEqual(other.returncode, 0, f'{what}: must not be signalled')
                 self.assertFalse(self.pidfile.exists())
-        # the exact form is the one that is live (and gets stopped)
-        # like a real set, it leads its own process group (stop signals the group)
-        other = subprocess.Popen([BASH, '-c', 'sleep 100; true', '_', str(self.standin), '2'], start_new_session=True)
-        self.addCleanup(other.kill)
-        self.pidfile.write_text(f'{other.pid} {proc_start(other.pid)}\n', encoding='utf-8')
-        (self.envdir / '2.env').write_text('D1R_TESTER=talice\n', encoding='utf-8')
-        self.assertEqual(self.slot('stop').returncode, 0)
-        self.assertTrue(wait_for(lambda: not alive(other.pid)), 'the matching runner is stopped')
+
+        # Reap the matching child during stop. Otherwise its zombie keeps the
+        # same start time in /proc for the entire TERM grace period.
+        with runner(str(self.standin), '2') as other:
+            record(other.pid)
+            reaper = threading.Thread(target=other.wait)
+            reaper.start()
+            self.assertEqual(self.slot('stop').returncode, 0)
+            reaper.join(timeout=10)
+            self.assertEqual(other.returncode, -signal.SIGTERM, 'the matching runner is stopped')
 
     def test_the_argument_matcher_with_made_up_command_lines(self):
         def runs(*args):
@@ -560,6 +571,7 @@ class ProcessSupervisor(unittest.TestCase):
 
     def test_a_stale_pid_file_does_not_make_the_slot_busy(self):
         other = subprocess.Popen(['sleep', '120'])
+        self.addCleanup(other.wait, timeout=10)
         self.addCleanup(other.kill)
         self.envdir.mkdir(parents=True, exist_ok=True)
         self.pidfile.write_text(f'{other.pid} {proc_start(other.pid)}\n', encoding='utf-8')
@@ -673,6 +685,23 @@ class SetRunDryRun(unittest.TestCase):
         env, _, _ = self.run_set('together', flags=['together-fresh.on'])
         self.assertEqual(env['D1_STORE_IMPORT'], '')   # Our servers' own Guardians: no copy of the Test server's
 
+    def test_chat_is_in_the_shared_sets_only_behind_its_flag(self):
+        for session in ('together', 'test-together'):
+            env, _, out = self.run_set(session, tester=session, tier='tester')
+            self.assertNotIn('D1_CHAT', env)
+            self.assertNotIn('--seat-bind', out)
+            env, _, out = self.run_set(session, tester=session, tier='tester', flags=['chat.on'])
+            self.assertEqual((env['D1_CHAT'], env['D1_CHAT_BIND']), ('1', '127.77.1.1:31318'))
+            self.assertIn('--seat-bind 127.77.1.1:31317 --mod-forward 127.77.1.1:31318 --seat-secret-file ', out)
+            self.assertEqual(env['D1_CHAT_SEAT_BIND'], '127.77.1.1:31319')
+            self.assertTrue(env['D1_CHAT_SECRET_FILE'].endswith('1.seat'), env['D1_CHAT_SECRET_FILE'])
+        for session, on in (('test-together', True), ('together', False)):
+            env, _, out = self.run_set(session, tester=session, tier='tester', flags=['chat-test.on'])
+            self.assertEqual(('D1_CHAT' in env, '--seat-bind' in out), (on, on), session)
+        env, _, out = self.run_set('orbit', flags=['chat.on'])
+        self.assertNotIn('D1_CHAT', env)
+        self.assertNotIn('--seat-bind', out)
+
     def test_test_together_is_the_shared_set_with_testers_own_guardians_and_no_item_manager(self):
         ours, _, _ = self.run_set('together')
         flags = ['together-fresh.on', 'items.on', 'store-lab.on']
@@ -757,21 +786,22 @@ class SetRunDryRun(unittest.TestCase):
         self.assertEqual(env['D1_STORE'], '1')
         self.assertIn('store current activity 164 queued', log)
 
-    def test_mission_gear_flag_swaps_the_shared_guardians_fixtures(self):
+    def test_a_picks_shared_guardian_wears_the_full_set_unless_flagged_off(self):
         self.completed(True)
         ch = self.t / 'current' / 'repo' / 'ps4' / 'fixtures' / '56578' / 'characters'
         gear = ['D1_PROFILE_FILE', 'D1_LOOT_GRANT', 'D1_INVENTORY', 'D1_ROSTER_DIR', 'D1_LOOT_GRANT_ROSTER']
-        off, _, _ = self.run_set('mission1', activity='168', flags=['store-lab.on'])
-        plain, log, _ = self.run_set('mission1', activity='168', flags=['store-lab.on', 'mission-gear.on'])
+        off, _, _ = self.run_set('mission1', activity='168', flags=['store-lab.on', 'mission-gear.off'])
+        self.assertEqual(off['D1_SHARED_GEAR_LIGHT'], '385')   # #966
+        plain, log, _ = self.run_set('mission1', activity='168', flags=['store-lab.on'])
         self.assertEqual({k: plain[k] for k in gear}, {k: off[k] for k in gear}, 'no fixtures in the release: unchanged')
         self.assertIn('no mission-gear fixtures', log)
         (ch / 'grants').mkdir(parents=True)
         (ch / 'grants' / 'profile-mission-gear-th.bin').write_bytes(b'')
         (ch / 'inventory-mission-gear').mkdir()
         (ch / 'roster-mission-gear').mkdir()
+        env, log, _ = self.run_set('mission1', activity='168', flags=['store-lab.on', 'mission-gear.off'])
+        self.assertEqual({k: env[k] for k in gear}, {k: off[k] for k in gear}, 'flagged off: the tutorial gear')
         env, log, _ = self.run_set('mission1', activity='168', flags=['store-lab.on'])
-        self.assertEqual({k: env[k] for k in gear}, {k: off[k] for k in gear}, 'flag off: byte-identical environment')
-        env, log, _ = self.run_set('mission1', activity='168', flags=['store-lab.on', 'mission-gear.on'])
         self.assertTrue(env['D1_PROFILE_FILE'].endswith('/characters/grants/profile-mission-gear-th.bin'))
         self.assertIn('khvostov-3598.bin|', env['D1_LOOT_GRANT'])
         self.assertTrue(env['D1_LOOT_GRANT'].endswith('/profile-mission-gear-th.bin'))
@@ -782,10 +812,11 @@ class SetRunDryRun(unittest.TestCase):
         self.assertIn('mission gear', log)
         # Plain mission 1, a pick of 164 and the other sessions never take it.
         for session, activity in (('mission1', ''), ('orbit', ''), ('tower', '')):
-            on, _, _ = self.run_set(session, activity=activity, flags=['store-lab.on', 'mission-gear.on'])
-            base, _, _ = self.run_set(session, activity=activity, flags=['store-lab.on'])
+            on, _, _ = self.run_set(session, activity=activity, flags=['store-lab.on'])
+            base, _, _ = self.run_set(session, activity=activity, flags=['store-lab.on', 'mission-gear.off'])
             self.assertEqual(on, base, session)
-        env, _, _ = self.run_set('mission1', activity='168', flags=['store-lab.on', 'mission-gear.on', 'pick-arm.off'])
+            self.assertEqual(on.get('D1_SHARED_GEAR_LIGHT'), '', session)   # not a pick: off
+        env, _, _ = self.run_set('mission1', activity='168', flags=['store-lab.on', 'pick-arm.off'])
         self.assertNotIn('D1_LOOT_GRANT_AT_SIGNIN', env)
         self.assertFalse(env['D1_PROFILE_FILE'].endswith('mission-gear-th.bin'))
 

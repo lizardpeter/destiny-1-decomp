@@ -5,8 +5,8 @@
 // compute), every shader a draw or dispatch binds, and a per-draw list of the state a renderer
 // needs (shaders, user data, render targets, depth, viewport, primitive and index setup).
 //
-// Trigger with F12 in the window, or D1_CAPTURE_FRAME=N to capture the Nth frame. Output goes to
-// D1_CAPTURE_DIR, else ~/.local/share/d1native/captures/<time>-f<frame>/:
+// Trigger with F12 in the window when D1_CAPTURE_KEY=1, or D1_CAPTURE_FRAME=N to capture the Nth frame. Output goes to
+// D1_CAPTURE_DIR, else <user dir>/captures/<time>-f<frame>/:
 //   summary.txt   what the frame did: packet counts, passes, render targets, shaders
 //   draws.txt     one entry per draw / dispatch with its state
 //   shaders.txt   one line per shader; the binaries are in shaders/
@@ -489,8 +489,7 @@ static void start(void) {
     if (d && *d) {
         snprintf(g_dir, sizeof g_dir, "%s/%s-f%lu", d, stamp, g_frame);
     } else {
-        const char* home = getenv("HOME");
-        snprintf(g_dir, sizeof g_dir, "%s/.local/share/d1native/captures/%s-f%lu", home ? home : ".", stamp, g_frame);
+        snprintf(g_dir, sizeof g_dir, "%s/captures/%s-f%lu", g_userdir ? g_userdir : ".", stamp, g_frame);
     }
     char sub[1100];
     snprintf(sub, sizeof sub, "%s/shaders", g_dir);

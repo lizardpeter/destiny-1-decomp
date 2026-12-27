@@ -8,14 +8,17 @@
 # third-stage and delivery adds, the ultra harpy (squad sq_boss, member __ultra_harpy), the six
 # relay carries (pf_carry_90_270 and its five siblings) and the reveal volume. Authored from the
 # row names; the order is ours. Not written: the pickup, delivery and Vex clouds, the walls and
-# centre avoidance object, the doors and the beam (devices), the boss's invulnerability hop-on,
-# the kill volumes (a trigger group of twenty-nine and their volumes), the firing areas and squad
-# groups (the rows list no children), the machine and the sniper influencer.
+# centre avoidance object, the walls and centre pieces that move in the fight (devices: they can
+# block the way), the exit door (no order for it is seen), the boss's invulnerability hop-on, the
+# sweeps of the kill volumes (their resting state is switched as a recording does it), the firing
+# areas and squad groups (the rows list no children), the machine and the sniper influencer.
 
 @activity_bundle("strike_tracker_tracker")
 bool pickup_done = false
 bool deliver_done = false
 bool boss_done = false
+device d_beam
+device d_pit_floor
 trigger_volume tv_reveal_boss
 player_trigger pt_reveal_boss bind(tv_reveal_boss)
 squad_member sq_boss__ultra_harpy
@@ -36,8 +39,6 @@ strike_tracker_carry pf_carry_270_90
 strike_tracker_carry pf_carry_270_180
 strike_tracker_squadwait cw_0
 strike_tracker_squadwait cw_1
-strike_tracker_squadwait cw_2
-strike_tracker_squadwait cw_3
 strike_tracker_squadwait cw_4
 strike_tracker_squadwait cw_5
 strike_tracker_squadwait cw_6
@@ -69,6 +70,64 @@ strike_tracker_squadwait cw_31
 strike_tracker_squadwait cw_32
 strike_tracker_squadwait cw_33
 strike_tracker_squadwait cw_34
+trigger_volume kv_10
+trigger_group t_kv_10 bind(kv_10)
+trigger_volume kv_20
+trigger_group t_kv_20 bind(kv_20)
+trigger_volume kv_30
+trigger_group t_kv_30 bind(kv_30)
+trigger_volume kv_40
+trigger_group t_kv_40 bind(kv_40)
+trigger_volume kv_50
+trigger_group t_kv_50 bind(kv_50)
+trigger_volume kv_60
+trigger_group t_kv_60 bind(kv_60)
+trigger_volume kv_70
+trigger_group t_kv_70 bind(kv_70)
+trigger_volume kv_80
+trigger_group t_kv_80 bind(kv_80)
+trigger_volume kv_90
+trigger_group t_kv_90 bind(kv_90)
+trigger_volume kv_100
+trigger_group t_kv_100 bind(kv_100)
+trigger_volume kv_110
+trigger_group t_kv_110 bind(kv_110)
+trigger_volume kv_120
+trigger_group t_kv_120 bind(kv_120)
+trigger_volume kv_130
+trigger_group t_kv_130 bind(kv_130)
+trigger_volume kv_140
+trigger_group t_kv_140 bind(kv_140)
+trigger_volume kv_150
+trigger_group t_kv_150 bind(kv_150)
+trigger_volume kv_160
+trigger_group t_kv_160 bind(kv_160)
+trigger_volume kv_170
+trigger_group t_kv_170 bind(kv_170)
+trigger_volume kv_180
+trigger_group t_kv_180 bind(kv_180)
+trigger_volume kv_190
+trigger_group t_kv_190 bind(kv_190)
+trigger_volume kv_200
+trigger_group t_kv_200 bind(kv_200)
+trigger_volume kv_210
+trigger_group t_kv_210 bind(kv_210)
+trigger_volume kv_220
+trigger_group t_kv_220 bind(kv_220)
+trigger_volume kv_230
+trigger_group t_kv_230 bind(kv_230)
+trigger_volume kv_240
+trigger_group t_kv_240 bind(kv_240)
+trigger_volume kv_250
+trigger_group t_kv_250 bind(kv_250)
+trigger_volume kv_260
+trigger_group t_kv_260 bind(kv_260)
+trigger_volume kv_270
+trigger_group t_kv_270 bind(kv_270)
+trigger_volume kv_center
+trigger_group t_kv_center bind(kv_center)
+trigger_volume kv_stairs
+trigger_group t_kv_stairs bind(kv_stairs)
 
 def arm_squad(sq):
     pass
@@ -79,10 +138,6 @@ def carry_mark(sq):
         cw_0.mark()
     if sq == sq_sniper0:
         cw_1.mark()
-    if sq == sq_sniper1:
-        cw_2.mark()
-    if sq == sq_sniper2:
-        cw_3.mark()
     if sq == sq_initial_harpies[0]:
         cw_4.mark()
     if sq == sq_initial_harpies[1]:
@@ -152,10 +207,6 @@ def squad_gone(sq):
         return cw_0.gone(sq_initial_pickup_adds, "sq_initial_pickup_adds", false, "")
     if sq == sq_sniper0:
         return cw_1.gone(sq_sniper0, "sq_sniper0", false, "")
-    if sq == sq_sniper1:
-        return cw_2.gone(sq_sniper1, "sq_sniper1", false, "")
-    if sq == sq_sniper2:
-        return cw_3.gone(sq_sniper2, "sq_sniper2", false, "")
     if sq == sq_initial_harpies[0]:
         return cw_4.gone(sq_initial_harpies[0], "sq_initial_harpies[0]", false, "")
     if sq == sq_initial_harpies[1]:
@@ -228,8 +279,6 @@ script carry_clock():
         held = false
         held = cw_0.observe(sq_initial_pickup_adds, "sq_initial_pickup_adds", false, "") or held
         held = cw_1.observe(sq_sniper0, "sq_sniper0", false, "") or held
-        held = cw_2.observe(sq_sniper1, "sq_sniper1", false, "") or held
-        held = cw_3.observe(sq_sniper2, "sq_sniper2", false, "") or held
         held = cw_4.observe(sq_initial_harpies[0], "sq_initial_harpies[0]", false, "") or held
         held = cw_5.observe(sq_initial_harpies[1], "sq_initial_harpies[1]", false, "") or held
         held = cw_6.observe(sq_pickup_adds[0], "sq_pickup_adds[0]", false, "") or held
@@ -266,6 +315,191 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("strike_tracker: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_20.pending() or cw_21.pending() or cw_22.pending() or cw_23.pending() or cw_24.pending() or cw_25.pending() or cw_26.pending() or cw_27.pending() or cw_28.pending() or cw_29.pending() or cw_30.pending() or cw_31.pending() or cw_32.pending() or cw_33.pending() or cw_34.pending():
+            if idle_after([sq_initial_pickup_adds, sq_sniper0, sq_initial_harpies[0], sq_initial_harpies[1], sq_pickup_adds[0], sq_pickup_adds[1], sq_pickup_adds[2], sq_pickup_adds[3], sq_pickup_adds[4], sq_pickup_adds[5], sq_pickup_adds[6], sq_pickup_adds[7], sq_pickup_adds[8], sq_pickup_adds[9], sq_pickup_adds[10], sq_pickup_adds[11], sq_deliver_adds[0], sq_deliver_adds[1], sq_deliver_adds[2], sq_deliver_adds[3], sq_deliver_adds[4], sq_deliver_adds[5], sq_deliver_adds[6], sq_deliver_adds[7], sq_deliver_adds[8], sq_deliver_adds[9], sq_deliver_adds[10], sq_deliver_adds[11], sq_third_stage_adds[0], sq_third_stage_adds[1], sq_third_stage_adds[2], sq_third_stage_adds[3], sq_third_stage_adds[4]], []) > 0:
+                cw_0.give_up("sq_initial_pickup_adds", sq_initial_pickup_adds, true)
+                cw_1.give_up("sq_sniper0", sq_sniper0, true)
+                cw_4.give_up("sq_initial_harpies[0]", sq_initial_harpies[0], false)
+                cw_5.give_up("sq_initial_harpies[1]", sq_initial_harpies[1], false)
+                cw_6.give_up("sq_pickup_adds[0]", sq_pickup_adds[0], true)
+                cw_7.give_up("sq_pickup_adds[1]", sq_pickup_adds[1], true)
+                cw_8.give_up("sq_pickup_adds[2]", sq_pickup_adds[2], true)
+                cw_9.give_up("sq_pickup_adds[3]", sq_pickup_adds[3], true)
+                cw_10.give_up("sq_pickup_adds[4]", sq_pickup_adds[4], true)
+                cw_11.give_up("sq_pickup_adds[5]", sq_pickup_adds[5], true)
+                cw_12.give_up("sq_pickup_adds[6]", sq_pickup_adds[6], true)
+                cw_13.give_up("sq_pickup_adds[7]", sq_pickup_adds[7], true)
+                cw_14.give_up("sq_pickup_adds[8]", sq_pickup_adds[8], true)
+                cw_15.give_up("sq_pickup_adds[9]", sq_pickup_adds[9], true)
+                cw_16.give_up("sq_pickup_adds[10]", sq_pickup_adds[10], true)
+                cw_17.give_up("sq_pickup_adds[11]", sq_pickup_adds[11], true)
+                cw_18.give_up("sq_deliver_adds[0]", sq_deliver_adds[0], true)
+                cw_19.give_up("sq_deliver_adds[1]", sq_deliver_adds[1], true)
+                cw_20.give_up("sq_deliver_adds[2]", sq_deliver_adds[2], true)
+                cw_21.give_up("sq_deliver_adds[3]", sq_deliver_adds[3], true)
+                cw_22.give_up("sq_deliver_adds[4]", sq_deliver_adds[4], false)
+                cw_23.give_up("sq_deliver_adds[5]", sq_deliver_adds[5], false)
+                cw_24.give_up("sq_deliver_adds[6]", sq_deliver_adds[6], false)
+                cw_25.give_up("sq_deliver_adds[7]", sq_deliver_adds[7], false)
+                cw_26.give_up("sq_deliver_adds[8]", sq_deliver_adds[8], false)
+                cw_27.give_up("sq_deliver_adds[9]", sq_deliver_adds[9], false)
+                cw_28.give_up("sq_deliver_adds[10]", sq_deliver_adds[10], false)
+                cw_29.give_up("sq_deliver_adds[11]", sq_deliver_adds[11], false)
+                cw_30.give_up("sq_third_stage_adds[0]", sq_third_stage_adds[0], false)
+                cw_31.give_up("sq_third_stage_adds[1]", sq_third_stage_adds[1], false)
+                cw_32.give_up("sq_third_stage_adds[2]", sq_third_stage_adds[2], false)
+                cw_33.give_up("sq_third_stage_adds[3]", sq_third_stage_adds[3], false)
+                cw_34.give_up("sq_third_stage_adds[4]", sq_third_stage_adds[4], true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_initial_pickup_adds:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper0:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[3]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[4]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[5]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[6]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[7]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[8]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[9]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[10]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pickup_adds[11]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_deliver_adds[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_deliver_adds[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_deliver_adds[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_deliver_adds[3]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_third_stage_adds[4]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_initial_pickup_adds:
+        return cw_0.still_for()
+    if sq == sq_sniper0:
+        return cw_1.still_for()
+    if sq == sq_initial_harpies[0]:
+        return cw_4.still_for()
+    if sq == sq_initial_harpies[1]:
+        return cw_5.still_for()
+    if sq == sq_pickup_adds[0]:
+        return cw_6.still_for()
+    if sq == sq_pickup_adds[1]:
+        return cw_7.still_for()
+    if sq == sq_pickup_adds[2]:
+        return cw_8.still_for()
+    if sq == sq_pickup_adds[3]:
+        return cw_9.still_for()
+    if sq == sq_pickup_adds[4]:
+        return cw_10.still_for()
+    if sq == sq_pickup_adds[5]:
+        return cw_11.still_for()
+    if sq == sq_pickup_adds[6]:
+        return cw_12.still_for()
+    if sq == sq_pickup_adds[7]:
+        return cw_13.still_for()
+    if sq == sq_pickup_adds[8]:
+        return cw_14.still_for()
+    if sq == sq_pickup_adds[9]:
+        return cw_15.still_for()
+    if sq == sq_pickup_adds[10]:
+        return cw_16.still_for()
+    if sq == sq_pickup_adds[11]:
+        return cw_17.still_for()
+    if sq == sq_deliver_adds[0]:
+        return cw_18.still_for()
+    if sq == sq_deliver_adds[1]:
+        return cw_19.still_for()
+    if sq == sq_deliver_adds[2]:
+        return cw_20.still_for()
+    if sq == sq_deliver_adds[3]:
+        return cw_21.still_for()
+    if sq == sq_deliver_adds[4]:
+        return cw_22.still_for()
+    if sq == sq_deliver_adds[5]:
+        return cw_23.still_for()
+    if sq == sq_deliver_adds[6]:
+        return cw_24.still_for()
+    if sq == sq_deliver_adds[7]:
+        return cw_25.still_for()
+    if sq == sq_deliver_adds[8]:
+        return cw_26.still_for()
+    if sq == sq_deliver_adds[9]:
+        return cw_27.still_for()
+    if sq == sq_deliver_adds[10]:
+        return cw_28.still_for()
+    if sq == sq_deliver_adds[11]:
+        return cw_29.still_for()
+    if sq == sq_third_stage_adds[0]:
+        return cw_30.still_for()
+    if sq == sq_third_stage_adds[1]:
+        return cw_31.still_for()
+    if sq == sq_third_stage_adds[2]:
+        return cw_32.still_for()
+    if sq == sq_third_stage_adds[3]:
+        return cw_33.still_for()
+    if sq == sq_third_stage_adds[4]:
+        return cw_34.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -315,6 +549,13 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+# The beam and the pit floor are at position 1 when one run of the live capture creates them (capture). The beam's on and off
+# with each relay is not written (our relays are all open at once); the floor's drop at the end is not written, so that nobody
+# is dropped.
+def show_arena():
+    d_beam.set_device_position(1)
+    d_pit_floor.set_device_position(1)
+
 def arm_reveal():
     # Armed before anything waits on it: nothing else resets this trigger, and a trigger nobody armed is never reported (ours).
     pt_reveal_boss.reset()
@@ -326,7 +567,7 @@ def begin_pickup():
     sc_pickup.wake()
 
 script sc_pickup():
-    fight([sq_initial_pickup_adds, sq_sniper0, sq_sniper1, sq_sniper2], [sq_initial_harpies])
+    fight([sq_initial_pickup_adds, sq_sniper0], [sq_initial_harpies])
     fight([], [sq_pickup_adds])
     pickup_done = true
 
@@ -364,3 +605,45 @@ script sc_boss():
 
 def boss_cleared():
     return boss_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_initial_pickup_adds.area_entered()
+
+# volume switches as a recording of the original does them
+def zones_arena():
+    t_kv_10.deactivate()
+    t_kv_20.deactivate()
+    t_kv_30.deactivate()
+    t_kv_40.deactivate()
+    t_kv_50.deactivate()
+    t_kv_60.deactivate()
+    t_kv_70.deactivate()
+    t_kv_80.deactivate()
+    t_kv_90.deactivate()
+    t_kv_100.deactivate()
+    t_kv_110.deactivate()
+    t_kv_120.deactivate()
+    t_kv_130.deactivate()
+    t_kv_140.deactivate()
+    t_kv_150.deactivate()
+    t_kv_160.deactivate()
+    t_kv_170.deactivate()
+    t_kv_180.deactivate()
+    t_kv_190.deactivate()
+    t_kv_200.deactivate()
+    t_kv_210.deactivate()
+    t_kv_220.deactivate()
+    t_kv_230.deactivate()
+    t_kv_240.deactivate()
+    t_kv_250.deactivate()
+    t_kv_260.deactivate()
+    t_kv_270.deactivate()
+
+# volume switches as a recording of the original does them
+def zones_pickup():
+    t_kv_center.deactivate()
+
+# volume switches as a recording of the original does them
+def zones_end():
+    t_kv_stairs.deactivate()

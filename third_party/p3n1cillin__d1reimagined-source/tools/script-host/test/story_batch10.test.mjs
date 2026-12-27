@@ -63,7 +63,7 @@ const STRIKES = [
       "cosmo_m0_phase03_hangar.obj_m0_m04a",
       "cosmo_m0_phase03_hangar.obj_m0_m04b",
     ],
-    encounters: { bundle_ecf574b5: 0xecf574b5, bundle_fc0e45a3: 0xfc0e45a3, bundle_9243dffb: 0x9243dffb, bundle_062dd95d: 0x062dd95d },
+    encounters: { bundle_3c2f5ed5: 0x3c2f5ed5, bundle_ecf574b5: 0xecf574b5, bundle_fc0e45a3: 0xfc0e45a3, bundle_9243dffb: 0x9243dffb, bundle_062dd95d: 0x062dd95d },
     regions: { highway: [112,113], breach: [24], graveyard: [96], hangar: [104,105] },
     minMembers: 10,
   },
@@ -119,6 +119,7 @@ const STRIKES = [
       "phase_boss_fight.obj_kill_sepiks",
     ],
     encounters: { bundle_85519f31: 0x85519f31 },
+    devices: 1,  // the tram's device row is ordered once (#1291)
     regions: { peak: [8,9,10] },
     minMembers: 10,
   },
@@ -428,6 +429,7 @@ for (const strike of STRIKES) {
       assert.equal(loaded.stand_in, false, "on the content's own rows");
       assert.deepEqual(loaded.compile_errors, []);
 
+      if (strike.devices) process.env.D1_AH_SCRIPTS_DEVICE_ROWS = "1";  // read when the script orders the row
       const messages = [];
       const take = (out) => messages.push(...out);
       take(session.handle({ type: "start" }));
@@ -458,6 +460,12 @@ for (const strike of STRIKES) {
       console.log(`# ${world}: phases began at (script s) ${phaseAt.join(", ")}; activity_complete at ${Math.round(completeAt)} s, ${session.assistList().length} assists`);
 
       const logs = messages.filter((m) => m.type === "log").map((m) => m.text);
+      if (strike.devices) {
+        delete process.env.D1_AH_SCRIPTS_DEVICE_ROWS;
+        const orders = logs.filter((l) => l.includes("device position"));
+        console.log(`# ${world}: ${orders.join("; ")}`);
+        assert.equal(orders.filter((l) => l.includes("device position 1 ")).length, strike.devices, "the tram is ordered");
+      }
       assert.deepEqual(logs.filter((t) => /thread \S+ failed|is not a row/.test(t)), [], "no script thread failed and no member is an inert handle");
 
       // every squad and object a phase file declares (a squad or object row of the phase bundle) is placed: its rows change in the replay

@@ -106,7 +106,7 @@ done(pobj_hubsilo)`,
       trigs: ["pt_bossdoor"],
       defs: SHOW,
       body: `show(pobj_gotoboss)
-sleep_until(pt_bossdoor.is_triggered())
+sleep_until_timeout(pt_bossdoor.is_triggered(), 180)  # ours: the waypoint is outside this volume
 done(pobj_gotoboss)`,
     },
     {
@@ -160,7 +160,7 @@ def bridge_cleared():
     },
     {
       bundle: BU,
-      header: `The bunker: the encounter of phase_hubbunker and phase_midboss, in the bundle ${BU} (slice set 32). The Fallen outside the bunker, inside it and in its left and right halls (with a melee squad and two snipers), the captain mid-boss with his adds, and the Hive set of all of these (the _b squads, a wizard mid-boss and boomers), which is not written. Authored from the row names; the order, and which halls come after which, are ours. Not written: the tripwires, the bone traps, the nanite colonies, the three seraph turrets, the doors (devices) and their monitors except the inner door's, the punisher and the blocker, the ammo drops, the AI objectives and squad groups (the rows list no children).`,
+      header: `The bunker: the encounter of phase_hubbunker and phase_midboss, in the bundle ${BU} (slice set 32). The Fallen outside the bunker, inside it and in its left and right halls (with a melee squad and two snipers), the captain mid-boss with his adds, and the Hive set of all of these (the _b squads, a wizard mid-boss and boomers), which is not written. Authored from the row names; the order, and which halls come after which, are ours. The nanite colonies and tripwires are made by objects.mjs. Not written: the bone traps, the three seraph turrets, the doors (devices) and their monitors except the inner door's, the punisher and the blocker, the ammo drops, the AI objectives and squad groups (the rows list no children).`,
       body(e) {
         e.bools.push("outside_done = false", "inside_done = false", "midboss_done = false");
         e.trig("pt_inleft_ambush", "pt_inright_ambush");
@@ -210,8 +210,13 @@ def midboss_cleared():
     },
     {
       bundle: SI,
-      header: `The silo: the encounter of phase_hubsilo and phase_boss, in the bundle ${SI} (slice set 128). Four silo stages, each with its rooms (stage 1: three silo squads and five room squads; stage 4 the last silo squad and rooms 4 and 5), the boss (Korvik, squad sq_oath_boss member __korvik, and the blind ogre, sq_oath_boss_1 member __blind_ogre) with five add squads and fifteen add shank squads, and the scan object. The _b set of each stage is the Hive variant and is not written. Authored from the row names; which room goes with which silo stage is the number in its name, and the order inside a stage is ours. Not written: the chains, the ogre's invulnerability hop-on, the pheromone clouds, the nanite colonies, the seventeen doors (devices), the four boss points, the quarantine volume, the ammo drops and the squad groups (the rows list no children).`,
+      header: `The silo: the encounter of phase_hubsilo and phase_boss, in the bundle ${SI} (slice set 128). Four silo stages, each with its rooms (stage 1: three silo squads and five room squads; stage 4 the last silo squad and rooms 4 and 5), the boss (Korvik, squad sq_oath_boss member __korvik, and the blind ogre, sq_oath_boss_1 member __blind_ogre) with five add squads and fifteen add shank squads, and the scan object. The _b set of each stage is the Hive variant and is not written. Authored from the row names; which room goes with which silo stage is the number in its name, and the order inside a stage is ours. Not written: the chains, the ogre's invulnerability hop-on, the pheromone clouds, the seventeen doors (devices), the four boss points, the quarantine volume, the ammo drops and the squad groups (the rows list no children). The nanite colonies are made by objects.mjs.`,
       extraDecls: ["interactable scan_use"],
+      after: `# The Ghost's scan ends: the object goes to 1 after the use.
+script sc_scan_end():
+    sleep_until(scan_use.is_active())
+    sleep(6)  # ours: the scan's length is not observed
+    o_scanogre.set_device_position(1)`,
       body(e) {
         e.bools.push("silo_done = false", "boss_done = false");
         e.trig("pt_silo2", "pt_silo3", "pt_silo4");
@@ -240,6 +245,7 @@ def silo_cleared():
 def arm_scan():
     o_scanogre.create()
     scan_use.enable_all_players()
+    sc_scan_end.wake()
 
 def scanned():
     return scan_use.is_active()

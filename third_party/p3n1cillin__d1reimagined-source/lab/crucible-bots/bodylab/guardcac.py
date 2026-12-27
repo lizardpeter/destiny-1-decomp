@@ -7,8 +7,7 @@ there, after everything else of the function had gone well: only the first bytes
 to ask, so the call is left out and the body goes like the others; how often, which body, its first 256 bytes and who asked (the
 return addresses, read from the frames) are kept in our own page and said in the brains' log. Every other body goes the game's own way.
     guardcac.py install | status | remove"""
-import ctypes, json, os, struct, sys
-from ctypes import wintypes as wt
+import json, os, struct, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); MOD = os.path.dirname(HERE)
 SITE, TRAMP = 0xCAC82C, 0x18D4700  # 56578 eboot address, unverified
 ORIG = bytes.fromhex('498b064c89f7ff5038')
@@ -39,13 +38,10 @@ def install(g, say=print):
     if any(pad):
         say(f'guard 0xCAC832: not installed, padding {TRAMP:#x} is not free ({pad.hex()})')
         return None
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.VirtualAllocEx.restype = ctypes.c_void_p
-    k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
-    cave = k32.VirtualAllocEx(p.h, None, 0x1000, 0x3000, 0x40)
-    page = k32.VirtualAllocEx(p.h, None, 0x2000, 0x3000, 0x04)
+    cave = p.alloc(0x1000, code=True)
+    page = p.alloc(0x2000)
     if not cave or not page:
-        say('guard 0xCAC832: VirtualAllocEx failed')
+        say('guard 0xCAC832: no memory in the game')
         return None
     c = bytearray(CAVE)
     i = c.index(b'\x11' * 8); c[i:i + 8] = struct.pack('<Q', page)

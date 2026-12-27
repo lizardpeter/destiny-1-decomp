@@ -5,10 +5,10 @@
 # activity goes live. The objective is the console of the mesa garage: the placement
 # pf_obj_mesa_garage_placement, whose object carries the identifier of the objective's
 # own object. Using it opens the Mesa gatehouse door and starts the gatehouse cave
-# (enc_gatehouse_portal2, slice set 72 in the capture); the phase has no volume of its
-# own, so it ends when the cave is clear. What the console starts is our reading of the
-# names (the export links no squad and no door to it), as is that the cave belongs to
-# this phase: the capture shows only dialogue triggers between the slice change to the
+# (enc_gatehouse_portal2, slice set 72 in the capture); the phase ends 3.2 s after the
+# use, as recordings of the original do, and the cave is fought while the next phase's objective
+# is up. What the console starts is our reading of the names (the export links no squad and no
+# door to it), as is that the cave belongs to this phase: the capture shows only dialogue triggers between the slice change to the
 # cave and the next phase's arrival volume. STAND-IN (ours): a console
 # not used starts the same by itself, 45 s after the party is at the garage, or 180 s after
 # the objective is announced if the garage's monitor never reports it. That 180 s also runs out while a working monitor has
@@ -22,6 +22,8 @@
 mars_portal_2_objective_nav pf_obj_mesa_garage
 encounter_handle enc_gatehouse_portal2
 encounter_handle bundle_77e0c26a
+encounter_handle enc_gatehouse_outer_portal2
+encounter_handle bundle_83f52850  # recorded sequences
 
 script init(): pass
 
@@ -37,8 +39,27 @@ script main():
     sleep_until_timeout(bundle_77e0c26a.console_used() or bundle_77e0c26a.party_at_garage(), 180)  # stand-in, ours: the garage's monitor may never report
     if bundle_77e0c26a.party_at_garage():
         sleep_until_timeout(bundle_77e0c26a.console_used(), 45)  # stand-in, ours
+    used = bundle_77e0c26a.console_used()
     bundle_77e0c26a.disarm_console()
     enc_gatehouse_portal2.open_door()
     enc_gatehouse_portal2.begin_cave()
-    sleep_until(enc_gatehouse_portal2.cave_cleared())
+    # the original ends the objective 3.2 to 3.3 s after the console's use (one recording of each); the cave fight goes on behind it
+    if used:
+        sleep(3.2)
+    else:
+        # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+        sleep_until(enc_gatehouse_portal2.cave_cleared() or enc_gatehouse_outer_portal2.passed())  # stand-in, ours: with no use reported it stands until the cave is clear
     pf_obj_mesa_garage.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_obj_mesa_garage.seq_is_up())
+    bundle_83f52850.cue_intro.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_obj_mesa_garage.seq_is_up())
+    sleep(1.1)
+    bundle_83f52850.mss02_010_030_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

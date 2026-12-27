@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Unit tests for the detail of a bug report (d1l/diag.h): the timeline's lines, rotation and exit codes, the PC facts text, the Windows
@@ -818,6 +818,18 @@ int main() {
         }
         // a secret this process knows, even without a shape, is not shown either
         EXPECT(windowFailureText("The game's emulator ended; token a-secret-that-has-no-shape\n", "", "", "log.txt", true, true, {"a-secret-that-has-no-shape"}) == fixed);
+
+        // a program a security program blocked: the script's own first line, whole, in both modes, and Setup stays shut
+        // (tests/test_blocked_start.py holds these two literals to Start-D1ContainedBoot.ps1's text)
+        const std::string kBlockedEmulator = "Refusing: Windows would not start shadPS4.exe (Windows error 5): a security program (or Windows Security's Controlled folder access) blocked it. Allow the release folder in your security program (or restore shadPS4.exe from its quarantine), then press Play again. Smart App Control can't allow single programs: if it is on, Windows Security > App & browser control > Smart App Control settings decides.";
+        const std::string kBlockedRelay = "Refusing: Windows would not start d1-relay.exe (Windows error 5): a security program (or Windows Security's Controlled folder access) blocked it. Allow the release folder in your security program (or restore d1-relay.exe from its quarantine), then press Play again. Smart App Control can't allow single programs: if it is on, Windows Security > App & browser control > Smart App Control settings decides.";
+        for (const std::string& blocked : {kBlockedEmulator, kBlockedRelay}) {
+            const std::string written = blocked + "\nWindows said: cannot start 'D:\\Fake" "Home\\someone\\x.exe': Access is denied.\r\n";
+            EXPECT(windowFailureText(written, "", "", "log.txt", true, true, none) == blocked);
+            EXPECT(!has(windowFailureText(written, "", "", "log.txt", true, false, none), fixed));
+            EXPECT(!setupOpensAfterFailure(true, written, "") && !setupOpensAfterFailure(true, "\xEF\xBB\xBF" + written, "boot.err text"));
+        }
+        EXPECT(windowFailureText("Refusing: Windows would not start D:\\Fake" "Home\\x.exe\n", "", "", "log.txt", true, true, none) == fixed);
 
         // a known fatal line: the table's explanation alone, in hosted and local mode, never the log line (a planted key stays out)
         const std::string noisy = "[Lib.Kernel] " + kKey + " " + kAddress + " D:\\Fake" "Home\\someone\\g networking:sku_manager: failed to validate signature\n";

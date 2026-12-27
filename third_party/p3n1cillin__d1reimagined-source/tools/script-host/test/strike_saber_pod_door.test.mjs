@@ -29,7 +29,7 @@ describe("script text", () => {
     const e = text(SAB, "enc_hive_shore_reliquary.es");
     assert.match(e, /def wait_door\(\):\n {4}pt_door_entry\.reset\(\)\n {4}sleep_until\(pt_door_entry\.is_triggered\(\)\)/);
     assert.ok(!e.includes("def at_door"), "no polled wait on the volume");
-    assert.match(text(SAB, `${SAB}_mission3.esp`), /announce\(\)\n {4}enc_hive_shore_reliquary\.wait_door\(\)\n {4}enc_hive_shore_reliquary\.arm_door\(\)\n {4}sleep_until\(enc_hive_shore_reliquary\.door_used\(\)\)/);
+    assert.match(text(SAB, `${SAB}_mission3.esp`), /announce\(\)\n(?: {4}enc_hive_shore_reliquary\.(?:open_shore_door|start_rumble|stop_rumble)\(\)\n| {4}sleep\(2\).*\n)+ {4}enc_hive_shore_reliquary\.wait_door\(\)\n {4}enc_hive_shore_reliquary\.arm_door\(\)\n {4}sleep_until\(enc_hive_shore_reliquary\.door_used\(\)\)/);
   });
 });
 

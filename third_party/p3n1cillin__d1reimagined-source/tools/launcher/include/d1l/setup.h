@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Project Tiger launcher - the first-run setup of the tester release: the dump-folder pick, the paths.json
@@ -25,7 +25,7 @@ struct ReleasePaths {
 };
 ReleasePaths releasePaths(const std::filesystem::path& exeDir);
 
-// The default data folder: <LOCALAPPDATA>/D1Reimagined ("" when LOCALAPPDATA is empty).
+// The default data folder: <LOCALAPPDATA>/ProjectTiger ("" when LOCALAPPDATA is empty).
 std::string defaultDataRoot(std::string_view localAppData);
 
 // The known Destiny 1 PS4 title ids with a short region label ("CUSA00219" -> "US", "CUSA00568" -> "EU"). The one place the

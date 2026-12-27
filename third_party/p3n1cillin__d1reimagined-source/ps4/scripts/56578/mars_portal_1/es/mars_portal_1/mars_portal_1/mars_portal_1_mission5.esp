@@ -10,6 +10,7 @@
 
 mars_portal_1_objective_nav pf_io_door3
 encounter_handle enc_penthouse_portal1
+encounter_handle enc_courtyard_portal1
 
 script init(): pass
 
@@ -23,14 +24,19 @@ trigger_volume tv_mars_portal1_dialogue11
 player_trigger pt_mars_portal1_dialogue11 bind(tv_mars_portal1_dialogue11)
 script main():
     pt_penthouse_entrance01.reset()
-    sleep_until(pt_penthouse_entrance01.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_penthouse_entrance01.is_triggered() or enc_courtyard_portal1.entered())
     pt_penthouse_door_hack03.reset()
-    sleep_until(pt_penthouse_door_hack03.is_triggered())
+    sleep_until(pt_penthouse_door_hack03.is_triggered() or enc_courtyard_portal1.entered())
     pf_io_door3.announce()
     enc_penthouse_portal1.arm_door3()
     sleep_until_timeout(enc_penthouse_portal1.door3_used(), 180)  # stand-in, ours: never a dead end
+    enc_penthouse_portal1.scan_door3()
     enc_penthouse_portal1.disarm_door3()
+    sleep(6)  # ours: the recordings hold the part through a fight that here is behind this door
+    enc_penthouse_portal1.end_scan_door3()
+    sleep(2)  # ours: the Ghost is called back before the console's object goes
     enc_penthouse_portal1.open_door3()
     pf_io_door3.finish()
     pt_mars_portal1_dialogue11.reset()
-    sleep_until(pt_mars_portal1_dialogue11.is_triggered())
+    sleep_until(pt_mars_portal1_dialogue11.is_triggered() or enc_courtyard_portal1.entered())

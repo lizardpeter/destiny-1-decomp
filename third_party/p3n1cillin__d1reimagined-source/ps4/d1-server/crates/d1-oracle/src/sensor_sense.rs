@@ -251,7 +251,7 @@ fn decode_frame<C: SenseCodec>(
             .images
             .get(&name)
             .cloned()
-            .unwrap_or_else(|| vec![0; size]);
+            .unwrap_or_else(|| d1_eboot::descriptors::first_image(tag, size));
         let decoded = codec.body(tag, &bits.remainder(), &seed).map_err(context)?;
         if decoded.bits == 0 || decoded.object.len() != size {
             return Err(OracleError::Shape(

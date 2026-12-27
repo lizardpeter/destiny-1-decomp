@@ -37,6 +37,15 @@ const GATE = squadSetClass(
   "def place_gate():\n    _squad.place()\n\ndef destroyed():\n    return _squad.was_reported_alive() and _squad.alive_count() == 0"
 );
 
+// The battleground console stands at the conflux: a used scan takes the conflux away.
+const confluxGoes = (enc) => ({ ...enc, body: (e) => `${enc.body(e)}
+        sc_conflux_gone.wake()
+
+# one recording: the conflux goes about 0.8 s after the use
+script sc_conflux_gone():
+    sleep(0.8)
+    o_vex_block_network_a.set_device_position(0)` });
+
 export const spec = {
   world: W,
   phaseBundle: W,
@@ -118,14 +127,14 @@ pf_objective_lobby_n_trigger.finish()`,
       objectives: ["pf_objective_subway_goto"],
       monitors: ["pm_subway_bubble"],
       body: `pf_objective_subway_goto.announce()
-sleep_until(pf_objective_subway_goto.reached())
+sleep_until_timeout(pf_objective_subway_goto.reached(), 180)  # ours: the waypoint is outside this volume
 pf_objective_subway_goto.finish()`,
     },
     {
       name: "phase_m06_subway",
       region: "subway",
       short: "the warp gates, the clear",
-      comment: `the subway, slice 176. Two objectives in the order one run of the live capture shows them: kill the warp gates and a generic clear (neither has a trigger of its own). The platform and warp gate squads of ${SUB} (served in that run on the entry to 176, in that order) are placed as the first starts, behind the bundle's triggers (read from the names, ours); the objective is done once they are dead (ours: the gates' own squads, pf_warp_gate1 to 5, never changed in that run and are not written). The last squad that run shows (sq_warpgate5_support_infinite) is placed as the clear starts and the clear is done once it is dead (ours).`,
+      comment: `the subway, slice 176. Two objectives in the order one run of the live capture shows them: kill the warp gates and a generic clear (neither has a trigger of its own). The platform and warp gate squads of ${SUB} (served in that run on the entry to 176, in that order) are placed as the first starts, behind the bundle's triggers (read from the names, ours); the objective is done once they are dead (ours: the gates' own squads, pf_warp_gate1 to 5, never changed in that run and are not written). The last squad that run shows (sq_warpgate5_support_infinite) is placed as the clear starts and the clear is done once it is dead, or 60 s after it is placed: it refills by its name, and what ends the step in the original is not in the game's data (ours).`,
       objectives: ["pf_objective_kill_warp_gates", "pf_objective_generic_clear"],
       encs: [SUB],
       body: `pf_objective_kill_warp_gates.announce()
@@ -147,6 +156,10 @@ pf_objective_generic_clear.finish()`,
       instances: [[`${W}_interact`, "pf_placement_subway_interact"]],
       userImport: [listenerBind(W, W, "phase_m06_subway_close", "pf_placement_subway_interact", "pf_objective_subway_interact")].map((b) => b.line),
       decls: [["object", "m06_subway_ghost_pulse"]],
+      defs: `# one recording: the conflux (made with the area, position 1) goes to 0 about 10 s after the scan's end
+script sc_vexblock_gone():
+    sleep(10)
+    ${W}.o_m06_subway_vexblock_a.set_device_position(0)`,
       body: `sleep(5)  # the 56578 reference notes' wait before the Ghost's pulse
 m06_subway_ghost_pulse.create()
 pf_objective_subway_interact.announce()
@@ -157,12 +170,13 @@ pf_placement_subway_interact.disarm()
 pf_placement_subway_interact._object.set_device_position(0.1)
 sleep(3)
 pf_placement_subway_interact._object.set_device_position(1)
+sc_vexblock_gone.wake()
 pf_objective_subway_interact.finish()
 set_activity_complete()`,
     },
   ],
   encounters: [
-    consoleEncounter(W, BG, 0x61f2c2cd, "pf_placement_m06_interact", `The battleground: the bundle 0x61f2c2cd (slice set 8). Written: the console's placement only, an object with its filter. The script offers it and waits for its use, 180 s at most (ours), so an unreported use never stops the mission. That the console is this objective's is read from the identifier its object shares with the objective's own object (rows).`),
+    confluxGoes(consoleEncounter(W, BG, 0x61f2c2cd, "pf_placement_m06_interact", `The battleground: the bundle 0x61f2c2cd (slice set 8). Written: the console's placement only, an object with its filter. The script offers it and waits for its use, 180 s at most (ours), so an unreported use never stops the mission. That the console is this objective's is read from the identifier its object shares with the objective's own object (rows).`, [0.1, 6])),
     {
       bundle: LOB,
       header: `The lobby: the bundle ${LOB} (slice set 96). Written: the south and north squads one run of the live capture shows activate on the entry to 96, in that order, and the seven triggers (pt_s_cloud_spawn, pt_s_mid_spawn, pt_s_back_spawn, pt_n_plat_spawn, pt_n_plat_entered, pt_n_pit_approach, pt_n_pit_mid, each behind a volume; the cloud, back, platform and pit-approach triggers start groups, read from the names, ours; the rest are declared and not waited on). Not written: the squads that never changed in that run (sq_s_cloud3 and its support), the clouds' members, the squad groups, the firing areas and the lobby objectives' encounter rows.`,
@@ -311,7 +325,7 @@ def gates_cleared():
 def begin_clear():
     ${beats(e, [["wake", "lane_clear"]])}
 
-${lane(e, "lane_clear", [["place", INFINITE], ["down", INFINITE], 3, ["flag", "clear_done"]])}
+${lane(e, "lane_clear", [["place", INFINITE], ["raw", `sleep_until_timeout(placed_${INFINITE} and ${e.D(INFINITE)}, 60)  # ours: it refills, so the clear does not wait for its end`], 3, ["flag", "clear_done"]])}
 
 def clear_cleared():
     return clear_done`;

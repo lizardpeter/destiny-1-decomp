@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors -->
+<!-- SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors -->
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 # Project Tiger on Linux
 
@@ -27,8 +27,8 @@ under [What is not proven yet](#what-is-not-proven-yet).
 
 ## Build the emulator
 
-Build the `d1` branch of [project-tiger-shadps4](https://github.com/p3n1cillin/project-tiger-shadps4). The steps are the fork's
-own `documents/building-linux.md` (Clang 23 is the recommended compiler; GCC 14 also builds); this is the short form.
+Build [emulator/](../emulator/), the project's shadPS4. The steps are its
+own [documents/building-linux.md](../emulator/documents/building-linux.md) (Clang 23 is the recommended compiler; GCC 14 also builds); this is the short form.
 
 Fedora (KDE or any spin):
 
@@ -53,8 +53,8 @@ sudo apt install build-essential clang-23 git cmake libasound2-dev \
 Then, for either:
 
 ```sh
-git clone --recursive --branch d1 https://github.com/p3n1cillin/project-tiger-shadps4.git
-cd project-tiger-shadps4
+git clone --recursive https://github.com/p3n1cillin/project-tiger-source.git   # or, in your clone: git submodule update --init --recursive
+cd project-tiger-source/emulator
 cmake -S . -B build/ -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++   # clang-23 and clang++-23 on Ubuntu
 cmake --build ./build --parallel
 ```
@@ -86,25 +86,34 @@ If you have them prebuilt elsewhere, set `D1_SERVER_BIN` to that folder.
 
 ## Settings
 
-Environment variables or `${XDG_CONFIG_HOME:-~/.config}/d1reimagined/linux.env` (`KEY=VALUE` lines):
+The folders of releases before the rename are moved to the names below at the first start, with a link left at each old name
+(`d1-folders.sh`). Nothing is copied or deleted; a folder that cannot be moved stays in use where it is.
+
+Environment variables or `${XDG_CONFIG_HOME:-~/.config}/ProjectTiger/linux.env` (`KEY=VALUE` lines):
 
 | Key | Meaning |
 |---|---|
 | `D1_GAME` | the base dump folder (holds `eboot.bin`, `sce_sys`, `packages`) |
-| `D1_UPDATE` | the update folder (default: `$D1_GAME-UPDATE`) |
+| `D1_UPDATE` | the update folder (default: `$D1_GAME-UPDATE`, or `$D1_GAME-patch`) |
 | `D1_SRC` | this repository (or the release folder that holds `tools/` and `ps4/`) |
 | `D1_EMU` | the folder holding the built `shadps4` (with only `D1_EMU_BIN` set, `$D1_DATA/emulator` is used) |
-| `D1_DATA` | generated files and run folders (default `${XDG_DATA_HOME:-~/.local/share}/D1Reimagined`) |
+| `D1_DATA` | generated files and run folders (default `${XDG_DATA_HOME:-~/.local/share}/ProjectTiger/data`) |
 | `D1_SERVER_BIN` | the server programs, if not `$D1_SRC/ps4/d1-server/target/release` |
 | `D1_EMU_BIN` | the emulator program, if not `$D1_EMU/shadps4`: a program or a `.AppImage` (unpacked once into `$D1_DATA/appimage/`) |
 | `D1_USE_OWN` | `1`: inside the Linux release zip, keep your own `D1_SRC`, `D1_EMU`, `D1_SERVER_BIN` and `D1_EMU_BIN` (see below) |
+
+The emulator only loads an update folder named `<game folder>-UPDATE` (or `-patch`) next to the game folder. A start stops with the folder to
+rename when the program that would run is the old 1.00 one (the version label alone never stops it). Nothing is renamed or moved for you.
+A start also stops, and says what to copy again, when package or module files the game needs to start are missing, damaged or still
+encrypted: the same check as the Windows Setup. The packages are read once per copy (`package-check.json` in the data folder).
 | `D1_LAUNCHER_WIDTH`, `D1_LAUNCHER_HEIGHT` | render size for `config` (blank is 1920x1080); the Windows launcher's names. The older `D1_WIDTH`, `D1_HEIGHT` still work. The launcher writes both, so an older launcher on the same file keeps the size and the 60 Hz clock; the new names win when they differ, so a change made in an older launcher is not picked up here |
 | `D1_FPS`, `D1_FULLSCREEN`, `D1_OVERLAY`, `D1_FPS_FAST_GUARD`, `D1_FPS_FLOOR`, `D1_MOUSE_*`, `D1_KBM_PROMPTS`, `D1_PC_LAYOUT`, `D1_PAD_KEEP_KEYBOARD` | passed on to the emulator when set (what `d1-launcher.py` writes; `D1_LINUX_EMU_ENV` does the same by hand) |
 | `D1_LAUNCHER_FPS60` | (the Windows name; `0` or blank is off, anything else on; the older `D1_FPS60=1` still works) the 60 Hz engine clock client patch instead of the stock 30 Hz one (the launcher's "Frame rate above 30 (experimental)"; the first mission's Breach to Divide transition can crash above 30, issue 662) |
+| `D1_PATROL_ENEMIES` | `1`: enemies on patrol in a This PC Orbit session (Cosmodrome, Moon, Venus, Mars, Dreadnaught), two of the public events (the extraction crews, the Warsat), and patrol beacons that give kill, collect, VIP, scan and race missions and surveys (Cosmodrome, Moon, Venus, Mars). Off by default. The first start reads the enemy groups from your own game files into `$D1_DATA/content-56578` (some minutes, once; the log is `patrol-content.log` in the run folder) |
 | `D1_FPS=monitor` | "Match my monitor": the monitor's refresh rate minus 3 (30 to 1000), as on Windows. The launcher gives the rate at each start (`D1_LAUNCHER_MONITOR_HZ`, the monitor its window is on); run by hand without it, the default rate stays |
 | `D1_LINUX_EMU_ENV` | extra emulator knobs for one run, e.g. `"D1_FPS=30"` |
 | `SDL_VIDEODRIVER` | the emulator window's video driver. On a Wayland desktop with the NVIDIA driver (and XWayland running) a start sets `x11` itself, because the window can fail there ("Failed to create swapchain: ErrorSurfaceLostKHR"); set it yourself (e.g. `wayland`) to choose |
-| `D1_LINUX_NET` | `auto` (default: lab for `run`, contained for `hosted` when the emulator has it), `contained` or `lab`; see below |
+| `D1_LINUX_NET` | `auto` (default: contained when the emulator has it, else lab), `contained` or `lab`; see below |
 | `D1_PLAYER_NAME` | your Guardian's name (3 to 16 letters, digits, `_` or `-`; default `D1Guardian`): `config` and every start put it in `users.json` as the name the emulator signs in with. The launcher passes the name of your account on the project's servers for hosted runs |
 
 ## Play on This PC
@@ -143,7 +152,7 @@ and the same emulator profile as the other sessions (`tools/launcher/Start-D1Ses
 `-Session`; `Start-D1ContainedBoot.ps1` takes tower as a relay session). The steps file `lab-agr-quick-only-steps.txt` and the
 post-game watch belong to local servers (`d1-agr-run.ps1`) and are not used: the hosted servers run their own copy.
 
-Put these in `${XDG_CONFIG_HOME:-~/.config}/d1reimagined/`:
+Put these in `${XDG_CONFIG_HOME:-~/.config}/ProjectTiger/`:
 
 - `tester-key`: your key on one line, `chmod 600`. The script only checks that the file is not empty; it never prints or copies
   the key and hands it to `d1-relay` as the file's path (`--key-file`).
@@ -164,11 +173,11 @@ when the folder has one.
 
 On a full set, `hosted` ends with exit code 75: wait a little and start again. An unknown key ends with 76 (the launcher's codes).
 
-## The network: the lab network for This PC, the contained one for hosted
+## The network: the emulator's own contained network, or the lab network
 
-**Decision: hosted play uses the emulator's own contained network when it has one, and then nothing is set up on the system.
-This PC (`run`) uses the lab network (`net-up`) unless you opt in to the contained one with `D1_LINUX_NET=contained`, which is
-untested.** The emulator (fork `src/core/net/d1_contained.cpp`, `d1_contained.h`) shows the game `10.77.0.2`, reaches the servers
+**Decision: This PC (`run`) and hosted play use the emulator's own contained network when it has one, and then nothing is set up
+on the system. This PC on it is new on Linux and has not been tried in the game; `D1_LINUX_NET=lab` (after `net-up`) is the older
+route.** The emulator (fork `src/core/net/d1_contained.cpp`, `d1_contained.h`) shows the game `10.77.0.2`, reaches the servers
 on `127.77.0.2` (all of `127.0.0.0/8` is loopback on Linux, so no alias is needed), resolves only the names in
 `tools/ps4_setup/d1-hosts.txt` (no `/etc/hosts` change) and refuses every other destination. With
 `D1_NET_LOW_PORT_OFFSET` it moves the game's ports 80 and 443 to 20080 and 20443 on the host, which is why no root, no
@@ -183,10 +192,12 @@ The script reads the emulator's binary for `D1_NET_CONTAINED` and `D1_NET_LOW_PO
 | has `D1_NET_CONTAINED` only | contained, ports 80 and 443 as they are | `net-up ports` once |
 | neither (an older build) | the lab network: `10.77.0.2` on `lo` and `/etc/hosts` redirects | `net-up` once |
 
-That table is `hosted` with `auto`. `run` with `auto` always takes the last row (the lab network, `net-up` first; it stops with
-that hint when `net-up` has not been run), because the contained network for local servers is **untested**: the Windows boot
-uses it for hosted play only (`Start-D1ContainedBoot.ps1:315`), it refuses This PC under Wine without the lab network (`Start-D1ContainedBoot.ps1:328-331`), and macOS uses the lab network too.
-`D1_LINUX_NET=contained` opts `run` in to the first two rows; `D1_LINUX_NET=lab` forces the last row for `hosted` too.
+An emulator that also reads `D1_NET_MOVED_PORTS` gets one more thing on the contained network: when another program holds one
+of the server ports, the relay (`--move-taken-ports`), or on This PC the script itself, opens a free one, says which, and the
+game is told. This PC's 8788 (the loadout editor's) does not move.
+
+That table is `run` and `hosted` with `auto`. `D1_LINUX_NET=contained` insists on the first two rows; `D1_LINUX_NET=lab` forces
+the last one. macOS This PC (`macos/d1-mac.sh run`) still uses the lab network.
 
 ### `net-up` and `net-down` (the lab network)
 
@@ -233,8 +244,8 @@ where a new Guardian starts is up to the game and the servers), the "What works 
   at most 25 MB: the largest logs are left out first and `report.txt` says so). Tester keys, `wss://` addresses, install ids, the home folder,
   the user name, the PC name and the Guardian name are removed from every text, including the description. The meta carries the release and
   emulator commit, OS, CPU, RAM, GPU (from the emulator log), the time, your text and contact, and an install id: a random UUID made once in
-  `~/.local/share/d1reimagined/install-id.txt`. The key is never sent and no Authorization header is used. When the server cannot be reached
-  the dialog offers to keep the report in `~/.local/share/d1reimagined/pending-reports/`; the next start tries again (3 tries in all) and says
+  `~/.local/share/ProjectTiger/launcher/install-id.txt`. The key is never sent and no Authorization header is used. When the server cannot be reached
+  the dialog offers to keep the report in `~/.local/share/ProjectTiger/launcher/pending-reports/`; the next start tries again (3 tries in all) and says
   when one was sent. `D1_REPORT_API` points the launcher at a test server (plain http only to 127.0.0.1 or localhost).
 - **Updates** (release folders only): at start the launcher asks `https://d1reimagined.com/api/releases/latest` whether a newer release
   exists and shows **Update to X.Y.Z** in the top bar. The button asks first, then downloads `ProjectTiger-linux-X.Y.Z.zip`, checks its
@@ -259,9 +270,9 @@ where a new Guardian starts is up to the game and the servers), the "What works 
   The last good document is kept in `client-knobs.cache.json` and used when the server cannot be reached. The applied keys (never values) go
   to the launcher's log pane.
 
-- **Options** (Display, Controls, Servers, Advanced) writes `~/.config/d1reimagined/linux.env`. Display: render size, window mode, frame rate target,
-  Keep game speed with its lowest frame rate, the frame counter, the 60 Hz option and the **F10 test teleport** (testing only: a Teleport forward
-  button in the game's F10 panel, for getting past stuck doors while testing missions; it sets `D1_TELEPORT=1`). Controls: the PC layout, keyboard prompts, invert Y and the mouse
+- **Options** (Display, Controls, Servers, Advanced) writes `~/.config/ProjectTiger/linux.env`. Display: render size, window mode, frame rate target,
+  Keep game speed with its lowest frame rate, the frame counter, the 60 Hz option and the **Test teleport** (testing only; the switch names your key, F1 by default: a Teleport forward
+  button in the game's settings panel (F10 unless you changed it), for getting past stuck doors while testing missions; it sets `D1_TELEPORT=1`). Controls: the PC layout, keyboard prompts, invert Y and the mouse
   sensitivities. Servers: Our servers or This PC, where Play starts on This PC and the Test server (Automatic, Orbit, Mission 1, Tower), the tester key and your Guardian name.
   On This PC the game's own character creation always opens at
   sign-in until a Guardian exists (race, gender, class: Titan, Hunter or Warlock, and the look), and the Guardian is saved between sessions with its class's
@@ -283,7 +294,7 @@ where a new Guardian starts is up to the game and the servers), the "What works 
   On our servers the button works while a session runs and the server offers items: the launcher picks a free port on `127.0.0.1` and gives it to
   `d1-linux.sh hosted` as `D1_LAUNCHER_ITEMS_PORT`, which passes it to the relay client (`--items-port`) and writes the relay's answer to
   `relay-items.txt` in the run folder (the port, `none` or `cannot-bind`). The button opens `http://127.0.0.1:<port>` only when the answer is the chosen port;
-  otherwise it is greyed out and its tooltip says why. The game's F10 "Open item manager" gets `D1_ITEMS_URL` under the same condition, decided once at the start.
+  otherwise it is greyed out and its tooltip says why. The settings panel's "Open item manager" gets `D1_ITEMS_URL` under the same condition, decided once at the start.
 
 An AppImage is unpacked once and started through its own `AppRun`, which execs the emulator, so closing the game or pressing
 Ctrl-C ends the emulator itself. A Linux emulator is built against the glibc of the machine that built it: use the AppImage
@@ -314,11 +325,15 @@ list and carries on. The emulator's AppImage unpacks itself (`APPIMAGE_EXTRACT_A
 exits 0 once the page reports `ui/ready` (1 after 60 s). The release zip carries the built files in `linux/ui/` (a source checkout uses `tools/launcher/ui/dist`);
 `d1_ui_bridge.py` is the host side of the page's bridge (`tools/launcher/ui/src/bridge/messages.ts`), served from `127.0.0.1` and open to nothing else.
 Without PyQt6-WebEngine, or without the built files, the older widget window opens and says what to install.
-Discord rich presence is on by default, as on Windows: `d1-linux.sh` gives the emulator `D1_DISCORD=1` and a `D1_DISCORD_STATE` named after the session ("In orbit" for Orbit and Play together, the picked activity's name from `tools/launcher/activities.tsv` or "A Guardian Rises" for Mission 1, "The Tower"). Settings > "Show what I'm playing in Discord" (`D1_LAUNCHER_DISCORD=0` turns it off); your own `D1_DISCORD`, `D1_DISCORD_STATE` or `D1_DISCORD_APP_ID` in `linux.env` wins. The presence itself is drawn by the emulator, and Discord's own activity sharing must be on; an emulator build without these knobs ignores them. `macos/d1-mac.sh` does the same.
+Discord rich presence is on by default, as on Windows: `d1-linux.sh` gives the emulator `D1_DISCORD=1` and a `D1_DISCORD_STATE` named after the session ("In orbit" for Orbit and Play together, the picked activity's name from `tools/launcher/activities.tsv` or "A Guardian Rises" for Mission 1, "The Tower"). Settings > "Show what I'm playing in Discord" (`D1_LAUNCHER_DISCORD=0` turns it off); your own `D1_DISCORD`, `D1_DISCORD_STATE` or `D1_DISCORD_APP_ID` in `linux.env` wins. The presence itself is drawn by the emulator, and Discord's own activity sharing must be on; an emulator build without these knobs ignores them. `macos/d1-mac.sh` does the same. While you play, the line follows what you are doing (the activity and its place, and your fireteam's size in an activity), on This PC and on the hosted servers; d1native shows it too.
 
 The game language (Settings: English, French, Spanish, German, Italian, Japanese, Portuguese (Brazil)) is `D1_LAUNCHER_LANGUAGE` in `linux.env`; each start writes it to the emulator's `General.console_language`. The home screen lists only the languages your copy of the game has data for: the launcher reads the 2-byte locale in the header of each `.pkg` in the game's and the update's `packages` folders (`d1_ui_bridge.package_languages`; the locale codes are those of `ps4/d1-server/crates/d1-pkg/src/manifest.rs`). The first scan reads about two thousand headers, so it runs on a worker thread and the list reaches the page when it is ready (all seven until then). When it cannot tell (no game folder yet, the base `packages` folder missing, empty or with an unreadable package) it sends no list and all seven are offered; an unreadable update folder only adds nothing. A saved language the copy lacks stays in the list, marked "(not in your copy of the game)". The hosted servers need nothing per language: no server crate reads the console language.
 
-**Options** on the home screen opens the settings pages of the web UI, the same as on Windows: Display (render size, window mode, frame rate, keep game speed, the counter, the 60 Hz clock) Controls (the PC layout, key prompts, invert look, the sensitivities) Game (Discord, without the emulator, Tower characters, the item manager), and Servers (the servers choice, the tester key, the Guardian name and, for This PC, Start over; each applies at once; removing a saved key is in **Other settings**). Each saves only its own keys in `linux.env` (`mac.env` on macOS); **Other settings** opens the Qt Settings page for the rest. A choice the start script does not apply is left out (`d1_ui_bridge.DISPLAY_UNSUPPORTED`): "Match my monitor" on Linux, and on macOS also the render size and the 60 Hz clock.
+**Options** on the home screen opens the settings pages of the web UI, the same as on Windows: Display (render size, window mode, frame rate, keep game speed, the counter, the 60 Hz clock), Controls (the PC layout, key prompts, invert look, the sensitivities), Keys (a key, side button or wheel turn per action; see below), Game (Discord, without the emulator, Tower characters, the item manager), and Servers (the servers choice, the tester key, the Guardian name and, for This PC, Start over; each applies at once; removing a saved key is in **Other settings**). Each saves only its own keys in `linux.env` (`mac.env` on macOS); **Other settings** opens the Qt Settings page for the rest. A choice a start script does not apply would be left out (`d1_ui_bridge.DISPLAY_UNSUPPORTED`; none is today).
+
+The keys of the **Keys** page are kept in `~/.config/ProjectTiger/input/` (`d1-pc.ini` and `d1-kbm-prompts.ini`, the files the Windows launcher writes). A start copies them into the emulator's `input_config` and puts the emulator's own files back when the game ends, or at the next start after a kill. With every key at its default there is nothing to copy, and the keys set in the game's settings panel are used. They need the PC layout; the native game has its own keys (in its settings panel).
+The page's **Shortcuts** group moves the emulator's hotkeys the same way on Linux and macOS: the test teleport (F1 by default), the settings panel (F10), fullscreen (F11), the screenshot (F12),
+mouse as stick (F7) and reloading the key file (F8). Only a changed one is written, and an emulator build that does not read a name ignores it.
 
 Test-only features (the session picker, Missions && strikes, F10 teleport, the item manager) work only after a Test server Play (`test` or `test-this-pc`, the latter being This PC's servers with its own Guardian in the store folder plus `-test`); Our servers and This PC refuse them. Setup, Settings, Diagnostics and the
 report screens stay Qt pages: reach them from the **Launcher** menu. Offline checks: `tests/test_launcher_web_ui.py`. The macOS launcher is this same file
@@ -326,4 +341,4 @@ report screens stay Qt pages: reach them from the **Launcher** menu. Offline che
 
 ## Playing without the emulator (d1native)
 
-Settings > "Run without the emulator (experimental)" (`D1_LAUNCHER_NATIVE=1`) is offered when the source has a `native/` folder (not in the macOS launcher). On Our servers and the Test server, Play builds d1native first (`make d1native`; the first time can take a minute, and it needs gcc, make, python3 and the Vulkan development files, Fedora: `sudo dnf install gcc make python3 SDL3 openssl fontconfig vulkan-loader-devel`; the output goes to `$D1_DATA/d1native-build.log`) and then starts it in the emulator's place with the 60 Hz client patch, on the lab network (the Network step). Stop also ends a running build. A failed build stops the start. Without gcc, make or python3 an already built d1native still starts, and the log says it could not be rebuilt. Without the native files (a release zip that shares `linux.env`) Play uses the emulator, with a line in the log. This PC always uses the emulator, and says so when the switch is on. **Network:** d1native has no contained network on Linux. Only the names in `tools/ps4_setup/d1-hosts.txt` are redirected to our servers (`/etc/hosts`, `net-up`); any other name or address the game asks for is not blocked and goes out as from any other program, where the emulator's contained network refuses it. `D1_LINUX_NET=contained` with the switch on stops with a message that says this.
+Settings > "Run without the emulator (experimental)" (`D1_LAUNCHER_NATIVE=1`) is offered when the source has a `native/` folder (not in the macOS launcher). On Our servers and the Test server, the Linux release zip starts the d1native it brings ready-built (`native/d1native`, built on Ubuntu 22.04, so glibc 2.35 or newer; `native/d1native.release` names its source commit): no compiler or headers needed, and `make` is never run. It still needs Vulkan, SDL3 and OpenSSL 3 from the system at run time; Play checks for them first and names the missing one. The zip does not bring SDL3, and Ubuntu 22.04 and 24.04 have no SDL3 package, so there the native game needs an SDL3 you install yourself (or play with the emulator). A source checkout (and a release without a matching binary) builds d1native first (`make d1native`; the first time can take a minute, and it needs gcc, make, python3 and the Vulkan development files, Fedora: `sudo dnf install gcc make python3 SDL3 openssl fontconfig vulkan-loader-devel`; the output goes to `$D1_DATA/d1native-build.log`) and then starts it in the emulator's place with the 60 Hz client patch, on the lab network (the Network step). Stop also ends a running build. A failed build stops the start. Without gcc, make or python3 an already built d1native still starts, and the log says it could not be rebuilt. Without the native files (a release zip that shares `linux.env`) Play uses the emulator, with a line in the log. This PC always uses the emulator, and says so when the switch is on. **Network:** d1native has no contained network on Linux. Only the names in `tools/ps4_setup/d1-hosts.txt` are redirected to our servers (`/etc/hosts`, `net-up`); any other name or address the game asks for is not blocked and goes out as from any other program, where the emulator's contained network refuses it. `D1_LINUX_NET=contained` with the switch on stops with a message that says this.

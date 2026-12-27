@@ -17,6 +17,11 @@ sequence md_vn07_020_80
 sequence md_vn07_020_100
 sequence md_vn07_020_120
 sequence md_vn07_020_130
+sequence md_vn07_010_10  # recorded sequences
+sequence md_vn07_010_40  # recorded sequences
+sequence md_vn07_020_30  # recorded sequences
+sequence md_vn07_020_50  # recorded sequences
+sequence venus_m07_intro_music  # recorded sequences
 
 def arm_squad(sq):
     pass

@@ -32,6 +32,7 @@ squad sq_pit_cloud
 squad sq_foyer_minotaur_a
 squad sq_foyer_goblin_b
 squad sq_foyer_hobgoblin
+encounter_handle bundle_e44359c7  # recorded sequences
 
 def place_group(squads):
     for sq in squads:
@@ -89,3 +90,18 @@ script sc_catacombs():
     pt_foyer.reset()
     sleep_until(pt_foyer.is_triggered())
     place_squads([sq_foyer_minotaur_a, sq_foyer_goblin_b, sq_foyer_hobgoblin], [])
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_hall_goblin_a.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_hall_goblin_a.area_passed()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sq_hall_anchor_harpy.was_reported_alive())
+    bundle_e44359c7.seq_dialog_catacombs_statues.cue_stop()
+# end of recorded sequences

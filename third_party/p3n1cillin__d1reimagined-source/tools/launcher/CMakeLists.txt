@@ -4,7 +4,7 @@
 # Destiny.exe, the one-click launcher (tools/launcher/README.md). Adapted from the Platinum Banner
 # launcher's CMake files (xpbeats00-sudo). Build: tools/launcher/build.ps1
 cmake_minimum_required(VERSION 3.24)
-project(D1ReimaginedLauncher VERSION 0.1.0 DESCRIPTION "One-click launcher for Project Tiger" LANGUAGES CXX RC)
+project(ProjectTigerLauncher VERSION 0.1.0 DESCRIPTION "One-click launcher for Project Tiger" LANGUAGES CXX RC)
 
 if(NOT WIN32)
     message(FATAL_ERROR "Destiny.exe is a Windows program.")
@@ -27,7 +27,7 @@ if(MSVC)
 endif()
 
 # Portable core (unit tested): JSON, settings knobs, session commands, key bindings, first-run setup.
-add_library(d1l_core STATIC src/json.cpp src/session.cpp src/session_track.cpp src/bindings.cpp src/file_guard.cpp src/setup.cpp src/report.cpp src/upload.cpp src/hosted.cpp src/diag.cpp src/tester_id.cpp src/update.cpp src/remote_knobs.cpp src/account.cpp src/ui_bridge.cpp src/activities.cpp src/mission_status.cpp src/notice.cpp src/ingame_report.cpp src/what_works.cpp src/deflate.cpp src/terms.cpp src/preflight.cpp)
+add_library(d1l_core STATIC src/json.cpp src/session.cpp src/session_track.cpp src/bindings.cpp src/file_guard.cpp src/setup.cpp src/report.cpp src/upload.cpp src/hosted.cpp src/diag.cpp src/tester_id.cpp src/update.cpp src/remote_knobs.cpp src/account.cpp src/ui_bridge.cpp src/activities.cpp src/mission_status.cpp src/notice.cpp src/ingame_report.cpp src/what_works.cpp src/deflate.cpp src/terms.cpp src/preflight.cpp src/folders.cpp)
 target_include_directories(d1l_core PUBLIC include)
 target_link_libraries(d1l_core PRIVATE d1l_options)
 
@@ -72,7 +72,7 @@ list(JOIN D1L_RC_VERSION "," D1L_RC_VERSION)
 configure_file(src/version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/version.rc" @ONLY)
 target_sources(destiny_launcher PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
 # The "Items (This PC)" button (src/items_launch.cpp): starts tools/item_manager with the bundled Python.
-target_sources(destiny_launcher PRIVATE src/items_launch.cpp)
+target_sources(destiny_launcher PRIVATE src/items_launch.cpp src/sandbox_launch.cpp)
 target_link_libraries(destiny_launcher PRIVATE ws2_32)
 
 if(D1L_WEBVIEW_UI)
@@ -121,6 +121,9 @@ if(D1L_BUILD_TESTS)
     add_executable(track_tests tests/track_tests.cpp)
     target_link_libraries(track_tests PRIVATE d1l_core d1l_options)
     add_test(NAME track_tests COMMAND track_tests)
+    add_executable(folders_tests tests/folders_tests.cpp)
+    target_link_libraries(folders_tests PRIVATE d1l_core d1l_options)
+    add_test(NAME folders_tests COMMAND folders_tests)
     add_executable(guard_tests tests/guard_tests.cpp)
     target_link_libraries(guard_tests PRIVATE d1l_core d1l_options)
     add_test(NAME guard_tests COMMAND guard_tests)

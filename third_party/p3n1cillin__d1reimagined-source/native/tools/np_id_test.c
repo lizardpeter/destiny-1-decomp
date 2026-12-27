@@ -28,5 +28,14 @@ int main(void) {
     assert(sceNpWebApiUtilityParseNpId("UGxheWVyQG5vdC50aGUuc2VydmljZQ==", other));
     assert(sceNpWebApiUtilityParseNpId(NULL, other));
     assert(sceNpWebApiUtilityParseNpId("Player", NULL));
+    // the machines of a fireteam need numbers of their own: two equal ones and the second player loads for ever
+    u8 mac[6], own[6];
+    sceNetGetMacAddress(mac, 0);
+    g_self = 0x0A4E0002; // 10.78.0.2
+    sceNetGetMacAddress(own, 0);
+    assert(memcmp(own, mac, 6) && !memcmp(own, "\x02\0\x0A\x4E\0\x02", 6));
+    g_self = 0x0A4E0003;
+    sceNetGetMacAddress(mac, 0);
+    assert(memcmp(own, mac, 6));
     puts("roster handles OK");
 }

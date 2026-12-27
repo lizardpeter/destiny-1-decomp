@@ -1,0 +1,791 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+# When a later group of enemies came, for pairs of groups our scripts held apart: timing read from recordings of the original, build 51539.
+# how: together (with the earlier group), few_left (2 or fewer of it left), time (after `seconds`, with it still standing; rounded to 5,
+# and the seconds of one recording are a single observation), trigger (at a place, with it still standing; never followed). `earlier`: the
+# groups the row is about (together: those recorded with the later one). A followed "together" row's `seconds`: how long after the earlier group it came, written as a sleep; whole seconds from the earlier group's first, the smallest over the recordings of the server's placement rows (one later than the squad's first living report does not count) and the client's first reports with living members (a report cannot come before the placement, and too short a wait does no harm), 0 for none, and over 3 s only with a placement row or two recordings. `left`: empty when the scripts follow the row, else why not.
+# `most` (followed rows): the most squads that block may have standing at once: what it had before, or how many of the squads it now has
+# standing the client went on reporting at once in one recording, whichever is more (not the script host's rule for a standing squad, by which the Kraken fight's 19 is 17: 16 swarm squads and the Kraken).
+# Read by waves.mjs; checked by test/waves_as_recorded.test.mjs.
+world	script	later	earlier	how	seconds	left	most
+act_cosmo_m1_dome_a	enc_dome_a_m1.es	sq_hive_upper_wizard01	sq_hive_upper_front01+sq_hive_upper_front02+sq_hive_upper_front03	together	0	placed more than once
+act_cosmo_m1_dome_a	enc_dome_a_m1.es	sq_hive_upper_front02	sq_hive_upper_front01	together	0	our script already places it with the earlier group	
+act_cosmo_m4_dome_c	enc_dome_c_m4.es	sq_fallen_landing01	sq_fallen_flank01	together	0	our script already places it with the earlier group	
+act_mars_m01_valley	enc_checkpoint_m01.es	sq_boss_psion_a	sq_boss_phalanx_a+sq_boss_phalanx_b+sq_boss_phalanx_c	time	15	a step between the two groups
+act_mars_m01_valley	enc_checkpoint_m01.es	sq_boss_psion_b	sq_boss_phalanx_a+sq_boss_phalanx_b+sq_boss_phalanx_c	time	15	a step between the two groups
+act_mars_m01_valley	enc_checkpoint_m01.es	sq_boss_psion_c	sq_boss_phalanx_a+sq_boss_phalanx_b+sq_boss_phalanx_c	time	15	a step between the two groups
+act_mars_m01_valley	enc_checkpoint_m01.es	sq_boss	sq_boss_psion_c+sq_boss_psion_a+sq_boss_psion_b	time	15	a step between the two groups
+act_mars_m03_penthouse	enc_penthouse_m03.es	sq_room1_support3	sq_room1_support1	few_left	0	placed more than once
+act_mars_m03_penthouse	enc_penthouse_m03.es	sq_room1_support4	sq_room1_support1	few_left	0	placed more than once
+act_mars_m05_warbase	enc_warbase_m05.es	sq_bridge_b_b	sq_bridge_b_a	trigger	0	the earlier group is waited on elsewhere
+act_mars_m07_lowergarden	act_mars_m07_lowergarden_heart.esu	sq_bg_mino_a	sq_minions_c_minotaur_a+sq_minions_c_goblin_b+sq_minions_c_goblin_a	together	0	placed more than once
+act_mars_m07_lowergarden	enc_lowergarden_m07.es	sq_center_hydra	sq_glyph_a_goblin_a+sq_glyph_a_goblin_b+sq_glyph_b_harpy_c+sq_glyph_b_harpy_d	together	0	a trigger stands between
+act_mars_m07_lowergarden	enc_lowergarden_m07.es	sq_glyph_a_anchor	sq_glyph_a_hobgoblin+sq_glyph_a_goblin_a+sq_glyph_a_goblin_b+sq_glyph_b_harpy_a+sq_glyph_b_harpy_b+sq_glyph_b_harpy_c+sq_glyph_b_harpy_d	time	20	a trigger stands between
+act_mars_m07_lowergarden	enc_lowergarden_m07.es	sq_glyph_b_anchor	sq_glyph_a_hobgoblin+sq_glyph_a_goblin_a+sq_glyph_a_goblin_b+sq_glyph_b_harpy_a+sq_glyph_b_harpy_b+sq_glyph_b_harpy_c+sq_glyph_b_harpy_d	trigger	0	a trigger stands between
+act_mars_m07_lowergarden	enc_lowergarden_m07.es	sq_minions_init_hobgoblin_a	sq_minions_init_goblin_a+sq_minions_init_goblin_b+sq_minions_init_goblin_c+sq_minions_init_goblin_d+sq_minions_init_goblin_e+sq_minions_init_goblin_f+sq_minions_init_goblin_g+sq_minions_init_goblin_h+sq_minions_init_goblin_i	time	20	a boss or the last fight
+act_mars_m07_lowergarden	enc_lowergarden_m07.es	sq_minions_init_hobgoblin_b	sq_minions_init_goblin_a+sq_minions_init_goblin_b+sq_minions_init_goblin_c+sq_minions_init_goblin_d+sq_minions_init_goblin_e+sq_minions_init_goblin_f+sq_minions_init_goblin_g+sq_minions_init_goblin_h+sq_minions_init_goblin_i	time	20	a boss or the last fight
+act_mars_m07_lowergarden	enc_lowergarden_m07.es	sq_minions_init_hobgoblin_c	sq_minions_init_goblin_a+sq_minions_init_goblin_b+sq_minions_init_goblin_c+sq_minions_init_goblin_d+sq_minions_init_goblin_e+sq_minions_init_goblin_f+sq_minions_init_goblin_g+sq_minions_init_goblin_h+sq_minions_init_goblin_i	time	20	a boss or the last fight
+act_mars_m07_lowergarden	enc_lowergarden_m07.es	sq_cloud_minions	sq_minions_init_goblin_a+sq_minions_init_goblin_b+sq_minions_init_goblin_c+sq_minions_init_goblin_d+sq_minions_init_goblin_e+sq_minions_init_goblin_f+sq_minions_init_goblin_g+sq_minions_init_goblin_h+sq_minions_init_goblin_i	time	20	a boss or the last fight
+act_mars_m07_lowergarden	enc_lowergarden_m07.es	sq_minions_a_harpy_a	sq_minions_init_hobgoblin_a+sq_minions_init_hobgoblin_b+sq_minions_init_hobgoblin_c+sq_cloud_minions	few_left	0	a boss or the last fight
+act_mars_m07_lowergarden	enc_lowergarden_m07.es	sq_minions_a_harpy_b	sq_minions_init_hobgoblin_a+sq_minions_init_hobgoblin_b+sq_minions_init_hobgoblin_c+sq_cloud_minions	few_left	0	a boss or the last fight
+act_mars_m07_lowergarden	enc_lowergarden_m07.es	sq_minions_a_harpy_c	sq_minions_init_hobgoblin_a+sq_minions_init_hobgoblin_b+sq_minions_init_hobgoblin_c+sq_cloud_minions	few_left	0	a boss or the last fight
+act_moon_m3_lowercitadel	enc_lowercitadel_amb1.es	sq_wisdom_wave2	sq_wisdom_wave1	time	30	placed by the script's own helper, loop or branch
+act_moon_m4_uppercitadel	enc_uppercitadel_m4.es	sq_chainroom_anchor1	sq_overlook_support1+sq_overlook_support3+sq_chainroom_melee1+sq_chainroom_melee2+sq_chainroom_support1+sq_chainroom_support2+sq_chainroom_support3+sq_chainroom_support4+sq_overlook_anchor1	time	75	a step between the two groups
+act_moon_m6_reactor	enc_lowercitadel_amb1.es	sq_wisdom_wave2	sq_wisdom_wave1	time	30	placed by the script's own helper, loop or branch
+act_moon_m7_selection	act_moon_m7_selection_oversoul.esu	sq_oversoul	sq_arena_a_wizard_a+sq_arena_a_wizard_b+sq_arena_a_wizard_c+sq_arena_a_wizard_d+sq_arena_a_knight_a+sq_arena_a_knight_b+sq_arena_a_knight_c+sq_arena_a_knight_d+sq_arena_a_trooper_a+sq_arena_a_trooper_b+sq_arena_a_trooper_c+sq_arena_a_trooper_d	together	0	the earlier group is waited on elsewhere
+act_venus_m02_southern_tides	enc_southern_tides_m02.es	sq_fallen05	sq_fallen01+sq_fallen02+sq_fallen03+sq_fallen04	together	0	a trigger stands between
+act_venus_m02_southern_tides	enc_southern_tides_m02.es	sq_fallen06	sq_fallen01+sq_fallen02+sq_fallen03+sq_fallen04+sq_fallen_dropship1	time	100	a trigger stands between
+act_venus_m02_southern_tides	enc_southern_tides_m02.es	sq_fallen07	sq_fallen01+sq_fallen02+sq_fallen03+sq_fallen04+sq_fallen_dropship1	time	60	a trigger stands between
+act_venus_m02_southern_tides	enc_southern_tides_m02.es	sq_fallen08	sq_fallen05+sq_fallen06+sq_fallen07	together	0	a trigger stands between
+act_venus_m02_southern_tides	enc_southern_tides_m02.es	sq_fallen09	sq_fallen05+sq_fallen06+sq_fallen07	together	0	a trigger stands between
+act_venus_m02_southern_tides	enc_southern_tides_m02.es	sq_wave4_v2	sq_wave3_v1+sq_wave3_v2+sq_wave3_v3+sq_wave3_v4+sq_wave3_v5	together	0	a boss or the last fight
+act_venus_m02_southern_tides	enc_southern_tides_m02.es	sq_wave4_v5	sq_wave3_v1+sq_wave3_v2+sq_wave3_v3+sq_wave3_v4+sq_wave3_v5	together	0	a boss or the last fight
+act_venus_m05_vault	enc_archive_m05.es	sq_upper_sniper	sq_downstairs_shanks+sq_downstairs01+sq_downstairs02	together	0		7
+act_venus_m05_vault	enc_archive_m05.es	sq_anchor_vault01	sq_downstairs_shanks+sq_downstairs01+sq_downstairs02	time	25		7
+act_venus_m05_vault	enc_archive_m05.es	sq_anchor_vault02	sq_downstairs_shanks+sq_downstairs01+sq_downstairs02	time	30		7
+act_venus_m05_vault	enc_archive_m05.es	sq_back_mc	sq_downstairs_shanks+sq_downstairs01+sq_downstairs02	time	30		7
+act_venus_m05_vault	enc_vault_m05.es	sq_int1_f1	sq_wave4_f1+sq_wave4_f2+sq_wave4_f3+sq_wave4_f6	together	0	the earlier group is waited on elsewhere
+act_venus_m05_vault	enc_vault_m05.es	sq_int1_f2	sq_wave4_f1+sq_wave4_f2+sq_wave4_f3+sq_wave4_f6	together	0	the earlier group is waited on elsewhere
+act_venus_m05_vault	enc_vault_m05.es	sq_int1_f3	sq_wave4_f1+sq_wave4_f2+sq_wave4_f3+sq_wave4_f6	together	0	the earlier group is waited on elsewhere
+act_venus_m05_vault	enc_vault_m05.es	sq_follow_f1	sq_int2_f1+sq_int2_f2+sq_int2_f6	together	0	a trigger stands between
+act_venus_m05_vault	enc_vault_m05.es	sq_follow_f3	sq_int2_f1+sq_int2_f2+sq_int2_f6	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_dock01	sq_den_entrance	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_dock02	sq_den_entrance	time	15	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_dock_sniper01	sq_den_entrance	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_dock04	sq_dock01+sq_dock02+sq_dock_sniper01	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_dock_sniper02	sq_dock01+sq_dock02+sq_dock_sniper01	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_dock_anchor	sq_dock01+sq_dock02	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_bridge01	sq_dock03+sq_dock04+sq_dock_anchor+sq_dock_sniper02	trigger	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_bridge02	sq_dock03+sq_dock04+sq_dock_anchor+sq_dock_sniper02	few_left	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_bridge_sniper01	sq_dock04+sq_dock_anchor+sq_dock_sniper02	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_bridge_sniper02	sq_dock04+sq_dock_anchor+sq_dock_sniper02	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_bay01	sq_bridge01+sq_bridge02+sq_bridge03	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_bay_sniper01	sq_bridge01+sq_bridge02+sq_bridge03+sq_bridge_sniper01+sq_bridge_sniper02	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_bay_sniper02	sq_bridge01+sq_bridge02+sq_bridge03+sq_bridge_sniper01+sq_bridge_sniper02	together	0	a trigger stands between
+act_venus_m06_ketch	bundle_3a9ab084.es	sq_skiff	sq_bay01+sq_bay02+sq_bay_captain+sq_bay_vandals+sq_bay_sniper01+sq_bay_sniper02	trigger	0	a trigger stands between
+act_venus_m06_ketch	enc_ketch_m06.es	sq_hall_dregs	sq_equipment01+sq_equipment02+sq_equipment03	together	0	a trigger stands between
+act_venus_m06_ketch	enc_ketch_m06.es	sq_hall_vandals	sq_equipment01+sq_equipment02+sq_equipment03	together	0	a trigger stands between
+act_venus_m06_ketch	enc_ketch_m06.es	sq_control_anchor	sq_equipment01+sq_equipment02+sq_equipment03	together	0	a trigger stands between
+act_venus_m06_ketch	enc_ketch_m06.es	sq_control01	sq_equipment01+sq_equipment02+sq_equipment03	together	0	a trigger stands between
+act_venus_m06_ketch	enc_ketch_m06.es	sq_control02	sq_equipment01+sq_equipment02+sq_equipment03	together	0	a trigger stands between
+act_venus_m06_ketch	enc_ketch_m06.es	sq_control03	sq_equipment01+sq_equipment02+sq_equipment03	together	0	a trigger stands between
+act_venus_m06_ketch	enc_ketch_m06.es	sq_control_servitor	sq_equipment01+sq_equipment02+sq_equipment03	together	0	a trigger stands between
+act_venus_m06_ketch	enc_ketch_m06.es	sq_control_right_mc	sq_hall_dregs+sq_hall_vandals+sq_control_anchor+sq_control01+sq_control02+sq_control03+sq_control_servitor	trigger	0	a trigger stands between
+act_venus_m06_ketch	enc_ketch_m06.es	sq_throne_captain	sq_throne_front+sq_throne_back	together	0	a trigger stands between
+act_venus_m06_ketch	enc_thieves_den_m06.es	sq_den_ledge01	sq_caldera_ent01+sq_den_bottom01+sq_den_bottom02+sq_den_bottom03	together	5		6
+act_venus_m06_ketch	enc_thieves_den_m06.es	sq_den_ledge02	sq_caldera_ent01+sq_den_bottom01+sq_den_bottom02+sq_den_bottom03	together	3		6
+act_venus_m06_ketch	enc_thieves_den_m06.es	sq_den_ledge03	sq_caldera_ent01+sq_den_bottom01+sq_den_bottom02+sq_den_bottom03	trigger	0	our script has no trigger between them
+act_venus_m06_ketch	enc_thieves_den_m06.es	sq_ledge_sniper01	sq_caldera_ent01+sq_den_bottom01+sq_den_bottom02+sq_den_bottom03	together	0	more at once than any recording shows
+act_venus_m06_ketch	enc_thieves_den_m06.es	sq_major_vandals_rifle	sq_den_ledge01+sq_den_ledge02+sq_den_ledge03+sq_ledge_sniper01	together	0	a trigger stands between
+act_venus_m06_ketch	enc_thieves_den_m06.es	sq_major_vandals_blade	sq_den_ledge01+sq_den_ledge02+sq_den_ledge03+sq_ledge_sniper01	together	0	a trigger stands between
+arena_champion	arena_champion_cabal.es	phalanx_squads[1]	legionary_squads[0]+legionary_squads[1]+legionary_squads[2]+legionary_squads[3]+psion_squads[0]+psion_squads[1]+phalanx_squads[0]+phalanx_major_squads[0]+centurion_squads[0]	time	45	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_fallen.es	dreg_squads[0]	psion_major_squads[0]+phalanx_major_squads[1]+centurion_squads[1]+centurion_major_squads[0]	few_left	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_fallen.es	dreg_squads[1]	psion_major_squads[0]+phalanx_major_squads[1]+centurion_squads[1]+centurion_major_squads[0]	few_left	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_fallen.es	dreg_squads[2]	psion_major_squads[0]+phalanx_major_squads[1]+centurion_squads[1]+centurion_major_squads[0]	few_left	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_fallen.es	vandal_squads[0]	psion_major_squads[0]+phalanx_major_squads[1]+centurion_squads[1]+centurion_major_squads[0]	few_left	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_fallen.es	vandal_squads[1]	psion_major_squads[0]+phalanx_major_squads[1]+centurion_squads[1]+centurion_major_squads[0]	few_left	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_fallen.es	vandal_blade_squads[0]	psion_major_squads[0]+phalanx_major_squads[1]+centurion_squads[1]+centurion_major_squads[0]	few_left	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_fallen.es	servitor_squads[0]	psion_major_squads[0]+phalanx_major_squads[1]+centurion_squads[1]+centurion_major_squads[0]	few_left	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_fallen.es	servitor_squads[1]	psion_major_squads[0]+phalanx_major_squads[1]+centurion_squads[1]+centurion_major_squads[0]	few_left	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_fallen.es	servitor_major_squads[0]	psion_major_squads[0]+phalanx_major_squads[1]+centurion_squads[1]+centurion_major_squads[0]	few_left	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_fallen.es	captain_major_squads[0]	psion_major_squads[0]+phalanx_major_squads[1]+centurion_squads[1]+centurion_major_squads[0]	few_left	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_fallen.es	vandal_blade_squads[1]	dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+vandal_squads[0]+vandal_squads[1]+vandal_blade_squads[0]+servitor_squads[0]+servitor_squads[1]+servitor_major_squads[0]+captain_major_squads[0]	few_left	0	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_fallen.es	vandal_major_squads[0]	dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+vandal_squads[0]+vandal_squads[1]+vandal_blade_squads[0]+servitor_squads[0]+servitor_squads[1]+servitor_major_squads[0]+captain_major_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_fallen.es	captain_major_squads[1]	dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+vandal_squads[0]+vandal_squads[1]+vandal_blade_squads[0]+servitor_squads[0]+servitor_squads[1]+servitor_major_squads[0]+captain_major_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_fallen.es	servitor_major_squads[1]	vip_fallen_major+vandal_blade_squads[1]+vandal_major_squads[0]+captain_major_squads[1]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l32_vex.es	goblin_squads[0]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+hobgoblin_squads[0]+hobgoblin_squads[1]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+hobgoblin_major_squads[2]+harpy_squads[0]+sq_boss_1	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	goblin_squads[1]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+hobgoblin_squads[0]+hobgoblin_squads[1]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+hobgoblin_major_squads[2]+harpy_squads[0]+sq_boss_1	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	goblin_squads[2]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+hobgoblin_squads[0]+hobgoblin_squads[1]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+hobgoblin_major_squads[2]+harpy_squads[0]+sq_boss_1	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	goblin_squads[3]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+hobgoblin_squads[0]+hobgoblin_squads[1]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+hobgoblin_major_squads[2]+harpy_squads[0]+sq_boss_1	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l32_vex.es	hobgoblin_squads[0]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+hobgoblin_squads[0]+hobgoblin_squads[1]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+hobgoblin_major_squads[2]+harpy_squads[0]+sq_boss_1	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	harpy_squads[0]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+hobgoblin_squads[0]+hobgoblin_squads[1]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+hobgoblin_major_squads[2]+harpy_squads[0]+sq_boss_1	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	cloud_center_squad	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+hobgoblin_squads[0]+hobgoblin_squads[1]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+hobgoblin_major_squads[2]+harpy_squads[0]+sq_boss_1	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l32_vex.es	hobgoblin_squads[1]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+goblin_squads[3]+goblin_major_squads[0]+hobgoblin_squads[0]+harpy_squads[0]+harpy_squads[1]+cloud_center_squad	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	hobgoblin_major_squads[0]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+goblin_squads[3]+goblin_major_squads[0]+hobgoblin_squads[0]+harpy_squads[0]+harpy_squads[1]+cloud_center_squad	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	hobgoblin_major_squads[1]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+goblin_squads[3]+goblin_major_squads[0]+hobgoblin_squads[0]+harpy_squads[0]+harpy_squads[1]+cloud_center_squad	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	hobgoblin_major_squads[2]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+goblin_squads[3]+goblin_major_squads[0]+hobgoblin_squads[0]+harpy_squads[0]+harpy_squads[1]+cloud_center_squad	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	minotaur_squads[0]	dreg_squads[0]+dreg_squads[1]+shank_squads[0]+vandal_squads[0]+vandal_squads[1]+servitor_major_squads[0]+servitor_major_squads[1]+servitor_major_squads[2]+captain_squads[0]+captain_squads[1]+captain_blade_squads[0]+captain_blade_squads[1]+sq_boss	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l32_vex.es	minotaur_squads[1]	dreg_squads[0]+dreg_squads[1]+shank_squads[0]+vandal_squads[0]+vandal_squads[1]+servitor_major_squads[0]+servitor_major_squads[1]+servitor_major_squads[2]+captain_squads[0]+captain_squads[1]+captain_blade_squads[0]+captain_blade_squads[1]+sq_boss	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l32_vex.es	cloud_center_squad	dreg_squads[0]+dreg_squads[1]+shank_squads[0]+vandal_squads[0]+vandal_squads[1]+servitor_major_squads[0]+servitor_major_squads[1]+servitor_major_squads[2]+captain_squads[0]+captain_squads[1]+captain_blade_squads[0]+captain_blade_squads[1]+sq_boss	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	goblin_squads[0]	dreg_squads[0]+dreg_squads[1]+shank_squads[0]+vandal_squads[0]+vandal_squads[1]+servitor_major_squads[0]+servitor_major_squads[1]+servitor_major_squads[2]+captain_squads[0]+captain_squads[1]+captain_blade_squads[0]+captain_blade_squads[1]+sq_boss	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	goblin_squads[1]	dreg_squads[0]+dreg_squads[1]+shank_squads[0]+vandal_squads[0]+vandal_squads[1]+servitor_major_squads[0]+servitor_major_squads[1]+servitor_major_squads[2]+captain_squads[0]+captain_squads[1]+captain_blade_squads[0]+captain_blade_squads[1]+sq_boss	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	goblin_squads[2]	dreg_squads[0]+dreg_squads[1]+shank_squads[0]+vandal_squads[0]+vandal_squads[1]+servitor_major_squads[0]+servitor_major_squads[1]+servitor_major_squads[2]+captain_squads[0]+captain_squads[1]+captain_blade_squads[0]+captain_blade_squads[1]+sq_boss	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	goblin_squads[3]	dreg_squads[0]+dreg_squads[1]+shank_squads[0]+vandal_squads[0]+vandal_squads[1]+servitor_major_squads[0]+servitor_major_squads[1]+servitor_major_squads[2]+captain_squads[0]+captain_squads[1]+captain_blade_squads[0]+captain_blade_squads[1]+sq_boss	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	hobgoblin_squads[0]	dreg_squads[0]+dreg_squads[1]+shank_squads[0]+vandal_squads[0]+vandal_squads[1]+servitor_major_squads[0]+servitor_major_squads[1]+servitor_major_squads[2]+captain_squads[0]+captain_squads[1]+captain_blade_squads[0]+captain_blade_squads[1]+sq_boss	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	hobgoblin_squads[1]	dreg_squads[0]+dreg_squads[1]+shank_squads[0]+vandal_squads[0]+vandal_squads[1]+servitor_major_squads[0]+servitor_major_squads[1]+servitor_major_squads[2]+captain_squads[0]+captain_squads[1]+captain_blade_squads[0]+captain_blade_squads[1]+sq_boss	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l32_vex.es	harpy_squads[0]	vip_vex_major+vip_vex_cloud+minotaur_major_squads[0]	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l34_cabal.es	centurion_squads[1]	legionary_squads[0]+legionary_squads[1]+psion_squads[0]+psion_squads[1]+phalanx_squads[0]+phalanx_squads[1]+centurion_squads[0]	time	70	arena: the recording is of another level
+arena_champion	arena_champion_l34_cabal.es	centurion_squads[2]	centurion_squads[1]	few_left	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	dreg_squads[0]	centurion_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	dreg_squads[1]	centurion_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	dreg_squads[2]	centurion_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_squads[0]	centurion_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_squads[1]	centurion_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	servitor_major_squads[0]	centurion_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_stealth_squads[0]	dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+dreg_squads[3]+vandal_squads[0]+vandal_squads[1]+vandal_squads[2]+servitor_major_squads[0]+captain_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	servitor_major_squads[1]	vandal_stealth_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	captain_blade_squads[0]	vandal_stealth_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	captain_major_squads[0]	servitor_major_squads[1]+captain_blade_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	captain_major_squads[1]	servitor_major_squads[1]+captain_blade_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_squads[0]	servitor_major_squads[1]+captain_blade_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_squads[1]	servitor_major_squads[1]+captain_blade_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_squads[2]	servitor_major_squads[1]+captain_blade_squads[0]	together	0	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l34_fallen.es	vandal_blade_squads[0]	servitor_major_squads[1]+captain_blade_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	servitor_major_squads[0]	servitor_major_squads[1]+captain_blade_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_stealth_squads[0]	captain_major_squads[0]+captain_major_squads[1]+shank_exploder_squads[0]+vandal_squads[0]+vandal_squads[1]+vandal_squads[2]+vandal_blade_squads[0]+vandal_sniper_squads[0]+servitor_major_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_major_squads[0]	captain_major_squads[0]+captain_major_squads[1]+shank_exploder_squads[0]+vandal_squads[0]+vandal_squads[1]+vandal_squads[2]+vandal_blade_squads[0]+vandal_sniper_squads[0]+servitor_major_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	servitor_major_squads[1]	captain_major_squads[0]+captain_major_squads[1]+shank_exploder_squads[0]+vandal_squads[0]+vandal_squads[1]+vandal_squads[2]+vandal_blade_squads[0]+vandal_sniper_squads[0]+servitor_major_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	captain_major_squads[2]	vandal_stealth_squads[0]+vandal_major_squads[0]+servitor_major_squads[1]	few_left	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	captain_major_squads[0]	captain_major_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	captain_major_squads[1]	captain_major_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	dreg_squads[0]	captain_major_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	dreg_squads[1]	captain_major_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	dreg_squads[2]	captain_major_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_squads[0]	captain_major_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_squads[1]	captain_major_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_squads[2]	captain_major_squads[2]	together	0	arena: a squad is used in an earlier round, its recorded birth is that one
+arena_champion	arena_champion_l34_fallen.es	servitor_squads[0]	captain_major_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	servitor_squads[1]	captain_major_squads[2]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vandal_major_squads[0]	captain_major_squads[0]+captain_major_squads[1]+dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+vandal_squads[0]+vandal_squads[1]+vandal_squads[2]+servitor_squads[0]+servitor_squads[1]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	servitor_major_squads[0]	captain_major_squads[0]+captain_major_squads[1]+dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+vandal_squads[0]+vandal_squads[1]+vandal_squads[2]+servitor_squads[0]+servitor_squads[1]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	captain_major_squads[2]	vip_vex_major+vip_vex_cloud+vandal_major_squads[0]+servitor_major_squads[0]	few_left	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	servitor_major_squads[1]	vip_vex_major+vip_vex_cloud+vandal_major_squads[0]+servitor_major_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	captain_squads[0]	vip_vex_major+vip_vex_cloud+vandal_major_squads[0]+servitor_major_squads[0]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l34_fallen.es	vip_fallen_major	dreg_boss_squads[0]+dreg_boss_squads[1]+dreg_boss_squads[2]+shank_squads[0]+shank_squads[1]+vandal_squads[0]+vandal_stealth_squads[0]+captain_squads[0]+captain_squads[1]	time	10	arena: the recording is of another level
+arena_champion	arena_champion_l35_cabal.es	psion_major_squads[0]	legionary_squads[0]+legionary_squads[1]+legionary_squads[2]+psion_squads[0]+psion_squads[1]+phalanx_squads[0]+phalanx_major_squads[0]+centurion_squads[0]+centurion_major_squads[0]	time	70	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_cabal.es	centurion_squads[1]	legionary_squads[0]+legionary_squads[1]+legionary_squads[2]+psion_squads[0]+psion_squads[1]+phalanx_squads[0]+phalanx_major_squads[0]+centurion_squads[0]+centurion_major_squads[0]	time	70	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_cabal.es	phalanx_major_squads[1]	psion_major_squads[0]+centurion_squads[1]	time	65	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_fallen.es	vandal_stealth_squads[0]	dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+shank_squads[0]+shank_squads[1]+vandal_blade_squads[0]+captain_squads[0]+captain_squads[1]+captain_squads[2]+captain_major_squads[0]+captain_major_squads[1]	time	65	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_fallen.es	vandal_major_squads[0]	dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+shank_squads[0]+shank_squads[1]+vandal_blade_squads[0]+captain_squads[0]+captain_squads[1]+captain_squads[2]+captain_major_squads[0]+captain_major_squads[1]	time	65	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_fallen.es	servitor_major_squads[0]	dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+shank_squads[0]+shank_squads[1]+vandal_blade_squads[0]+captain_squads[0]+captain_squads[1]+captain_squads[2]+captain_major_squads[0]+captain_major_squads[1]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l35_fallen.es	servitor_major_squads[1]	dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+shank_squads[0]+shank_squads[1]+vandal_blade_squads[0]+captain_squads[0]+captain_squads[1]+captain_squads[2]+captain_major_squads[0]+captain_major_squads[1]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l35_fallen.es	captain_blade_squads[0]	dreg_squads[0]+dreg_squads[1]+dreg_squads[2]+shank_squads[0]+shank_squads[1]+vandal_blade_squads[0]+captain_squads[0]+captain_squads[1]+captain_squads[2]+captain_major_squads[0]+captain_major_squads[1]	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l35_fallen.es	captain_stealth_squads[0]	vip_fallen_major+vandal_stealth_squads[0]+vandal_major_squads[0]+servitor_major_squads[0]+servitor_major_squads[1]+captain_blade_squads[0]	few_left	0	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_fallen.es	captain_stealth_squads[1]	vip_fallen_major+vandal_stealth_squads[0]+vandal_major_squads[0]+servitor_major_squads[0]+servitor_major_squads[1]+captain_blade_squads[0]	few_left	0	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_fallen.es	captain_major_squads[2]	vip_fallen_major+vandal_stealth_squads[0]+vandal_major_squads[0]+servitor_major_squads[0]+servitor_major_squads[1]+captain_blade_squads[0]	few_left	0	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_hive.es	wizard_squads[0]	thrall_squads[0]+thrall_squads[1]+thrall_squads[2]+acolyte_squads[0]+acolyte_squads[1]+acolyte_squads[2]+ogre_squad_c+ogre_squad_d	time	40	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_hive.es	knight_squads[0]	thrall_squads[0]+thrall_squads[1]+thrall_squads[2]+acolyte_squads[0]+acolyte_squads[1]+acolyte_squads[2]+ogre_squad_c+ogre_squad_d	time	40	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_hive.es	wizard_major_squads[0]	wizard_squads[0]+knight_squads[0]	few_left	0	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_hive.es	knight_squads[1]	wizard_squads[0]+knight_squads[0]	few_left	0	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_l35_vex.es	hobgoblin_squads[1]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+goblin_squads[3]+hobgoblin_squads[0]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+harpy_squads[0]+minotaur_squads[0]+cloud_center_squad	together	0	arena: the recording is of another level
+arena_champion	arena_champion_l35_vex.es	minotaur_squads[1]	hobgoblin_squads[1]	time	75	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_vex.es	hobgoblin_squads[1]	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+goblin_squads[3]+hobgoblin_squads[0]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+harpy_squads[0]+minotaur_squads[0]+cloud_center_squad	together	0	arena: the recording is of another level
+arena_champion	arena_champion_vex.es	vip_vex_major	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+goblin_squads[3]+hobgoblin_squads[0]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+harpy_squads[0]+minotaur_squads[0]+cloud_center_squad	time	50	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_vex.es	vip_vex_cloud	goblin_squads[0]+goblin_squads[1]+goblin_squads[2]+goblin_squads[3]+hobgoblin_squads[0]+hobgoblin_major_squads[0]+hobgoblin_major_squads[1]+harpy_squads[0]+minotaur_squads[0]+cloud_center_squad	time	45	Prison of Elders: a round's waves follow its lines
+arena_champion	arena_champion_vex.es	minotaur_squads[1]	vip_vex_major+vip_vex_cloud+hobgoblin_squads[1]	time	75	arena: the recording is of another level
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_fallen02b	sq_objective_fallen01d+sq_objective_fallen01e+sq_objective_suppressors01+sq_objective_suppressors02+sq_objective_suppressors03	few_left	0	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_fallen02c	sq_objective_fallen01d+sq_objective_fallen01e+sq_objective_suppressors01+sq_objective_suppressors02+sq_objective_suppressors03	few_left	0	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_fallen02d	sq_objective_fallen01d+sq_objective_fallen01e+sq_objective_suppressors01+sq_objective_suppressors02+sq_objective_suppressors03	few_left	0	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_fallen02e	sq_objective_fallen01d+sq_objective_fallen01e+sq_objective_suppressors01+sq_objective_suppressors02+sq_objective_suppressors03	few_left	0	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_hive01	sq_objective_fallen02a+sq_objective_fallen02b+sq_objective_fallen02c+sq_objective_fallen02d+sq_objective_fallen02e	time	70	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_hive02	sq_objective_fallen02a+sq_objective_fallen02b+sq_objective_fallen02c+sq_objective_fallen02d+sq_objective_fallen02e	time	70	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_hive03	sq_objective_fallen02a+sq_objective_fallen02b+sq_objective_fallen02c+sq_objective_fallen02d+sq_objective_fallen02e	time	100	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_hive04	sq_objective_fallen02a+sq_objective_fallen02b+sq_objective_fallen02c+sq_objective_fallen02d+sq_objective_fallen02e	time	100	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_fallen03a	sq_objective_hive01+sq_objective_hive02+sq_objective_hive03+sq_objective_hive04	together	0	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_fallen03b	sq_objective_hive01+sq_objective_hive02+sq_objective_hive03+sq_objective_hive04	together	0	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_suppressors04	sq_objective_hive01+sq_objective_hive02+sq_objective_hive03+sq_objective_hive04	together	0	a step between the two groups
+cosmo_portal_1	enc_refinery_portal1.es	sq_objective_suppressors05	sq_objective_hive01+sq_objective_hive02+sq_objective_hive03+sq_objective_hive04	together	0	a step between the two groups
+cosmo_portal_1	enc_ship_portal1.es	sq_bossbattle_reinf02	sq_bossbattle_reinf01	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_1	enc_ship_portal1.es	sq_bossbattle_shanks02	sq_bossbattle_reinf01+sq_bossbattle_shanks01	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_1	enc_ship_portal1.es	sq_bossbattle_dropsquad01	sq_bossbattle_reinf02+sq_bossbattle_shanks02	time	65	placed by the script's own helper, loop or branch
+cosmo_portal_1	enc_ship_portal1.es	sq_bossbattle_dropsquad02	sq_bossbattle_reinf02+sq_bossbattle_shanks02	time	65	placed by the script's own helper, loop or branch
+cosmo_portal_1	enc_ship_portal1.es	sq_bossbattle_sweeper01	sq_bossbattle_reinf02+sq_bossbattle_shanks02	time	70	placed by the script's own helper, loop or branch
+cosmo_portal_1	enc_ship_portal1.es	sq_bossbattle_shanks03	sq_bossbattle_reinf02+sq_bossbattle_shanks02	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_1	enc_ship_portal1.es	sq_bossbattle_shanks04	sq_bossbattle_reinf02+sq_bossbattle_shanks02	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_c_portal2.es	sq_fallen_initial02	sq_fallen_initial01+sq_fallen_captain01	together	0		12
+cosmo_portal_2	enc_dome_c_portal2.es	sq_fallen_captain02	sq_fallen_initial01+sq_fallen_captain01	together	0		12
+cosmo_portal_2	enc_dome_c_portal2.es	sq_fallen_initial03	sq_fallen_initial02+sq_fallen_captain02	together	0	a step between the two groups
+cosmo_portal_2	enc_dome_c_portal2.es	sq_fallen_captain03	sq_fallen_initial02+sq_fallen_captain02	together	0	a step between the two groups
+cosmo_portal_2	enc_dome_c_portal2.es	sq_fallen_captain05	sq_fallen_initial03+sq_fallen_captain03	together	2		12
+cosmo_portal_2	enc_dome_c_portal2.es	sq_phase02_reinforce01	sq_phase02_initial01+sq_phase02_initial02+sq_phase02_initial03+sq_phase02_initial04	time	65		6
+cosmo_portal_2	enc_dome_c_portal2.es	sq_phase02_reinforce01_1	sq_phase02_initial01+sq_phase02_initial02+sq_phase02_initial03+sq_phase02_initial04	time	70		6
+cosmo_portal_2	enc_dome_c_portal2.es	sq_phase02_reinforce02	sq_objective_major00+sq_objective_major00_adds	together	0		6
+cosmo_portal_2	enc_dome_c_portal2.es	sq_phase02_reinforce02_1	sq_objective_major00+sq_objective_major00_adds	together	0		6
+cosmo_portal_2	enc_dome_c_portal2.es	sq_objective_dropsquad03	sq_objective_dropsquad01+sq_objective_dropsquad02	time	45		5
+cosmo_portal_2	enc_dome_c_portal2.es	sq_objective_dropsquad04	sq_objective_dropsquad01+sq_objective_dropsquad02	time	45	more at once than any recording shows	
+cosmo_portal_2	enc_dome_c_portal2.es	sq_objective_dropsquad05	sq_objective_dropsquad03+sq_objective_dropsquad04	together	4		5
+cosmo_portal_2	enc_dome_c_portal2.es	sq_objective_dropsquad06	sq_objective_dropsquad03+sq_objective_dropsquad04	together	5		5
+cosmo_portal_2	enc_dome_c_portal2.es	sq_hive_trash00	sq_objective_endsquad	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_c_portal2.es	sq_hive_trash01	sq_objective_endsquad	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_c_portal2.es	sq_hive_trash02	sq_objective_endsquad	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_c_portal2.es	sq_hive_trash04	sq_hive_trash00+sq_hive_trash01+sq_hive_trash02	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_c_portal2.es	sq_hive_trash05	sq_hive_trash00+sq_hive_trash01+sq_hive_trash02	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_c_portal2.es	sq_hive_trash06	sq_hive_trash00+sq_hive_trash01+sq_hive_trash02	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_c_portal2.es	sq_fallen_trash05	sq_hive_trash00+sq_hive_trash01+sq_hive_trash02+sq_fallen_trash00+sq_fallen_trash01+sq_fallen_trash02	few_left	0	a trigger stands between
+cosmo_portal_2	enc_dome_c_portal2.es	sq_fallen_trash06	sq_hive_trash00+sq_hive_trash01+sq_hive_trash02+sq_fallen_trash00+sq_fallen_trash01+sq_fallen_trash02	few_left	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_ground_hive02	sq_ground_hive01	together	3		3
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_ground_hive03	sq_ground_hive01	few_left	0		3
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_hive03	sq_hillside_hive01+sq_hillside_hive02	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_hive04	sq_hillside_hive01	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_thrall01	sq_hillside_hive01+sq_hillside_hive02	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_thrall02	sq_hillside_hive01+sq_hillside_hive02	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_thrall03	sq_hillside_hive01+sq_hillside_hive02	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_cleavers	sq_hillside_hive01+sq_hillside_hive02	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_wizards	sq_hillside_hive03+sq_hillside_hive04+sq_hillside_thrall01+sq_hillside_thrall02+sq_hillside_thrall03+sq_hillside_cleavers	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_thrall04	sq_hillside_hive03+sq_hillside_hive04+sq_hillside_thrall01+sq_hillside_thrall02+sq_hillside_thrall03+sq_hillside_cleavers	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_thrall05	sq_hillside_hive03+sq_hillside_hive04+sq_hillside_thrall01+sq_hillside_thrall02+sq_hillside_thrall03+sq_hillside_cleavers	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_thrall06	sq_hillside_hive03+sq_hillside_hive04+sq_hillside_thrall01+sq_hillside_thrall02+sq_hillside_thrall03+sq_hillside_cleavers	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_boomer01	sq_hillside_hive03+sq_hillside_hive04+sq_hillside_thrall01+sq_hillside_thrall02+sq_hillside_thrall03+sq_hillside_cleavers	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_hillside_reinforce	sq_hillside_hive03+sq_hillside_hive04	together	0	a trigger stands between
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_boomer6	sq_bossbattle_boss06__doppleganger+sq_bossbattle_boss02__doppleganger+sq_bossbattle_boss03__doppleganger+sq_bossbattle_boss04__doppleganger+sq_bossbattle_boss05__doppleganger+sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_knight01+sq_bossbattle_knight01x2+sq_bossbattle_hive01+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_knight02+sq_bossbattle_knight02x2+sq_bossbattle_hive02+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_knight03+sq_bossbattle_knight03x2+sq_bossbattle_hive03+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_bossbattle_boomer4_major+sq_bossbattle_wizard1_major+sq_acolytes2+sq_bossbattle_knight04+sq_bossbattle_knight04x2+sq_bossbattle_hive04+sq_bossbattle_exploder4+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	time	30	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_boomer7	sq_bossbattle_boss06__doppleganger+sq_bossbattle_boss02__doppleganger+sq_bossbattle_boss03__doppleganger+sq_bossbattle_boss04__doppleganger+sq_bossbattle_boss05__doppleganger+sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_knight01+sq_bossbattle_knight01x2+sq_bossbattle_hive01+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_knight02+sq_bossbattle_knight02x2+sq_bossbattle_hive02+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_knight03+sq_bossbattle_knight03x2+sq_bossbattle_hive03+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_bossbattle_boomer4_major+sq_bossbattle_wizard1_major+sq_acolytes2+sq_bossbattle_knight04+sq_bossbattle_knight04x2+sq_bossbattle_hive04+sq_bossbattle_exploder4+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	few_left	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_wizard2_major	sq_bossbattle_boomer1_major+sq_bossbattle_boomer5_major	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_exploder1	sq_bossbattle_boss06__doppleganger+sq_bossbattle_boss02__doppleganger+sq_bossbattle_boss03__doppleganger+sq_bossbattle_boss04__doppleganger+sq_bossbattle_boss05__doppleganger+sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_knight01+sq_bossbattle_knight01x2+sq_bossbattle_hive01+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_knight02+sq_bossbattle_knight02x2+sq_bossbattle_hive02+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_knight03+sq_bossbattle_knight03x2+sq_bossbattle_hive03+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_bossbattle_boomer4_major+sq_bossbattle_wizard1_major+sq_acolytes2+sq_bossbattle_knight04+sq_bossbattle_knight04x2+sq_bossbattle_hive04+sq_bossbattle_exploder4+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	time	115	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_melee1	sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_exploder1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer4+sq_acolytes2+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_boomer1	sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_acolytes2+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_boomer1_major	sq_bossbattle_wizard2_major+sq_bossbattle_boomer5_major	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_wizard1	sq_bossbattle_boss06__doppleganger+sq_bossbattle_boss02__doppleganger+sq_bossbattle_boss03__doppleganger+sq_bossbattle_boss04__doppleganger+sq_bossbattle_boss05__doppleganger+sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_knight01+sq_bossbattle_knight01x2+sq_bossbattle_hive01+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_knight02+sq_bossbattle_knight02x2+sq_bossbattle_hive02+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_knight03+sq_bossbattle_knight03x2+sq_bossbattle_hive03+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_bossbattle_boomer4_major+sq_bossbattle_wizard1_major+sq_acolytes2+sq_bossbattle_knight04+sq_bossbattle_knight04x2+sq_bossbattle_hive04+sq_bossbattle_exploder4+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	time	80	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_exploder2	sq_bossbattle_boss06__doppleganger+sq_bossbattle_boss02__doppleganger+sq_bossbattle_boss03__doppleganger+sq_bossbattle_boss04__doppleganger+sq_bossbattle_boss05__doppleganger+sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_knight01+sq_bossbattle_knight01x2+sq_bossbattle_hive01+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_knight02+sq_bossbattle_knight02x2+sq_bossbattle_hive02+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_knight03+sq_bossbattle_knight03x2+sq_bossbattle_hive03+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_bossbattle_boomer4_major+sq_bossbattle_wizard1_major+sq_acolytes2+sq_bossbattle_knight04+sq_bossbattle_knight04x2+sq_bossbattle_hive04+sq_bossbattle_exploder4+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	time	5	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_melee2	sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_exploder2+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer4+sq_acolytes2+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_boomer2	sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_acolytes1+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_acolytes2+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_acolytes1	sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_acolytes2+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_exploder3	sq_bossbattle_boss06__doppleganger+sq_bossbattle_boss02__doppleganger+sq_bossbattle_boss03__doppleganger+sq_bossbattle_boss04__doppleganger+sq_bossbattle_boss05__doppleganger+sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_knight01+sq_bossbattle_knight01x2+sq_bossbattle_hive01+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_knight02+sq_bossbattle_knight02x2+sq_bossbattle_hive02+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_knight03+sq_bossbattle_knight03x2+sq_bossbattle_hive03+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_bossbattle_boomer4_major+sq_bossbattle_wizard1_major+sq_acolytes2+sq_bossbattle_knight04+sq_bossbattle_knight04x2+sq_bossbattle_hive04+sq_bossbattle_exploder4+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	time	145	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_melee3	sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_exploder3+sq_bossbattle_boomer4+sq_acolytes2+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_boomer3	sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer4+sq_acolytes2+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_boomer4	sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_boomer1_major+sq_bossbattle_exploder3+sq_bossbattle_boomer5_major+sq_acolytes3	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_acolytes2	sq_bossbattle_boss06__doppleganger+sq_bossbattle_boss02__doppleganger+sq_bossbattle_boss03__doppleganger+sq_bossbattle_boss04__doppleganger+sq_bossbattle_boss05__doppleganger+sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_knight01+sq_bossbattle_knight01x2+sq_bossbattle_hive01+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_knight02+sq_bossbattle_knight02x2+sq_bossbattle_hive02+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_knight03+sq_bossbattle_knight03x2+sq_bossbattle_hive03+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_bossbattle_boomer4_major+sq_bossbattle_wizard1_major+sq_acolytes2+sq_bossbattle_knight04+sq_bossbattle_knight04x2+sq_bossbattle_hive04+sq_bossbattle_exploder4+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	time	25	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_boomer5	sq_bossbattle_boss06__doppleganger+sq_bossbattle_boss02__doppleganger+sq_bossbattle_boss03__doppleganger+sq_bossbattle_boss04__doppleganger+sq_bossbattle_boss05__doppleganger+sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_knight01+sq_bossbattle_knight01x2+sq_bossbattle_hive01+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_knight02+sq_bossbattle_knight02x2+sq_bossbattle_hive02+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_knight03+sq_bossbattle_knight03x2+sq_bossbattle_hive03+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_bossbattle_boomer4_major+sq_bossbattle_wizard1_major+sq_acolytes2+sq_bossbattle_knight04+sq_bossbattle_knight04x2+sq_bossbattle_hive04+sq_bossbattle_exploder4+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	time	20	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_boomer5_major	sq_bossbattle_boss06__doppleganger+sq_bossbattle_boss02__doppleganger+sq_bossbattle_boss03__doppleganger+sq_bossbattle_boss04__doppleganger+sq_bossbattle_boss05__doppleganger+sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_knight01+sq_bossbattle_knight01x2+sq_bossbattle_hive01+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_knight02+sq_bossbattle_knight02x2+sq_bossbattle_hive02+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_knight03+sq_bossbattle_knight03x2+sq_bossbattle_hive03+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_bossbattle_boomer4_major+sq_bossbattle_wizard1_major+sq_acolytes2+sq_bossbattle_knight04+sq_bossbattle_knight04x2+sq_bossbattle_hive04+sq_bossbattle_exploder4+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	time	60	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_bossbattle_wizard2	sq_bossbattle_boss06__doppleganger+sq_bossbattle_boss02__doppleganger+sq_bossbattle_boss03__doppleganger+sq_bossbattle_boss04__doppleganger+sq_bossbattle_boss05__doppleganger+sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_knight01+sq_bossbattle_knight01x2+sq_bossbattle_hive01+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_knight02+sq_bossbattle_knight02x2+sq_bossbattle_hive02+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_knight03+sq_bossbattle_knight03x2+sq_bossbattle_hive03+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_bossbattle_boomer4_major+sq_bossbattle_wizard1_major+sq_acolytes2+sq_bossbattle_knight04+sq_bossbattle_knight04x2+sq_bossbattle_hive04+sq_bossbattle_exploder4+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	time	60	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_acolytes3	sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_boomer1_major+sq_bossbattle_exploder3+sq_bossbattle_boomer4+sq_bossbattle_boomer5_major	together	0	placed by the script's own helper, loop or branch
+cosmo_portal_2	enc_dome_hive_portal2.es	sq_finalboss	sq_bossbattle_boomer6+sq_bossbattle_boomer7+sq_bossbattle_wizard2_major+sq_bossbattle_exploder1+sq_bossbattle_melee1+sq_bossbattle_boomer1+sq_bossbattle_boomer1_major+sq_bossbattle_wizard1+sq_bossbattle_exploder2+sq_bossbattle_melee2+sq_bossbattle_boomer2+sq_acolytes1+sq_bossbattle_exploder3+sq_bossbattle_melee3+sq_bossbattle_boomer3+sq_bossbattle_boomer4+sq_acolytes2+sq_bossbattle_boomer5+sq_bossbattle_boomer5_major+sq_bossbattle_wizard2+sq_acolytes3	together	0	the earlier group is waited on elsewhere
+mars_portal_1	enc_atrium_portal1.es	sq_gate01_cabal03a	sq_gate01_cabal01b+sq_gate01_cabal02	together	0		5
+mars_portal_1	enc_atrium_portal1.es	sq_atriumupper_cabal01	sq_atriumlower_cabal02a+sq_atriumlower_cabal02b	together	0		5
+mars_portal_1	enc_atrium_portal1.es	sq_atriumupper_cabal02	sq_atriumlower_cabal02a+sq_atriumlower_cabal02b	together	0		5
+mars_portal_1	enc_atrium_portal1.es	sq_gate02_cabal03	sq_gate02_cabal01+sq_gate02_cabal02a+sq_gate02_cabal02b	time	10		5
+mars_portal_1	enc_atrium_portal1.es	sq_gate02_cabal04	sq_gate02_cabal01+sq_gate02_cabal02a+sq_gate02_cabal02b	time	10		5
+mars_portal_1	enc_courtyard_portal1.es	sq_dropship_cabal01	sq_gate04_psion03+sq_gate04_psion04	together	0	more at once than any recording shows
+mars_portal_1	enc_courtyard_portal1.es	sq_reinf_cabal01	sq_gate04_psion03+sq_gate04_psion04+sq_gate04_ammo_psions	time	15	more at once than any recording shows
+mars_portal_1	enc_courtyard_portal1.es	sq_gate04_flayer2	sq_gate04_flayer1	together	0	more at once than any recording shows
+mars_portal_1	enc_courtyard_portal1.es	sq_gate04_flayer3	sq_gate04_flayer2+sq_gate04_flayer2_minions+sq_gate04_flayer2_minions_2	together	0	a boss or the last fight
+mars_portal_1	enc_penthouse_portal1.es	sq_foyer_cabal03	sq_foyer_psion01+sq_foyer_psion02	together	0		5
+mars_portal_1	enc_penthouse_portal1.es	sq_foyer_cabal04	sq_foyer_psion01+sq_foyer_psion02	together	0		5
+mars_portal_1	enc_penthouse_portal1.es	sq_foyer_cabal05	sq_foyer_psion01+sq_foyer_psion02	together	0		5
+mars_portal_1_com01	enc_atrium_portal1_com01.es	sq_gate01_cabal03a	sq_gate01_cabal01b+sq_gate01_cabal02	together	0		5
+mars_portal_1_com01	enc_atrium_portal1_com01.es	sq_gate02_cabal03	sq_gate02_cabal01+sq_gate02_cabal02a	time	10		6
+mars_portal_1_com01	enc_courtyard_portal1_com01.es	sq_dropship_cabal01	sq_gate04_psion03+sq_gate04_psion04	together	0	more at once than any recording shows
+mars_portal_1_com01	enc_courtyard_portal1_com01.es	sq_reinf_cabal01	sq_gate04_psion03+sq_gate04_psion04+sq_gate04_ammo_psions	time	20	more at once than any recording shows
+mars_portal_1_com01	enc_courtyard_portal1_com01.es	sq_gate04_flayer2	sq_gate04_flayer1	together	0	more at once than any recording shows
+mars_portal_1_com01	enc_courtyard_portal1_com01.es	sq_gate04_flayer2_minions	sq_gate04_flayer1+sq_gate04_flayer1_minions+sq_gate04_flayer1_minions_1+sq_gate04_flayer1_minions_2	few_left	0	more at once than any recording shows
+mars_portal_1_com01	enc_courtyard_portal1_com01.es	sq_gate04_flayer2_minions_2	sq_gate04_flayer1+sq_gate04_flayer1_minions+sq_gate04_flayer1_minions_1+sq_gate04_flayer1_minions_2	few_left	0	more at once than any recording shows
+mars_portal_1_com01	enc_courtyard_portal1_com01.es	sq_gate04_flayer3	sq_gate04_flayer2+sq_gate04_flayer2_minions+sq_gate04_flayer2_minions_2	together	0	a boss or the last fight
+mars_portal_1_com01	enc_courtyard_portal1_com01.es	sq_gate04_flayer3_minions	sq_gate04_flayer2+sq_gate04_flayer2_minions+sq_gate04_flayer2_minions_1+sq_gate04_flayer2_minions_2	few_left	0	a boss or the last fight
+mars_portal_1_com01	enc_courtyard_portal1_com01.es	sq_gate04_flayer3_minions_1	sq_gate04_flayer2+sq_gate04_flayer2_minions+sq_gate04_flayer2_minions_1+sq_gate04_flayer2_minions_2	few_left	0	a boss or the last fight
+mars_portal_1_com01	enc_courtyard_portal1_com01.es	sq_gate04_flayer3_minions_2	sq_gate04_flayer2+sq_gate04_flayer2_minions+sq_gate04_flayer2_minions_1+sq_gate04_flayer2_minions_2	few_left	0	a boss or the last fight
+mars_portal_1_com01	enc_penthouse_portal1_com01.es	sq_foyer_cabal03	sq_foyer_psion01+sq_foyer_psion02	together	0		5
+mars_portal_1_com01	enc_penthouse_portal1_com01.es	sq_foyer_cabal04	sq_foyer_psion01+sq_foyer_psion02	together	0		5
+mars_portal_1_com01	enc_penthouse_portal1_com01.es	sq_foyer_cabal05	sq_foyer_psion01+sq_foyer_psion02	together	0		5
+mars_portal_2	enc_gatehouse_outer_portal2.es	sq_outpost_push_anchor1	sq_outpost_drop_anchor1__major_phalanx+sq_outpost_drop_anchor1	few_left	0	the earlier group is waited on elsewhere
+mars_portal_2	enc_gatehouse_outer_portal2.es	sq_outpost_push_support1	sq_outpost_drop_anchor1__major_phalanx+sq_outpost_drop_anchor1	few_left	0	the earlier group is waited on elsewhere
+mars_portal_2	enc_gatehouse_outer_portal2.es	sq_outpost_push_anchor2	sq_outpost_drop_anchor1__major_phalanx+sq_outpost_drop_anchor1	few_left	0	the earlier group is waited on elsewhere
+mars_portal_2	enc_gatehouse_outer_portal2.es	sq_outpost_push_support2	sq_outpost_drop_anchor1__major_phalanx+sq_outpost_drop_anchor1	few_left	0	the earlier group is waited on elsewhere
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_entry_center_anchor	sq_cave_entry_left_anchor	together	1		5
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_entry_center_support1	sq_cave_entry_left_anchor+sq_cave_entry_left_support1	together	1		5
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_entry_center_support2	sq_cave_entry_left_anchor	together	1		5
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_platform_center_anchor	sq_cave_entry_center_anchor+sq_cave_entry_center_support1+sq_cave_entry_center_support2	together	0	more at once than any recording shows	
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_platform_center_support1	sq_cave_entry_center_anchor+sq_cave_entry_center_support1+sq_cave_entry_center_support2	together	0	more at once than any recording shows	
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_platform_center_support2	sq_cave_entry_center_anchor+sq_cave_entry_center_support1+sq_cave_entry_center_support2	time	15	more at once than any recording shows	
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_platform_left_anchor	sq_cave_platform_center_anchor+sq_cave_platform_center_support1+sq_cave_platform_center_support2	time	5	the recording does not show the group's arrival	
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_platform_left_support1	sq_cave_platform_center_anchor+sq_cave_platform_center_support1+sq_cave_platform_center_support2	together	1		5
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_exit_center_anchor	sq_cave_platform_left_anchor+sq_cave_platform_left_support1	together	0		5
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_exit_support1	sq_cave_platform_left_anchor+sq_cave_platform_left_support1	together	0		5
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_exit_support2	sq_cave_platform_left_anchor+sq_cave_platform_left_support1	together	0		5
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_exit_back_anchor	sq_cave_exit_center_anchor+sq_cave_exit_support1+sq_cave_exit_support2	time	155	a step between the two groups
+mars_portal_2	enc_gatehouse_portal2.es	sq_cave_exit_back_support1	sq_cave_exit_center_anchor+sq_cave_exit_support1+sq_cave_exit_support2	time	155	a step between the two groups
+mars_portal_2	enc_tank_portal2.es	sq_staging_support2	sq_staging_anchor1+sq_staging_support1	together	2		4
+mars_portal_2	enc_tank_portal2.es	sq_staging_support3	sq_staging_anchor1+sq_staging_support1	together	3		4
+mars_portal_2	enc_tank_portal2.es	sq_repair_resident_anchor1	sq_staging_support2+sq_staging_support3	together	0	placed by the script's own helper, loop or branch
+mars_portal_2	enc_tank_portal2.es	sq_repair_ultra_reinf_support1	sq_repair_ultra_support1+sq_repair_ultra_support1a+sq_repair_reinforce_support1	few_left	0	placed by the script's own helper, loop or branch
+mars_portal_2	enc_tank_portal2.es	sq_repair_ultra_reinf_support1a	sq_repair_ultra_support1	together	0	placed by the script's own helper, loop or branch
+mars_portal_2	enc_tank_portal2.es	sq_repair_ultra_reinf_support3	sq_repair_ultra_reinf_support2+sq_repair_ultra_reinf_support2a	together	0	placed by the script's own helper, loop or branch
+mars_portal_2	enc_tank_portal2.es	sq_repair_ultra_reinf_support3a	sq_repair_ultra_reinf_support2+sq_repair_ultra_reinf_support2a	together	0	placed by the script's own helper, loop or branch
+mars_portal_2_com01	enc_gatehouse_outer_portal2_com01.es	sq_taken_outpost_wave2_behind_major	sq_taken_outpost_wave1_platform_major+sq_taken_outpost_wave1_platform_support+sq_taken_outpost_wave1_fork_right+sq_taken_outpost_wave1_fork_left	together	0		6
+mars_portal_2_com01	enc_gatehouse_outer_portal2_com01.es	sq_taken_outpost_wave2_behind_support1	sq_taken_outpost_wave1_platform_major+sq_taken_outpost_wave1_platform_support+sq_taken_outpost_wave1_fork_right+sq_taken_outpost_wave1_fork_left	together	0		6
+mars_portal_2_com01	enc_gatehouse_outer_portal2_com01.es	sq_taken_outpost_wave2_behind_support2	sq_taken_outpost_wave1_platform_major+sq_taken_outpost_wave1_platform_support+sq_taken_outpost_wave1_fork_right+sq_taken_outpost_wave1_fork_left	together	0	more at once than any recording shows
+mars_portal_2_com01	enc_gatehouse_outer_portal2_com01.es	sq_taken_outpost_wave2_garage_major	sq_taken_outpost_wave2_behind_major+sq_taken_outpost_wave2_behind_support1+sq_taken_outpost_wave2_behind_support2+sq_taken_outpost_wave2_center_major+sq_taken_outpost_wave2_center_support	time	0	the earlier group is not placed at once	
+mars_portal_2_com01	enc_gatehouse_outer_portal2_com01.es	sq_taken_outpost_wave2_garage_major_named	sq_taken_outpost_wave2_behind_major+sq_taken_outpost_wave2_behind_support1+sq_taken_outpost_wave2_behind_support2+sq_taken_outpost_wave2_center_major+sq_taken_outpost_wave2_center_support	time	0	the earlier group is not placed at once	
+mars_portal_2_com01	enc_gatehouse_outer_portal2_com01.es	sq_taken_outpost_wave2_garage_support1	sq_taken_outpost_wave2_behind_major+sq_taken_outpost_wave2_behind_support1+sq_taken_outpost_wave2_behind_support2+sq_taken_outpost_wave2_center_major+sq_taken_outpost_wave2_center_support	time	0	the earlier group is not placed at once	
+mars_portal_2_com01	enc_gatehouse_outer_portal2_com01.es	sq_taken_outpost_wave2_garage_support2	sq_taken_outpost_wave2_behind_major+sq_taken_outpost_wave2_behind_support1+sq_taken_outpost_wave2_behind_support2+sq_taken_outpost_wave2_center_major+sq_taken_outpost_wave2_center_support	time	0	the earlier group is not placed at once	
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_pit_defend	sq_taken_cave_entrance_front+sq_taken_cave_entrance_back+sq_taken_cave_sniper1+sq_taken_cave_sniper2+sq_taken_cave_sniper3+sq_taken_cave_sniper4	together	0	more at once than any recording shows
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_pit_attack	sq_taken_cave_sniper1+sq_taken_cave_sniper3	together	0	more at once than any recording shows
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_pit_skirmish	sq_taken_cave_entrance_front+sq_taken_cave_entrance_back+sq_taken_cave_sniper1+sq_taken_cave_sniper2+sq_taken_cave_sniper3+sq_taken_cave_sniper4	together	0	more at once than any recording shows
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_bridge_left	sq_taken_cave_sniper1+sq_taken_cave_sniper3	together	0	more at once than any recording shows
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_platform	sq_taken_cave_pit_defend+sq_taken_cave_pit_attack+sq_taken_cave_pit_skirmish+sq_taken_cave_bridge_left	together	0		6
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_platform_support	sq_taken_cave_pit_defend+sq_taken_cave_pit_attack+sq_taken_cave_pit_skirmish+sq_taken_cave_bridge_left	time	40	more at once than any recording shows	
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_platform_anchor	sq_taken_cave_pit_attack+sq_taken_cave_bridge_left	together	0		6
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_back_mid	sq_taken_cave_platform_support	together	0		6
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_back_huts	sq_taken_cave_platform_support	together	3		6
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_back_taken_left	sq_taken_cave_platform_support	together	0		6
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_back_taken_right	sq_taken_cave_platform_support	together	0	more at once than any recording shows
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_back_beast	sq_taken_cave_platform_support	together	0	more at once than any recording shows
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_back_taken_left_reinf	sq_taken_cave_back_mid+sq_taken_cave_back_huts+sq_taken_cave_back_taken_left+sq_taken_cave_back_taken_right+sq_taken_cave_back_beast	time	50	more at once than any recording shows
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_back_taken_right_reinf	sq_taken_cave_back_mid+sq_taken_cave_back_huts+sq_taken_cave_back_taken_left+sq_taken_cave_back_taken_right+sq_taken_cave_back_beast	time	55	more at once than any recording shows
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_exit	sq_taken_cave_back_mid+sq_taken_cave_back_huts+sq_taken_cave_back_taken_left+sq_taken_cave_back_taken_right+sq_taken_cave_back_beast	time	45		6
+mars_portal_2_com01	enc_gatehouse_portal2_com01.es	sq_taken_cave_exit_vex	sq_taken_cave_back_mid+sq_taken_cave_back_huts+sq_taken_cave_back_taken_left+sq_taken_cave_back_taken_right+sq_taken_cave_back_beast	trigger	0	our script has no trigger between them
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_tank_taken_middle_left	sq_tank_taken_upper+sq_tank_taken_middle_right+sq_tank_taken_middle_center	together	0		6
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_tank_taken_middle_back	sq_tank_taken_upper+sq_tank_taken_middle_right+sq_tank_taken_middle_center	together	0		6
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_tank_taken_middle_back_right	sq_tank_taken_upper+sq_tank_taken_middle_right+sq_tank_taken_middle_center	together	0		6
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_repair_ultra_reinf_support1	sq_repair_ultra_support1+sq_repair_ultra_support1a+sq_repair_reinforce_support1	time	40	more at once than any recording shows
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_repair_ultra_reinf_support1a	sq_repair_ultra_support1+sq_repair_ultra_support1a	together	0	more at once than any recording shows
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_repair_ultra_reinf_support2a	sq_repair_ultra_reinf_anchor1+sq_repair_ultra_reinf_support1+sq_repair_ultra_reinf_support1a	few_left	0	more at once than any recording shows
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_repair_ultra_reinf_support3	sq_repair_ultra_reinf_support2+sq_repair_ultra_reinf_support2a	together	0		4
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_repair_ultra_reinf_support3a	sq_repair_ultra_reinf_support2+sq_repair_ultra_reinf_support2a	together	0	more at once than any recording shows
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_tank_taken_middle_center_hold	sq_repair_ultra_reinf_support3+sq_repair_ultra_reinf_support3a	together	0	a boss or the last fight
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_tank_taken_exit	sq_repair_ultra_reinf_support3+sq_repair_ultra_reinf_support3a	together	0	a boss or the last fight
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_tank_taken_bossroom_anchor	sq_tank_taken_exit	together	0	a boss or the last fight
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_tank_taken_bossroom_fodder	sq_tank_taken_exit	together	0	a boss or the last fight
+mars_portal_2_com01	enc_tank_portal2_com01.es	sq_tank_cabal_bossroom_defenders	sq_tank_taken_exit	together	0	a boss or the last fight
+mars_portal_3	enc_lowergarden_portal3.es	smp_lower1._squad[0]	sq_sniper_right+sq_sniper_left	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	smp_lower2._squad[0]	sq_sniper_right+sq_sniper_left	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	smp_lower3._squad[0]	sq_sniper_right+sq_sniper_left	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	smp_lower4._squad[0]	sq_sniper_right+sq_sniper_left	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	smp_lower5._squad[0]	sq_sniper_right+sq_sniper_left	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	cloud_sniper1._squad[0]	smp_lower1._squad[0]+smp_lower2._squad[0]+smp_lower3._squad[0]+smp_lower4._squad[0]+smp_lower5._squad[0]	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	cloud_sniper3._squad[0]	smp_lower1._squad[0]+smp_lower2._squad[0]+smp_lower3._squad[0]+smp_lower4._squad[0]+smp_lower5._squad[0]	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	cloud_sniper5._squad[0]	smp_lower1._squad[0]+smp_lower2._squad[0]+smp_lower3._squad[0]+smp_lower4._squad[0]	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	cloud_hydra_left._squad[0]	wave_3_back._squad[0]+wave_3_harpy1._squad[0]+wave_3_harpy2._squad[0]	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	cloud_hydra_right._squad[0]	wave_3_back._squad[0]+wave_3_harpy1._squad[0]+wave_3_harpy2._squad[0]	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	cloud_hydra_front._squad[0]	wave_3_back._squad[0]+wave_3_harpy1._squad[0]+wave_3_harpy2._squad[0]	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_lowergarden_portal3.es	wave_boss._squad[0]	cloud_hydra_left._squad[0]+cloud_hydra_right._squad[0]+cloud_hydra_front._squad[0]	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_uppergarden_portal3.es	sq_bottom	sq_stair_a+sq_stair_b+sq_stair_c+sq_stair_d	together	0	a trigger stands between
+mars_portal_3	enc_uppergarden_portal3.es	sq_bottom_1	sq_stair_a+sq_stair_b+sq_stair_c+sq_stair_d	together	0	a trigger stands between
+mars_portal_3	enc_uppergarden_portal3.es	vexcloud_upper_b1._squad[0]	vexcloud_upper_a1._squad[0]+vexcloud_upper_a2._squad[0]+vexcloud_upper_a3._squad[0]	trigger	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_uppergarden_portal3.es	vexcloud_upper_b2._squad[0]	vexcloud_upper_a1._squad[0]+vexcloud_upper_a2._squad[0]+vexcloud_upper_a3._squad[0]	trigger	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_uppergarden_portal3.es	vexcloud_upper_b3._squad[0]	vexcloud_upper_a1._squad[0]+vexcloud_upper_a2._squad[0]+vexcloud_upper_a3._squad[0]	trigger	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_uppergarden_portal3.es	vexcloud_upper_f1._squad[0]	vexcloud_upper_e1._squad[0]+vexcloud_upper_e2._squad[0]+vexcloud_upper_e3._squad[0]	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_uppergarden_portal3.es	vexcloud_upper_f2._squad[0]	vexcloud_upper_e1._squad[0]+vexcloud_upper_e2._squad[0]+vexcloud_upper_e3._squad[0]	together	0	placed by the script's own helper, loop or branch
+mars_portal_3	enc_uppergarden_portal3.es	vexcloud_upper_f3._squad[0]	vexcloud_upper_e1._squad[0]+vexcloud_upper_e2._squad[0]+vexcloud_upper_e3._squad[0]	together	0	placed by the script's own helper, loop or branch
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_hypo_vex_intro	sq_vex_warped+sq_vex_warped_1+sq_vex_warped_2+sq_vex_warped_3+sq_vex_warped_4+sq_vex_warped_5	together	0	more at once than any recording shows
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_hypo_vex_gate	sq_vex_warped+sq_vex_warped_1+sq_vex_warped_2+sq_vex_warped_3+sq_vex_warped_4+sq_vex_warped_5	together	0	more at once than any recording shows
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_hypo_taken_mid	sq_hypo_vex_intro+sq_hypo_vex_gate	together	0		6
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_hypo_taken_right	sq_hypo_vex_intro+sq_hypo_vex_gate	together	5		6
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_hypo_taken_left	sq_hypo_vex_intro+sq_hypo_vex_gate	together	5		6
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_hypo_taken_sniper	sq_hypo_vex_intro+sq_hypo_vex_gate	together	0	more at once than any recording shows
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_polyp_hypo_vex_b_2	sq_polyp_hypo_vex_a+sq_polyp_hypo_taken_a	together	0		4
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_polyp_hypo_taken_b_2	sq_polyp_hypo_taken_a	together	0		4
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_polyp_hypo_vex_c_2	sq_polyp_hypo_vex_b_2+sq_polyp_hypo_taken_b_2	together	0	a step between the two groups
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_polyp_hypo_taken_c_2	sq_polyp_hypo_taken_b_2	together	0	a step between the two groups
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_polyp_hypo_vex_d_2	sq_polyp_hypo_vex_c_2+sq_polyp_hypo_taken_c_2	together	0	the recording shows another order or time than together	
+mars_portal_3_com01	enc_hypogeum_portal3_com01.es	sq_polyp_hypo_vex_e	sq_polyp_hypo_vex_d_2+sq_polyp_hypo_taken_d_2	together	0	the recording shows another order or time than together	
+mars_portal_3_com01	enc_lowergarden_portal3_com01.es	sq_initial_taken_left	sq_initial_taken_base+sq_initial_taken_sniper+sq_initial_taken_center+sq_taken_turret_center	together	0	a trigger stands between
+mars_portal_3_com01	enc_lowergarden_portal3_com01.es	sq_taken_turret_left	sq_initial_taken_base+sq_initial_taken_sniper+sq_initial_taken_center+sq_taken_turret_center	together	0	a trigger stands between
+mars_portal_3_com01	enc_lowergarden_portal3_com01.es	sq_initial_taken_right	sq_initial_taken_base+sq_initial_taken_sniper+sq_initial_taken_center+sq_taken_turret_center	together	0	a trigger stands between
+mars_portal_3_com01	enc_lowergarden_portal3_com01.es	sq_taken_turret_right	sq_initial_taken_base+sq_initial_taken_sniper+sq_initial_taken_center+sq_taken_turret_center	together	0	a trigger stands between
+mars_portal_3_com01	enc_lowergarden_portal3_com01.es	sq_taken_polyp_a_1	sq_initial_taken_left+sq_taken_turret_left+sq_initial_taken_right+sq_taken_turret_right	together	0	the earlier group is waited on elsewhere
+mars_portal_3_com01	enc_lowergarden_portal3_com01.es	sq_taken_stealth_b_1	sq_taken_polyp_b_1+sq_taken_turret_b_1+sq_taken_polyp_b_2+sq_taken_turret_b_2+sq_taken_polyp_b_3+sq_taken_turret_b_3	time	10	more at once than any recording shows
+mars_portal_3_com01	enc_lowergarden_portal3_com01.es	sq_taken_stealth_b_3	sq_taken_polyp_b_1+sq_taken_turret_b_1+sq_taken_polyp_b_2+sq_taken_turret_b_2+sq_taken_polyp_b_3+sq_taken_turret_b_3	time	15	more at once than any recording shows
+mars_portal_3_com01	enc_lowergarden_portal3_com01.es	sq_taken_sniper_b_3	sq_taken_polyp_b_1+sq_taken_turret_b_1+sq_taken_polyp_b_2+sq_taken_turret_b_2+sq_taken_polyp_b_3+sq_taken_turret_b_3	time	40	more at once than any recording shows
+mars_portal_3_com01	enc_lowergarden_portal3_com01.es	sq_taken_blight_boss_1	sq_taken_sniper_b_3	together	0	the earlier group is waited on elsewhere
+mars_portal_3_com01	enc_uppergarden_portal3_com01.es	sq_bottom	sq_stair_a+sq_stair_b+sq_stair_c+sq_stair_d	together	0	a trigger stands between
+mars_portal_3_com01	enc_uppergarden_portal3_com01.es	sq_bottom_1	sq_stair_a+sq_stair_b+sq_stair_c+sq_stair_d	together	0	a trigger stands between
+mission_deja	bundle_f3b33635.es	ambush_e_skirmisher_squads[0]	ambush_e_sniper_squads[0]+ambush_e_sniper_squads[1]+ambush_e_sniper_squads[2]	together	0		7
+mission_deja	bundle_f3b33635.es	ambush_e_skirmisher_squads[1]	ambush_e_sniper_squads[0]+ambush_e_sniper_squads[1]+ambush_e_sniper_squads[2]	together	0		7
+mission_deja	bundle_f3b33635.es	ambush_e_skirmisher_squads[2]	ambush_e_sniper_squads[0]+ambush_e_sniper_squads[1]+ambush_e_sniper_squads[2]	together	0		7
+mission_deja	bundle_f3b33635.es	ambush_e_turret_squad	ambush_e_skirmisher_squads[0]+ambush_e_skirmisher_squads[1]+ambush_e_skirmisher_squads[2]	together	0	a step between the two groups
+mission_deja	bundle_f3b33635.es	ambush_d_wave_1_anchor_squads[1]	ambush_d_wave_1_anchor_squads[0]+ambush_d_wave_1_anchor_squads[2]	together	0		6
+mission_deja	bundle_f3b33635.es	ambush_d_wave_3_hive_assault_squads[1]	ambush_d_wave_3_hive_anchor_squads[0]+ambush_d_wave_3_hive_anchor_squads[1]+ambush_d_wave_3_hive_assault_squads[0]	time	10		6
+mission_destroyer	bundle_b3cdc348.es	mezzanine1_squad	summoner1_squad+summoner2_squad+summoner3_squad	together	0		5
+mission_destroyer	bundle_b3cdc348.es	mezzanine2_squad	summoner1_squad+summoner2_squad+summoner3_squad	together	0		5
+mission_destroyer	bundle_b3cdc348.es	shadow1_squad	mezzanine1_squad+mezzanine2_squad	time	10	more at once than any recording shows	
+mission_destroyer	bundle_b3cdc348.es	shadow2_squad	mezzanine1_squad+mezzanine2_squad	time	10	more at once than any recording shows	
+mission_destroyer	bundle_b3cdc348.es	shadow3_squad	shadow1_squad+shadow2_squad	few_left	0		5
+mission_destroyer	bundle_b3cdc348.es	hound5_squad	hound3_squad+hound4_squad	time	20		3
+mission_destroyer	bundle_b3cdc348.es	hound6_squad	hound3_squad+hound4_squad	time	20	a step between the two groups	
+mission_destroyer	bundle_b3cdc348.es	sentry3_squad	hound5_squad+hound6_squad	time	5		3
+mission_destroyer	bundle_b3cdc348.es	sentry5_squad	sentry3_squad	trigger	0	our script has no trigger between them
+mission_destroyer	bundle_b3cdc348.es	sentry6_squad	sentry3_squad	trigger	0	our script has no trigger between them
+mission_destroyer	bundle_b3cdc348.es	swarm_s02_squad	swarm_s01_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s03_squad	swarm_s01_squad+swarm_s02_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s04_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s05_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s06_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s07_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s08_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s09_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad+swarm_s08_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s10_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad+swarm_s08_squad+swarm_s09_squad	together	0		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s11_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad+swarm_s08_squad+swarm_s09_squad+swarm_s10_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s12_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad+swarm_s08_squad+swarm_s09_squad+swarm_s10_squad+swarm_s11_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s13_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad+swarm_s08_squad+swarm_s09_squad+swarm_s10_squad+swarm_s11_squad+swarm_s12_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s14_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad+swarm_s08_squad+swarm_s09_squad+swarm_s10_squad+swarm_s11_squad+swarm_s12_squad+swarm_s13_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s15_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad+swarm_s08_squad+swarm_s09_squad+swarm_s10_squad+swarm_s11_squad+swarm_s12_squad+swarm_s13_squad+swarm_s14_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s16_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad+swarm_s08_squad+swarm_s09_squad+swarm_s10_squad+swarm_s11_squad+swarm_s12_squad+swarm_s13_squad+swarm_s14_squad+swarm_s15_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s17_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad+swarm_s08_squad+swarm_s09_squad+swarm_s10_squad+swarm_s11_squad+swarm_s12_squad+swarm_s13_squad+swarm_s14_squad+swarm_s15_squad+swarm_s16_squad	together	1		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s18_squad	swarm_s01_squad+swarm_s02_squad+swarm_s03_squad+swarm_s04_squad+swarm_s05_squad+swarm_s06_squad+swarm_s07_squad+swarm_s08_squad+swarm_s09_squad+swarm_s10_squad+swarm_s11_squad+swarm_s12_squad+swarm_s13_squad+swarm_s14_squad+swarm_s15_squad+swarm_s16_squad+swarm_s17_squad	together	0		19
+mission_destroyer	bundle_b3cdc348.es	swarm_s19_squad	swarm_s18_squad	together	0	more at once than any recording shows	
+mission_destroyer	bundle_b3cdc348.es	swarm_s20_squad	swarm_s19_squad	together	0		19
+mission_destroyer	bundle_b3cdc348.es	kraken_add1_squad	swarm_s20_squad	time	0	a boss or the last fight	
+mission_destroyer	bundle_b3cdc348.es	kraken_add2_squad	swarm_s20_squad	time	0	a boss or the last fight	
+mission_destroyer	bundle_b3cdc348.es	kraken_add3_squad	swarm_s20_squad	time	0	a boss or the last fight	
+mission_destroyer	bundle_b3cdc348.es	kraken_add4_squad	swarm_s20_squad	time	0	a boss or the last fight	
+mission_destroyer	bundle_b3cdc348.es	kraken_add5_squad	swarm_s20_squad	time	0	a boss or the last fight	
+mission_destroyer	bundle_b3cdc348.es	kraken_add6_squad	swarm_s20_squad	time	0	a boss or the last fight	
+mission_elevator	bundle_4a0f2dd9.es	center_anchor_squad	taken_left_squad01+taken_right_squad01	together	2		3
+mission_marathon_warlock	bundle_5520742a.es	_sq_dropship_encounter_1_fodder_a	_sq_encounter_0_fodder_a+_sq_encounter_0_fodder_b	trigger	0	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_dropship_encounter_1_fodder_b	_sq_encounter_0_fodder_a+_sq_encounter_0_fodder_b	trigger	0	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_encounter_1_fodder_a	_sq_encounter_0_fodder_a+_sq_encounter_0_fodder_b	trigger	0	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_encounter_1_fodder_b	_sq_encounter_0_fodder_a+_sq_encounter_0_fodder_b	trigger	0	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_encounter_1_fodder_c	_sq_encounter_0_fodder_a+_sq_encounter_0_fodder_b	time	15	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_dropship_encounter_2_fodder_ab	_sq_encounter_1_fodder_a+_sq_encounter_1_fodder_b+_sq_encounter_1_fodder_c	together	0	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_dropship_encounter_2_fodder_c	_sq_encounter_1_fodder_a+_sq_encounter_1_fodder_b+_sq_encounter_1_fodder_c	together	0	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_encounter_2_fodder_a	_sq_encounter_1_fodder_a+_sq_encounter_1_fodder_b+_sq_encounter_1_fodder_c	together	0	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_encounter_2_fodder_b	_sq_encounter_1_fodder_a+_sq_encounter_1_fodder_b+_sq_encounter_1_fodder_c	together	0	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_encounter_2_fodder_c	_sq_encounter_1_fodder_a+_sq_encounter_1_fodder_b+_sq_encounter_1_fodder_c	together	0	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_dropship_encounter_infinite_cycle_left_minotaur	_sq_encounter_0_fodder_a+_sq_encounter_0_fodder_b+_sq_encounter_1_fodder_a+_sq_encounter_1_fodder_b+_sq_encounter_1_fodder_c+_sq_encounter_2_fodder_a+_sq_encounter_2_fodder_b+_sq_encounter_2_fodder_c	time	75	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_dropship_seekers_1	_sq_encounter_0_fodder_a+_sq_encounter_0_fodder_b+_sq_encounter_1_fodder_a+_sq_encounter_1_fodder_b+_sq_encounter_1_fodder_c+_sq_encounter_2_fodder_a+_sq_encounter_2_fodder_b+_sq_encounter_2_fodder_c	time	50	the earlier group is waited on elsewhere
+mission_marathon_warlock	bundle_5520742a.es	_sq_dropship_seekers_2	_sq_encounter_0_fodder_a+_sq_encounter_0_fodder_b+_sq_encounter_1_fodder_a+_sq_encounter_1_fodder_b+_sq_encounter_1_fodder_c+_sq_encounter_2_fodder_a+_sq_encounter_2_fodder_b+_sq_encounter_2_fodder_c	trigger	0	the earlier group is waited on elsewhere
+mission_microwave	bundle_d46e0aaa.es	encounter_b_phalanx_squad	encounter_b_centurion_squad	together	0		4
+mission_omen	bundle_66bd8c9f.es	sq_cabal_miniboss	sq_cabal_initial_center+sq_cabal_initial_center_deep+sq_cabal_initial_left+sq_cabal_initial_right+sq_hive_initial_center_left+sq_hive_initial_center_right+sq_hive_initial_left+sq_hive_initial_right+sq_hive_initial_rear_anchor+sq_hive_thrall_left+sq_hive_thrall_center+sq_hive_thrall_right+sq_cabal_drop_troops+sq_cabal_dropship+sq_hive_center_reinforcements	time	45	the earlier group is waited on elsewhere
+mission_omen	bundle_66bd8c9f.es	sq_cabal_advance_fodder_left	sq_cabal_initial_center+sq_cabal_initial_center_deep+sq_cabal_initial_left+sq_cabal_initial_right+sq_hive_initial_center_left+sq_hive_initial_center_right+sq_hive_initial_left+sq_hive_initial_right+sq_hive_initial_rear_anchor+sq_hive_thrall_left+sq_hive_thrall_center+sq_hive_thrall_right+sq_cabal_drop_troops+sq_cabal_dropship+sq_hive_center_reinforcements	time	45	the earlier group is waited on elsewhere
+mission_omen	bundle_66bd8c9f.es	sq_cabal_advance_fodder_right	sq_cabal_initial_center+sq_cabal_initial_center_deep+sq_cabal_initial_left+sq_cabal_initial_right+sq_hive_initial_center_left+sq_hive_initial_center_right+sq_hive_initial_left+sq_hive_initial_right+sq_hive_initial_rear_anchor+sq_hive_thrall_left+sq_hive_thrall_center+sq_hive_thrall_right+sq_cabal_drop_troops+sq_cabal_dropship+sq_hive_center_reinforcements	time	45	the earlier group is waited on elsewhere
+mission_paradox	bundle_f93d2241.es	wave_1_hunter_squads[0]	wave_1_skirmisher_squads[0]+wave_1_skirmisher_squads[1]+wave_1_skirmisher_squads[2]	together	0		15
+mission_paradox	bundle_f93d2241.es	wave_1_skirmisher_squads[3]	wave_1_skirmisher_squads[0]+wave_1_skirmisher_squads[1]+wave_1_skirmisher_squads[2]	together	0		15
+mission_paradox	bundle_f93d2241.es	wave_1_boss_squad	wave_1_skirmisher_squads[0]+wave_1_skirmisher_squads[1]+wave_1_skirmisher_squads[2]	time	5	a boss or the last fight
+mission_paradox	bundle_f93d2241.es	wave_3_primary_squads[3]	wave_3_primary_squads[0]+wave_3_primary_squads[1]+wave_3_primary_squads[2]+wave_3_anchor_squads[0]+wave_3_anchor_squads[1]+wave_3_anchor_squads[2]+wave_3_sniper_squads[0]+wave_3_sniper_squads[1]	time	10		15
+mission_paradox	bundle_f93d2241.es	wave_3_primary_squads[4]	wave_3_primary_squads[0]+wave_3_primary_squads[1]+wave_3_primary_squads[2]+wave_3_anchor_squads[0]+wave_3_anchor_squads[1]+wave_3_anchor_squads[2]+wave_3_sniper_squads[0]+wave_3_sniper_squads[1]	time	10		15
+mission_paradox	bundle_f93d2241.es	wave_3_primary_squads[5]	wave_3_primary_squads[0]+wave_3_primary_squads[1]+wave_3_primary_squads[2]+wave_3_anchor_squads[0]+wave_3_anchor_squads[1]+wave_3_anchor_squads[2]+wave_3_sniper_squads[0]+wave_3_sniper_squads[1]	time	10		15
+mission_paradox	bundle_f93d2241.es	wave_3_anchor_squads[3]	wave_3_primary_squads[0]+wave_3_primary_squads[1]+wave_3_primary_squads[2]+wave_3_anchor_squads[0]+wave_3_anchor_squads[1]+wave_3_anchor_squads[2]+wave_3_sniper_squads[0]+wave_3_sniper_squads[1]	time	10		15
+mission_paradox	bundle_f93d2241.es	wave_3_secondary_squads[0]	wave_3_primary_squads[0]+wave_3_primary_squads[1]+wave_3_primary_squads[2]+wave_3_anchor_squads[0]+wave_3_anchor_squads[1]+wave_3_anchor_squads[2]+wave_3_sniper_squads[0]+wave_3_sniper_squads[1]	time	10		15
+mission_paradox	bundle_f93d2241.es	wave_3_sniper_squads[2]	wave_3_primary_squads[0]+wave_3_primary_squads[1]+wave_3_primary_squads[2]+wave_3_anchor_squads[0]+wave_3_anchor_squads[1]+wave_3_anchor_squads[2]+wave_3_sniper_squads[0]+wave_3_sniper_squads[1]	time	10		15
+mission_paradox	bundle_f93d2241.es	wave_3_sniper_squads[3]	wave_3_primary_squads[0]+wave_3_primary_squads[1]+wave_3_primary_squads[2]+wave_3_anchor_squads[0]+wave_3_anchor_squads[1]+wave_3_anchor_squads[2]+wave_3_sniper_squads[0]+wave_3_sniper_squads[1]	time	10		15
+mission_paradox	bundle_f93d2241.es	wave_3_secondary_squads[1]	wave_3_primary_squads[3]+wave_3_primary_squads[4]+wave_3_primary_squads[5]+wave_3_anchor_squads[3]+wave_3_secondary_squads[0]+wave_3_sniper_squads[2]+wave_3_sniper_squads[3]	time	155	a step between the two groups
+mission_paradox	bundle_f9440ab9.es	wave_2_forward_assault_squad	sniper_squad+wave_1_forward_squads[0]+wave_1_forward_squads[1]+wave_1_rear_squads[0]+wave_1_rear_squads[1]	time	220	more at once than any recording shows
+mission_paradox	bundle_f9440ab9.es	wave_2_forward_sniper_squad	sniper_squad+wave_1_forward_squads[0]+wave_1_forward_squads[1]+wave_1_rear_squads[0]+wave_1_rear_squads[1]	time	220	more at once than any recording shows
+mission_paradox	bundle_f9440ab9.es	wave_2_rear_squads[0]	wave_2_forward_assault_squad+wave_2_forward_sniper_squad	time	60		6
+mission_paradox	bundle_f9440ab9.es	wave_2_rear_squads[1]	wave_2_forward_assault_squad+wave_2_forward_sniper_squad	time	60	the recording does not show the group's arrival	
+mission_paradox	bundle_f9440ab9.es	wave_3_forward_squads[0]	wave_2_rear_squads[0]+wave_2_rear_squads[1]	time	15		6
+mission_paradox	bundle_f9440ab9.es	wave_3_forward_squads[1]	wave_2_rear_squads[0]+wave_2_rear_squads[1]	time	15		6
+mission_paradox	bundle_f9440ab9.es	wave_3_rear_squads[0]	wave_3_forward_squads[0]+wave_3_forward_squads[1]	few_left	0	a step between the two groups
+mission_paradox	bundle_f9440ab9.es	wave_3_rear_squads[1]	wave_3_forward_squads[0]+wave_3_forward_squads[1]	few_left	0	a step between the two groups
+mission_pursuit	bundle_a4930efa.es	pit_shank_exploder_squads[0]	pit_captain_blade_squads[0]+pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_shank_sniper_squads[0]+pit_shank_sniper_squads[1]+pit_vandal_squads[0]+pit_vandal_squads[1]	time	60	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_shank_exploder_squads[1]	pit_captain_blade_squads[0]+pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_shank_sniper_squads[0]+pit_shank_sniper_squads[1]+pit_vandal_squads[0]+pit_vandal_squads[1]	time	60	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_dreg_squads[0]	pit_captain_blade_squads[0]+pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[1]+pit_shank_sniper_squads[0]+pit_shank_sniper_squads[1]+pit_vandal_squads[0]+pit_vandal_squads[1]	together	0	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_dreg_squads[1]	pit_captain_blade_squads[0]+pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_shank_sniper_squads[0]+pit_shank_sniper_squads[1]+pit_vandal_squads[0]+pit_vandal_squads[1]	together	0	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_vandal_stealth_squads[0]	pit_captain_blade_squads[0]+pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_shank_sniper_squads[0]+pit_shank_sniper_squads[1]+pit_vandal_squads[0]+pit_vandal_squads[1]	time	60	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_servitor_major_squads[0]	pit_captain_blade_squads[0]+pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_shank_sniper_squads[0]+pit_shank_sniper_squads[1]+pit_vandal_squads[0]+pit_vandal_squads[1]	time	60	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_captain_major_squads[0]	pit_captain_blade_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_shank_sniper_squads[0]+pit_shank_sniper_squads[1]+pit_vandal_squads[0]+pit_vandal_squads[1]	together	0	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_captain_major_squads[1]	pit_captain_blade_squads[0]+pit_captain_major_squads[0]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_shank_sniper_squads[0]+pit_shank_sniper_squads[1]+pit_vandal_squads[0]+pit_vandal_squads[1]	together	0	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_shank_turret_squads[0]	pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_servitor_major_squads[0]+pit_shank_exploder_squads[0]+pit_shank_exploder_squads[1]+pit_vandal_stealth_squads[0]	time	85	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_shank_turret_squads[1]	pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_servitor_major_squads[0]+pit_shank_exploder_squads[0]+pit_shank_exploder_squads[1]+pit_vandal_stealth_squads[0]	time	85	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_vandal_major_squads[0]	pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_servitor_major_squads[0]+pit_shank_exploder_squads[0]+pit_shank_exploder_squads[1]+pit_vandal_stealth_squads[0]	time	85	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_vandal_major_squads[1]	pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_servitor_major_squads[0]+pit_shank_exploder_squads[0]+pit_shank_exploder_squads[1]+pit_vandal_stealth_squads[0]	time	85	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_dreg_squads[0]	pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[1]+pit_servitor_major_squads[0]+pit_shank_exploder_squads[0]+pit_shank_exploder_squads[1]+pit_vandal_stealth_squads[0]	together	0	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_dreg_squads[1]	pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_servitor_major_squads[0]+pit_shank_exploder_squads[0]+pit_shank_exploder_squads[1]+pit_vandal_stealth_squads[0]	together	0	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_servitor_major_squads[0]	pit_shank_exploder_squads[0]+pit_shank_exploder_squads[1]+pit_vandal_stealth_squads[0]	together	0	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_captain_major_squads[0]	pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_servitor_major_squads[0]+pit_shank_exploder_squads[0]+pit_shank_exploder_squads[1]+pit_vandal_stealth_squads[0]	together	0	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_captain_major_squads[1]	pit_captain_major_squads[0]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_servitor_major_squads[0]+pit_shank_exploder_squads[0]+pit_shank_exploder_squads[1]+pit_vandal_stealth_squads[0]	together	0	placed more than once
+mission_pursuit	bundle_a4930efa.es	pit_captain_spear_squads[0]	pit_captain_major_squads[0]+pit_captain_major_squads[1]+pit_dreg_squads[0]+pit_dreg_squads[1]+pit_servitor_major_squads[0]+pit_shank_exploder_squads[0]+pit_shank_exploder_squads[1]+pit_vandal_stealth_squads[0]	time	85	placed more than once
+mission_souvenir	bundle_04c4619a.es	taken_left_adds_squad	taken_right_sniper_squad+taken_left_sniper_squad+taken_bottom_squad+taken_right_thrall_squad+taken_left_thrall_squad	time	20	more at once than any recording shows
+mission_souvenir	bundle_04c4619a.es	taken_right_adds_squad	taken_right_sniper_squad+taken_left_sniper_squad+taken_bottom_squad+taken_right_thrall_squad+taken_left_thrall_squad	time	20	more at once than any recording shows
+mission_souvenir	bundle_04c4619a.es	taken_right_squad	taken_left_adds_squad+taken_right_adds_squad	together	0		5
+mission_souvenir	bundle_04c4619a.es	taken_left_squad	taken_left_adds_squad+taken_right_adds_squad	together	0		5
+mission_souvenir	bundle_04c4619a.es	taken_left_tower_squad	taken_right_squad+taken_left_squad	time	50	a step between the two groups
+mission_souvenir	bundle_04c4619a.es	taken_right_tower_squad	taken_right_squad+taken_left_squad	time	50	a step between the two groups
+mission_souvenir	bundle_04c4619a.es	taken_right_back_squad	taken_left_tower_squad+taken_right_tower_squad	together	0	a boss or the last fight
+mission_souvenir	bundle_04c4619a.es	taken_left_back_squad	taken_left_tower_squad+taken_right_tower_squad	together	0	a boss or the last fight
+mission_souvenir	bundle_04c4619a.es	ultra_ogre_squad	taken_right_back_squad+taken_left_back_squad	time	45	a boss or the last fight
+mission_souvenir	bundle_04c4619a.es	ultra_centurion_squad	taken_right_back_squad+taken_left_back_squad	time	45	a boss or the last fight
+mission_toaster	bundle_14ea3af7.es	guard2_squad	guard1_squad+intruder1_squad	together	1		5
+mission_toaster	bundle_14ea3af7.es	guard7_squad	guard1_squad+intruder1_squad	together	0		5
+mission_toaster	bundle_14ea3af7.es	intruder2_squad	guard1_squad+intruder1_squad	together	1		5
+mission_toaster	bundle_14ea3af7.es	guard3_squad	guard2_squad+guard7_squad+intruder2_squad	trigger	0	our script has no trigger between them
+mission_toaster	bundle_14ea3af7.es	guard4_squad	guard2_squad+guard7_squad+intruder2_squad	trigger	0	our script has no trigger between them
+mission_toaster	bundle_14ea3af7.es	guard5_squad	guard3_squad+guard4_squad	time	30		5
+mission_toaster	bundle_14ea3af7.es	guard6_squad	guard3_squad+guard4_squad	time	30		5
+mission_toaster	bundle_14ea3af7.es	wave1_fallen1_squad	taken_ultra_squad	together	0		5
+mission_toaster	bundle_14ea3af7.es	wave1_fallen2_squad	taken_ultra_squad	together	1		5
+mission_toaster	bundle_14ea3af7.es	wave1_fallen3_squad	taken_ultra_squad	together	1		5
+mission_toaster	bundle_14ea3af7.es	wave3_hive2_squad	wave2_cabal2_squad+wave2_cabal5_squad+wave2_cabal6_squad+wave3_hive1_squad+wave3_hive1_summon_squad	time	10	a boss or the last fight
+mission_toaster	bundle_14ea3af7.es	wave3_hive3_squad	wave3_hive2_squad	few_left	0	a boss or the last fight
+mission_toaster	bundle_14ea3af7.es	wave1_fallen4_squad	taken_ultra_squad	time	0	a step between the two groups	
+mission_toaster	bundle_14ea3af7.es	wave1_fallen5_squad	taken_ultra_squad	time	0	a step between the two groups	
+mission_toaster	bundle_14ea3af7.es	wave1_fallen6_squad	taken_ultra_squad	time	0	a step between the two groups	
+mission_toaster	bundle_438dbb7b.es	guard02_squad	guard01_squad+minion_hive01_squad+minion_hive02_squad+minion_hive03_squad+anchor_hive01_squad	together	0		6
+mission_toaster	bundle_438dbb7b.es	officer01_squad	guard02_squad	together	0	a step between the two groups
+mission_toaster	bundle_438dbb7b.es	guard03_squad	guard02_squad	together	0	a step between the two groups
+mission_toaster	bundle_438dbb7b.es	minion_hive04_squad	officer01_squad+officer02_squad+guard03_squad	trigger	0	our script has no trigger between them
+mission_toaster	bundle_438dbb7b.es	minion_hive05_squad	officer01_squad+officer02_squad+guard03_squad	trigger	0	our script has no trigger between them
+mission_toaster	bundle_438dbb7b.es	minion_hive06_squad	officer01_squad+officer02_squad+guard03_squad	trigger	0	our script has no trigger between them
+mission_toaster	bundle_438dbb7b.es	anchor_hive02_squad	officer01_squad+officer02_squad+guard03_squad	trigger	0	our script has no trigger between them
+mission_topknot	bundle_71a2d9c5.es	hive_minion1_squad	cabal_minion1_squad+hive_minion2_squad+hive_anchor1_squad	together	0		6
+mission_topknot	bundle_71a2d9c5.es	hive_minion3_squad	cabal_minion1_squad+hive_minion2_squad+hive_anchor1_squad+hive_minion1_squad	together	1		6
+mission_topknot	bundle_71a2d9c5.es	hive_minion4_squad	cabal_minion1_squad+hive_minion2_squad+hive_anchor1_squad+hive_minion1_squad+hive_minion3_squad	together	1		6
+mission_topknot	bundle_71a2d9c5.es	taken_turret1_squad	taken_minion1_squad+taken_anchor1_squad	together	1		6
+mission_topknot	bundle_71a2d9c5.es	taken_summon1_squad	taken_minion1_squad+taken_anchor1_squad	together	1		6
+mission_topknot	bundle_71a2d9c5.es	taken_turret2_squad	taken_minion2_squad	together	1		6
+mission_topknot	bundle_9caeadd0.es	door_minion4_squad	door_anchor1_squad	time	30		3
+mission_topknot	bundle_9caeadd0.es	door_minion5_squad	door_anchor1_squad	time	30		3
+mission_topknot	bundle_9caeadd0.es	arena_anchor1_squad	gladiator_squad+ogre_squad	time	10		3
+moon_portal_2	enc_uppercitadel_portal2.es	sq_wave_left_sustain01	sq_wave_left01+sq_wave_left02+sq_wave_left03	time	15	a step between the two groups
+moon_portal_2	enc_uppercitadel_portal2.es	sq_wave_left_sustain02	sq_wave_left01+sq_wave_left02+sq_wave_left03	time	15	a step between the two groups
+moon_portal_2	enc_uppercitadel_portal2.es	sq_wave_right_sustain01	sq_wave_right01+sq_wave_right02+sq_wave_right03	time	20	a step between the two groups
+moon_portal_2	enc_uppercitadel_portal2.es	sq_wave_right_sustain02	sq_wave_right01+sq_wave_right02+sq_wave_right03	time	20	a step between the two groups
+moon_portal_2	enc_uppercitadel_portal2.es	sq_wave_rear01	sq_wave_right01+sq_wave_right02+sq_wave_right03+sq_wave_right_sustain01+sq_wave_right_sustain02	time	60	a step between the two groups
+moon_portal_2	enc_uppercitadel_portal2.es	sq_wave_rear02	sq_wave_right01+sq_wave_right02+sq_wave_right03+sq_wave_right_sustain01+sq_wave_right_sustain02	time	60	a step between the two groups
+moon_portal_2	enc_uppercitadel_portal2.es	sq_wave_rear03	sq_wave_right01+sq_wave_right02+sq_wave_right03+sq_wave_right_sustain01+sq_wave_right_sustain02	time	60	a step between the two groups
+moon_portal_2	enc_uppercitadel_portal2.es	sq_wave_rear04	sq_wave_right01+sq_wave_right02+sq_wave_right03+sq_wave_right_sustain01+sq_wave_right_sustain02	time	60	a step between the two groups
+moon_raid_1	raid1_lens_council.es	sq_top_cleaver_left	sq_kneeling_knight_1+sq_kneeling_knight_2	few_left	0	raid scripts changed on another branch
+moon_raid_1	raid1_lens_council.es	sq_boss_knight_1	sq_right_wizard+sq_left_wizard+sq_turret_left+sq_turret_right	together	0	raid scripts changed on another branch
+moon_raid_1	raid1_lens_council.es	sq_boss_knight_2	sq_right_wizard+sq_left_wizard+sq_turret_left+sq_turret_right	together	0	raid scripts changed on another branch
+moon_raid_1	raid1_lens_council.es	sq_thrall_left_1	sq_right_wizard+sq_left_wizard+sq_turret_left+sq_turret_right	together	0	raid scripts changed on another branch
+moon_raid_1	raid1_lens_council.es	sq_thrall_left_2	sq_right_wizard+sq_left_wizard+sq_turret_left+sq_turret_right	together	0	raid scripts changed on another branch
+moon_raid_1	raid1_lens_council.es	sq_thrall_right_2	sq_right_wizard+sq_left_wizard+sq_turret_left+sq_turret_right	together	0	raid scripts changed on another branch
+moon_raid_1	raid1_lens_hall.es	sq_turret[1]	sq_turret[0]	together	0	raid scripts changed on another branch
+moon_raid_1	raid1_lens_hall.es	sq_intro_thrall[1]	sq_turret[0]	together	0	raid scripts changed on another branch
+moon_raid_1	raid1_lens_hall.es	sq_intro_thrall[2]	sq_turret[0]	together	0	raid scripts changed on another branch
+moon_raid_1	raid1_lens_hall.es	sq_intro_thrall[4]	sq_turret[0]	together	0	raid scripts changed on another branch
+quest_apollo	bundle_4e9dfa65.es	rear_squad	forward_a_squad+forward_b_squad	together	0		3
+quest_helium	bundle_45b25feb.es	sq_taken_wizard00	sq_taken01a+sq_taken_thrall01+sq_taken_thrall02	together	0	more at once than any recording shows
+quest_helium	bundle_45b25feb.es	sq_hive_wizard00	sq_taken01a+sq_taken_thrall01+sq_taken_thrall02	together	0	more at once than any recording shows
+quest_helium	bundle_45b25feb.es	sq_taken_wizard01	sq_taken01a+sq_taken_thrall01+sq_taken_thrall02	together	0	more at once than any recording shows
+quest_helium	bundle_45b25feb.es	sq_hive_wizard01	sq_taken01a+sq_taken_thrall01+sq_taken_thrall02	together	0	more at once than any recording shows
+quest_helium	bundle_45b25feb.es	sq_taken_thrall05	sq_taken_thrall04	together	0	a boss or the last fight
+quest_helium	bundle_45b25feb.es	sq_taken_wizard04	sq_taken_thrall04	together	0	a boss or the last fight
+quest_helium	bundle_45b25feb.es	sq_taken_wizard05	sq_taken_thrall04	together	0	a boss or the last fight
+quest_helium	bundle_45b25feb.es	sq_hive_major_wizard_boss	sq_taken_thrall05+sq_taken_wizard04+sq_taken_wizard05	together	0	a boss or the last fight	
+quest_nightcrawler	bundle_651ac41f.es	sq_wisdom_trans	sq_hall_wisdom	together	2		2
+quest_nightcrawler	bundle_651ac41f.es	sq_wisdom_wave1	sq_wisdom_trans	together	0	a trigger stands between
+quest_nightcrawler	bundle_651ac41f.es	sq_wisdom_wave2	sq_wisdom_wave1	time	30		2
+quest_nightcrawler	bundle_651ac41f.es	sq_drop_wisdom	sq_wisdom_wave2	time	5	a trigger stands between
+quest_nightcrawler	bundle_651ac41f.es	sq_drop_wisdom_cutter	sq_wisdom_wave2	together	0	a trigger stands between
+quest_nightcrawler	bundle_651ac41f.es	sq_strength_wave1	sq_strength_trans	together	0		2
+quest_nightcrawler	bundle_651ac41f.es	sq_drop_strength	sq_strength_wave2	together	0	a trigger stands between
+quest_nightcrawler	bundle_651ac41f.es	sq_drop_strength_cutter	sq_strength_wave2	together	0	a trigger stands between
+quest_nightcrawler	bundle_651ac41f.es	sq_arena	sq_drop_wisdom+sq_drop_wisdom_cutter+sq_drop_strength+sq_drop_strength_cutter	time	5	the earlier group is waited on elsewhere
+quest_nightcrawler	bundle_651ac41f.es	sq_arena_minions	sq_arena	together	0		2
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin5	sq_praetorians[0]+sq_praetorians[1]+sq_praetorians[2]+sq_praetorians[3]+sq_praetorians[4]+sq_goblin0+sq_goblin1+sq_goblin2+sq_goblin3+sq_goblin4	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin6	sq_praetorians[0]+sq_praetorians[1]+sq_praetorians[2]+sq_praetorians[3]+sq_praetorians[4]+sq_goblin0+sq_goblin1+sq_goblin2+sq_goblin3+sq_goblin4	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin7	sq_praetorians[0]+sq_praetorians[1]+sq_praetorians[2]+sq_praetorians[3]+sq_praetorians[4]+sq_goblin0+sq_goblin1+sq_goblin2+sq_goblin3+sq_goblin4	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin8	sq_praetorians[0]+sq_praetorians[1]+sq_praetorians[2]+sq_praetorians[3]+sq_praetorians[4]+sq_goblin0+sq_goblin1+sq_goblin2+sq_goblin3+sq_goblin4	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin9	sq_praetorians[0]+sq_praetorians[1]+sq_praetorians[2]+sq_praetorians[3]+sq_praetorians[4]+sq_vip[0]+sq_vip[1]+sq_vip[2]+sq_vip[3]+sq_vip[4]+sq_goblin0+sq_goblin1+sq_goblin2+sq_goblin3+sq_goblin4+reinforce_spawners01	few_left	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[12]	sq_praetorians[5]+sq_praetorians[6]+sq_praetorians[7]+sq_praetorians[8]+sq_praetorians[9]+sq_vip[5]+sq_vip[6]+sq_vip[7]+sq_vip[8]+sq_vip[9]+sq_goblin5+sq_goblin6+sq_goblin7+sq_goblin8+sq_goblin9+reinforce_spawners02	time	175	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[13]	sq_praetorians[5]+sq_praetorians[6]+sq_praetorians[7]+sq_praetorians[8]+sq_praetorians[9]+sq_vip[5]+sq_vip[6]+sq_vip[7]+sq_vip[8]+sq_vip[9]+sq_goblin5+sq_goblin6+sq_goblin7+sq_goblin8+sq_goblin9+reinforce_spawners02	time	215	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin10	sq_praetorians[5]+sq_praetorians[6]+sq_praetorians[7]+sq_praetorians[8]+sq_praetorians[9]+sq_goblin5+sq_goblin6+sq_goblin7+sq_goblin8+sq_goblin9	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin11	sq_praetorians[5]+sq_praetorians[6]+sq_praetorians[7]+sq_praetorians[8]+sq_praetorians[9]+sq_goblin5+sq_goblin6+sq_goblin7+sq_goblin8+sq_goblin9	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin12	sq_praetorians[5]+sq_praetorians[6]+sq_praetorians[7]+sq_praetorians[8]+sq_praetorians[9]+sq_goblin5+sq_goblin6+sq_goblin7+sq_goblin8+sq_goblin9	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin13	sq_praetorians[5]+sq_praetorians[6]+sq_praetorians[7]+sq_praetorians[8]+sq_praetorians[9]+sq_vip[5]+sq_vip[6]+sq_vip[7]+sq_vip[8]+sq_vip[9]+sq_goblin5+sq_goblin6+sq_goblin7+sq_goblin8+sq_goblin9+reinforce_spawners02	time	210	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin14	sq_praetorians[5]+sq_praetorians[6]+sq_praetorians[7]+sq_praetorians[8]+sq_praetorians[9]+sq_vip[5]+sq_vip[6]+sq_vip[7]+sq_vip[8]+sq_vip[9]+sq_goblin5+sq_goblin6+sq_goblin7+sq_goblin8+sq_goblin9+reinforce_spawners02	time	190	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[15]	sq_praetorians[10]+sq_praetorians[11]+sq_praetorians[12]+sq_praetorians[13]+sq_praetorians[14]+sq_vip[10]+sq_vip[11]+sq_vip[12]+sq_vip[13]+sq_vip[14]+sq_goblin10+sq_goblin11+sq_goblin12+sq_goblin13+sq_goblin14+reinforce_spawners03	time	35	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[16]	sq_praetorians[10]+sq_praetorians[11]+sq_praetorians[12]+sq_praetorians[13]+sq_praetorians[14]+sq_vip[10]+sq_vip[11]+sq_vip[12]+sq_vip[13]+sq_vip[14]+sq_goblin10+sq_goblin11+sq_goblin12+sq_goblin13+sq_goblin14+reinforce_spawners03	time	5	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[17]	sq_praetorians[10]+sq_praetorians[11]+sq_praetorians[12]+sq_praetorians[13]+sq_praetorians[14]+sq_vip[10]+sq_vip[11]+sq_vip[12]+sq_vip[13]+sq_vip[14]+sq_goblin10+sq_goblin11+sq_goblin12+sq_goblin13+sq_goblin14+reinforce_spawners03	time	160	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[18]	sq_praetorians[10]+sq_praetorians[11]+sq_praetorians[13]+sq_praetorians[14]+sq_goblin13+sq_goblin14	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[19]	sq_praetorians[10]+sq_praetorians[11]+sq_praetorians[13]+sq_praetorians[14]+sq_goblin13+sq_goblin14	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin15	sq_praetorians[10]+sq_praetorians[11]+sq_praetorians[12]+sq_praetorians[13]+sq_praetorians[14]+sq_goblin10+sq_goblin11+sq_goblin12+sq_goblin13+sq_goblin14	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin16	sq_praetorians[10]+sq_praetorians[11]+sq_praetorians[12]+sq_praetorians[13]+sq_praetorians[14]+sq_goblin10+sq_goblin11+sq_goblin12+sq_goblin13+sq_goblin14	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin17	sq_praetorians[10]+sq_praetorians[11]+sq_praetorians[12]+sq_praetorians[13]+sq_praetorians[14]+sq_goblin10+sq_goblin11+sq_goblin12+sq_goblin13+sq_goblin14	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin18	sq_praetorians[10]+sq_praetorians[11]+sq_praetorians[12]+sq_praetorians[13]+sq_praetorians[14]+sq_goblin10+sq_goblin11+sq_goblin12+sq_goblin13+sq_goblin14	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin19	sq_praetorians[10]+sq_praetorians[11]+sq_praetorians[12]+sq_praetorians[13]+sq_praetorians[14]+sq_goblin10+sq_goblin11+sq_goblin12+sq_goblin13+sq_goblin14	together	0	more at once than any recording shows
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[21]	sq_praetorians[15]+sq_praetorians[16]+sq_praetorians[17]+sq_praetorians[18]+sq_praetorians[19]+sq_vip[15]+sq_vip[16]+sq_vip[17]+sq_vip[18]+sq_vip[19]+sq_goblin15+sq_goblin16+sq_goblin17+sq_goblin18+sq_goblin19+reinforce_spawners04	time	105	a boss or the last fight
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[22]	sq_praetorians[15]+sq_praetorians[16]+sq_praetorians[17]+sq_praetorians[18]+sq_praetorians[19]+sq_vip[15]+sq_vip[16]+sq_vip[17]+sq_vip[18]+sq_vip[19]+sq_goblin15+sq_goblin16+sq_goblin17+sq_goblin18+sq_goblin19+reinforce_spawners04	time	105	a boss or the last fight
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[23]	sq_praetorians[15]+sq_praetorians[16]+sq_praetorians[17]+sq_praetorians[18]+sq_praetorians[19]+sq_vip[15]+sq_vip[16]+sq_vip[17]+sq_vip[18]+sq_vip[19]+sq_goblin15+sq_goblin16+sq_goblin17+sq_goblin18+sq_goblin19+reinforce_spawners04	time	50	a boss or the last fight
+quest_nitrogen	bundle_1e92ac86.es	sq_praetorians[24]	sq_praetorians[15]+sq_praetorians[16]+sq_praetorians[17]+sq_praetorians[18]+sq_praetorians[19]+sq_vip[15]+sq_vip[16]+sq_vip[17]+sq_vip[18]+sq_vip[19]+sq_goblin15+sq_goblin16+sq_goblin17+sq_goblin18+sq_goblin19+reinforce_spawners04	time	40	a boss or the last fight
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin20	sq_praetorians[15]+sq_praetorians[16]+sq_praetorians[17]+sq_praetorians[18]+sq_praetorians[19]+sq_goblin15+sq_goblin16+sq_goblin17+sq_goblin18+sq_goblin19	together	0	a boss or the last fight
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin21	sq_praetorians[15]+sq_praetorians[16]+sq_praetorians[17]+sq_praetorians[18]+sq_praetorians[19]+sq_goblin15+sq_goblin16+sq_goblin17+sq_goblin18+sq_goblin19	together	0	a boss or the last fight
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin22	sq_praetorians[15]+sq_praetorians[16]+sq_praetorians[17]+sq_praetorians[18]+sq_praetorians[19]+sq_goblin15+sq_goblin16+sq_goblin17+sq_goblin18+sq_goblin19	together	0	a boss or the last fight
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin23	sq_praetorians[15]+sq_praetorians[16]+sq_praetorians[17]+sq_praetorians[18]+sq_praetorians[19]+sq_goblin15+sq_goblin16+sq_goblin17+sq_goblin18+sq_goblin19	together	0	a boss or the last fight
+quest_nitrogen	bundle_1e92ac86.es	sq_goblin24	sq_praetorians[15]+sq_praetorians[16]+sq_praetorians[17]+sq_praetorians[18]+sq_praetorians[19]+sq_goblin15+sq_goblin16+sq_goblin17+sq_goblin18+sq_goblin19	together	0	a boss or the last fight
+quest_nitrogen	bundle_1e92ac86.es	sq_final_boss	sq_praetorians[20]+sq_praetorians[21]+sq_praetorians[22]+sq_praetorians[23]+sq_praetorians[24]+sq_vip[20]+sq_vip[21]+sq_vip[22]+sq_vip[23]+sq_vip[24]+sq_goblin20+sq_goblin21+sq_goblin22+sq_goblin23+sq_goblin24+reinforce_spawners05	time	160	a boss or the last fight
+quest_paper	bundle_65f8d907.es	_sq_main_goblin_assault_left	_sq_main_early_hobgoblin_snipers+_sq_main_hobgoblin_sniper_left+_sq_main_early_stair_base_phalanx+_sq_main_front_pit_phalanx	trigger	0	our script has no trigger between them
+quest_paper	bundle_65f8d907.es	_sq_main_goblin_assault_right	_sq_main_early_hobgoblin_snipers+_sq_main_hobgoblin_sniper_left+_sq_main_early_stair_base_phalanx+_sq_main_front_pit_phalanx	trigger	0	our script has no trigger between them
+quest_paper	bundle_65f8d907.es	_sq_main_goblin_core	_sq_main_early_hobgoblin_snipers+_sq_main_hobgoblin_sniper_left+_sq_main_early_stair_base_phalanx+_sq_main_front_pit_phalanx	together	0		8
+quest_paper	bundle_65f8d907.es	_sq_main_minotaur_core	_sq_main_early_hobgoblin_snipers+_sq_main_hobgoblin_sniper_left+_sq_main_early_stair_base_phalanx+_sq_main_front_pit_phalanx	together	0		8
+quest_paper	bundle_65f8d907.es	_sq_main_center_centurion	_sq_main_early_stair_base_phalanx+_sq_main_front_pit_phalanx	together	0	more at once than any recording shows
+quest_paper	bundle_65f8d907.es	_sq_main_side_psions	_sq_main_early_stair_base_phalanx+_sq_main_front_pit_phalanx	together	0	more at once than any recording shows
+quest_paper	bundle_d1806916.es	_sq_enc_2_hobgoblins_front_train	_sq_enc_1_hydra+_sq_enc_1_goblins_left+_sq_enc_1_goblins_right+_sq_enc_1_hobgoblins_left+_sq_enc_1_goblins_rear+_sq_enc_1_minotaur_rear	together	0	a boss or the last fight
+quest_paper	bundle_d1806916.es	_sq_enc_2_goblins_front	_sq_enc_1_hydra+_sq_enc_1_goblins_left+_sq_enc_1_goblins_right+_sq_enc_1_hobgoblins_left+_sq_enc_1_goblins_rear+_sq_enc_1_minotaur_rear	together	0	a boss or the last fight
+quest_radium	bundle_c2348fd9.es	sq_minions_b0	sq_minions_a0+sq_minions_a1+sq_minions_a2+sq_minions_a3+sq_minions_a4+sq_minions_a5+sq_minions_a6+sq_minions_a7+sq_minions_a8	few_left	0		10
+quest_radium	bundle_c2348fd9.es	sq_minions_b1	sq_minions_a0+sq_minions_a1+sq_minions_a2+sq_minions_a3+sq_minions_a4+sq_minions_a5+sq_minions_a6+sq_minions_a7+sq_minions_a8	few_left	0	more at once than any recording shows
+quest_radium	bundle_c2348fd9.es	sq_minions_b2	sq_minions_a0+sq_minions_a1+sq_minions_a2+sq_minions_a3+sq_minions_a4+sq_minions_a5+sq_minions_a6+sq_minions_a7+sq_minions_a8	few_left	0	more at once than any recording shows
+quest_radium	bundle_c2348fd9.es	sq_minions_b3	sq_minions_a0+sq_minions_a1+sq_minions_a2+sq_minions_a3+sq_minions_a4+sq_minions_a5+sq_minions_a6+sq_minions_a7+sq_minions_a8	few_left	0	more at once than any recording shows
+quest_radium	bundle_c2348fd9.es	sq_minions_b4	sq_minions_a0+sq_minions_a1+sq_minions_a2+sq_minions_a3+sq_minions_a4+sq_minions_a5+sq_minions_a6+sq_minions_a7+sq_minions_a8	few_left	0	more at once than any recording shows
+quest_radium	bundle_c2348fd9.es	sq_minions_b5	sq_minions_a0+sq_minions_a1+sq_minions_a2+sq_minions_a3+sq_minions_a4+sq_minions_a5+sq_minions_a6+sq_minions_a7+sq_minions_a8	few_left	0	more at once than any recording shows
+quest_radium	bundle_c2348fd9.es	sq_minions_b6	sq_minions_a0+sq_minions_a1+sq_minions_a2+sq_minions_a3+sq_minions_a4+sq_minions_a5+sq_minions_a6+sq_minions_a7+sq_minions_a8	few_left	0	more at once than any recording shows
+quest_radium	bundle_c2348fd9.es	sq_minions_b7	sq_minions_a0+sq_minions_a1+sq_minions_a2+sq_minions_a3+sq_minions_a4+sq_minions_a5+sq_minions_a6+sq_minions_a7+sq_minions_a8	few_left	0	more at once than any recording shows
+quest_radium	bundle_c2348fd9.es	sq_minions_d0	sq_minions_c0+sq_minions_c1+sq_minions_c2+sq_minions_c3+sq_minions_c4+sq_minions_c10+sq_minions_c11+sq_minions_c12+sq_minions_c13+sq_minions_c14	time	100	a boss or the last fight	
+quest_radium	bundle_c2348fd9.es	sq_minions_d1	sq_minions_c0+sq_minions_c1+sq_minions_c2+sq_minions_c3+sq_minions_c4+sq_minions_c10+sq_minions_c11+sq_minions_c12+sq_minions_c13+sq_minions_c14	time	100	a boss or the last fight	
+quest_radium	bundle_c2348fd9.es	sq_minions_d2	sq_minions_c0+sq_minions_c1+sq_minions_c2+sq_minions_c3+sq_minions_c4+sq_minions_c10+sq_minions_c11+sq_minions_c12+sq_minions_c13+sq_minions_c14	time	100	a boss or the last fight	
+quest_radium	bundle_c2348fd9.es	sq_minions_d3	sq_minions_c0+sq_minions_c1+sq_minions_c2+sq_minions_c3+sq_minions_c4+sq_minions_c10+sq_minions_c11+sq_minions_c12+sq_minions_c13+sq_minions_c14	time	100	a boss or the last fight	
+quest_radium	bundle_c2348fd9.es	sq_minions_d4	sq_minions_c0+sq_minions_c1+sq_minions_c2+sq_minions_c3+sq_minions_c4+sq_minions_c10+sq_minions_c11+sq_minions_c12+sq_minions_c13+sq_minions_c14	time	100	a boss or the last fight	
+quest_radium	bundle_c2348fd9.es	sq_minions_d5	sq_minions_c0+sq_minions_c1+sq_minions_c2+sq_minions_c3+sq_minions_c4+sq_minions_c10+sq_minions_c11+sq_minions_c12+sq_minions_c13+sq_minions_c14	time	100	a boss or the last fight	
+quest_radium	bundle_c2348fd9.es	sq_minions_d6	sq_minions_c0+sq_minions_c1+sq_minions_c2+sq_minions_c3+sq_minions_c4+sq_minions_c10+sq_minions_c11+sq_minions_c12+sq_minions_c13+sq_minions_c14	time	100	a boss or the last fight	
+quest_radium	bundle_c2348fd9.es	sq_minions_d7	sq_minions_c0+sq_minions_c1+sq_minions_c2+sq_minions_c3+sq_minions_c4+sq_minions_c10+sq_minions_c11+sq_minions_c12+sq_minions_c13+sq_minions_c14	time	100	a boss or the last fight	
+quest_safari	bundle_f300fb1f.es	sq_cap_add_2_a	sq_cap_add_1_a+sq_cap_add_1_b	time	15	the earlier group is waited on elsewhere
+quest_safari	bundle_f300fb1f.es	sq_cap_add_2_b	sq_cap_add_1_a+sq_cap_add_1_b	time	15	the earlier group is waited on elsewhere
+quest_safari	bundle_f300fb1f.es	sq_cap_add_3_a	sq_cap_add_2_a+sq_cap_add_2_b	time	20	more at once than any recording shows
+quest_safari	bundle_f300fb1f.es	sq_cap_add_3_b	sq_cap_add_2_a+sq_cap_add_2_b	time	20	more at once than any recording shows
+strike_kingpin	strike_kingpin_lowercitadel.es	sq_taken[1]	sq_landing	together	0		2
+strike_kingpin	strike_kingpin_lowercitadel.es	sq_taken[2]	sq_taken[1]	together	0	a step between the two groups
+strike_kingpin	strike_kingpin_lowercitadel.es	sq_taken[3]	sq_taken[0]+sq_taken[1]	few_left	0	more at once than any recording shows
+strike_kingpin	strike_kingpin_reactor.es	sq_outer_ring[0]	sq_outer_beast[0]+sq_outer_beast[1]+sq_outer_beast[2]	together	0		6
+strike_kingpin	strike_kingpin_reactor.es	sq_outer_ring[2]	sq_outer_beast[0]+sq_outer_beast[1]+sq_outer_beast[2]	together	0		6
+strike_kingpin	strike_kingpin_reactor.es	sq_outer_troll[0]	sq_outer_ring[0]+sq_outer_ring[2]	together	0	a step between the two groups
+strike_kingpin	strike_kingpin_reactor.es	sq_outer_troll[1]	sq_outer_ring[0]+sq_outer_ring[2]	together	0	a step between the two groups
+strike_kingpin	strike_kingpin_reactor.es	sq_outer_troll[2]	sq_outer_ring[0]+sq_outer_ring[1]+sq_outer_ring[2]	time	85		6
+strike_kingpin	strike_kingpin_reactor.es	sq_outer_troll[3]	sq_outer_ring[0]+sq_outer_ring[1]+sq_outer_ring[2]	trigger	0	our script has no trigger between them
+strike_kingpin	strike_kingpin_reactor.es	sq_outer_troll[4]	sq_outer_ring[0]+sq_outer_ring[2]	together	0	a step between the two groups
+strike_kingpin	strike_kingpin_reactor.es	sq_outer_troll[5]	sq_outer_ring[0]+sq_outer_ring[2]	together	0	a step between the two groups
+strike_kingpin	strike_kingpin_reactor.es	sq_kingpin_boss	sq_boss_skivers	together	0	a boss or the last fight
+strike_kingpin	strike_kingpin_wisdom.es	sq_sneaky_sniper[0]	sq_entrance_anchor+sq_entrance_shadow_thrall+sq_entrance_side[0]+sq_entrance_side[1]	together	0	a trigger stands between
+strike_kingpin	strike_kingpin_wisdom.es	sq_sneaky_sniper[1]	sq_entrance_anchor+sq_entrance_shadow_thrall+sq_entrance_side[0]+sq_entrance_side[1]	together	0	a trigger stands between
+strike_kingpin	strike_kingpin_wisdom.es	sq_reactor_revenant	sq_accelerator[0]+sq_accelerator[1]+sq_sneaky_sniper[0]+sq_sneaky_sniper[1]+sq_center+sq_center_door+sq_ramp[0]+sq_ramp[1]	time	5	a trigger stands between
+strike_kingpin	strike_kingpin_wisdom.es	sq_reactor_ripper	sq_ramp[0]+sq_ramp[1]	together	0	a trigger stands between
+strike_kingpin	strike_kingpin_wormway.es	sq_upper_anchor[0]	sq_exploders[0]+sq_exploders[1]	together	0		6
+strike_kingpin	strike_kingpin_wormway.es	sq_upper_anchor[1]	sq_exploders[0]+sq_exploders[1]	together	0		6
+strike_kingpin	strike_kingpin_wormway.es	sq_upper_anchor[2]	sq_exploders[0]+sq_exploders[1]	together	0		6
+strike_overlord	enc_crux_overlord.es	sq_boss_mortar	sq_mixed01+sq_mixed02+sq_mixed03+sq_enforcers_anchor01+sq_enforcers_anchor02	together	0	more at once than any recording shows
+strike_overlord	enc_crux_overlord.es	sq_boss_melee	sq_mixed01+sq_mixed02+sq_mixed03+sq_enforcers_anchor01+sq_enforcers_anchor02	together	0	more at once than any recording shows
+strike_overlord	enc_deck_overlord.es	sq_anchor	sq_performance01+sq_performance02+sq_performance03	together	4		6
+strike_overlord	enc_deck_overlord.es	sq_guard01	sq_performance01+sq_performance02+sq_performance03	together	4		6
+strike_overlord	enc_deck_overlord.es	sq_guard02	sq_performance01+sq_performance02+sq_performance03	together	4		6
+strike_overlord	enc_deck_overlord.es	sq_fodder01	sq_anchor+sq_guard01+sq_guard02	together	0	a step between the two groups
+strike_overlord	enc_deck_overlord.es	sq_fodder02	sq_anchor+sq_guard01+sq_guard02	together	0	a step between the two groups
+strike_overlord	enc_deck_overlord.es	sq_rabbit	sq_anchor+sq_guard01+sq_guard02	together	0	a step between the two groups
+strike_overlord	enc_deck_overlord.es	sq_rush	sq_fodder01+sq_fodder02+sq_rabbit	together	0	a trigger stands between
+strike_overlord	enc_hold_overlord.es	sq_tank_backguard	sq_tank_sentries+sq_tank_frontguard	time	15	a trigger stands between
+strike_overlord	enc_hold_overlord.es	sq_tank_adds1a	sq_tank_backguard	together	0	more at once than any recording shows
+strike_overlord	enc_hold_overlord.es	sq_tank_adds1b	sq_tank_backguard	together	0	more at once than any recording shows
+strike_overlord	enc_hold_overlord.es	sq_tank_adds1c	sq_tank_backguard	together	0	more at once than any recording shows
+strike_pandora	enc_block_pandora.es	sq_rabbit	sq_initial_thrall01+sq_initial_thrall02	together	0	a trigger stands between
+strike_pandora	enc_block_pandora.es	sq_troopers1	sq_thrall_from_soup	together	0	a trigger stands between
+strike_pandora	enc_block_pandora.es	sq_wizard1	sq_thrall_from_soup	together	0	a trigger stands between
+strike_pandora	enc_block_pandora.es	sq_reinf_left	sq_troopers1+sq_troopers2+sq_wizard1+sq_wizard2	time	15	a trigger stands between
+strike_pandora	enc_block_pandora.es	sq_anchor_wizard	sq_troopers1+sq_wizard1	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_shrieker_always1	sq_fodder_left1+sq_fodder_left2+sq_fodder_left3	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_shrieker_always2	sq_fodder_left1+sq_fodder_left2+sq_fodder_left3	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_shrieker_always3	sq_fodder_left1+sq_fodder_left2+sq_fodder_left3	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_anchor_left	sq_fodder_left1+sq_fodder_left2+sq_fodder_left3	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_goalie_left	sq_fodder_left1+sq_fodder_left2+sq_fodder_left3	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_turret_left	sq_fodder_left1+sq_fodder_left2+sq_fodder_left3	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_shrieker_left1	sq_shrieker_always1+sq_shrieker_always2+sq_shrieker_always3+sq_anchor_left+sq_goalie_left+sq_turret_left	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_shrieker_left2	sq_shrieker_always1+sq_shrieker_always2+sq_shrieker_always3+sq_anchor_left+sq_goalie_left+sq_turret_left	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_shrieker_left3	sq_shrieker_always1+sq_shrieker_always2+sq_shrieker_always3+sq_anchor_left+sq_goalie_left+sq_turret_left	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_shrieker_left4	sq_shrieker_always1+sq_shrieker_always2+sq_shrieker_always3+sq_anchor_left+sq_goalie_left+sq_turret_left	together	0	a trigger stands between
+strike_pandora	enc_cell_pandora.es	sq_boss	sq_adds1+sq_adds2	together	0	a boss or the last fight
+strike_pandora	enc_cell_pandora.es	sq_adds3	sq_adds1+sq_adds2	together	0	placed more than once
+strike_pandora	enc_cell_pandora.es	sq_adds3	sq_boss	few_left	0	placed more than once
+strike_pandora	enc_cell_pandora.es	sq_adds4	sq_boss	few_left	0	placed more than once
+strike_pandora	enc_cell_pandora.es	sq_adds5	sq_boss	few_left	0	a boss or the last fight
+strike_pandora	enc_cell_pandora.es	sq_adds6	sq_boss	few_left	0	a boss or the last fight
+strike_pandora	enc_tower_pandora.es	sq_balcony2	sq_right_shrieker+sq_left_shrieker+sq_initial_fodder+sq_sentinel1+sq_sentinel2	time	100		13
+strike_pandora	enc_tower_pandora.es	sq_thrall1	sq_right_shrieker+sq_left_shrieker+sq_sentinel2	together	0		13
+strike_pandora	enc_tower_pandora.es	sq_left	sq_balcony1	together	0	a trigger stands between
+strike_pandora	enc_tower_pandora.es	sq_right	sq_balcony1+sq_balcony2	together	0	a trigger stands between
+strike_pandora	enc_tower_pandora.es	sq_left_wizard	sq_balcony1+sq_balcony2+sq_thrall1	together	0	a trigger stands between
+strike_pandora	enc_tower_pandora.es	sq_right_wizard	sq_balcony1+sq_balcony2+sq_thrall1	together	0	a trigger stands between
+strike_pandora	enc_tower_pandora.es	sq_left_surge_wizard01	sq_left	together	0		13
+strike_pandora	enc_tower_pandora.es	sq_left_surge_wizard02	sq_cutter+sq_cutter_1+sq_cutter_2+sq_cutter_3+sq_left+sq_right+sq_left_wizard+sq_right_wizard	time	10		13
+strike_pandora	enc_tower_pandora.es	sq_right_surge_wizard01	sq_left+sq_right	together	1		13
+strike_pandora	enc_tower_pandora.es	sq_right_surge_wizard02	sq_cutter+sq_cutter_1+sq_cutter_2+sq_cutter_3+sq_left+sq_right+sq_left_wizard+sq_right_wizard	time	10		13
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fallen	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5	together	0	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fallen_anchor	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5	together	0	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fallen_1	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5	together	0	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fallen_anchor_1	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5	together	0	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fallen_2	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5	together	0	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fallen_2a	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5	together	0	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fallen_3	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5	together	0	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fallen_3a	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5	together	0	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fallen_3b	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5	together	0	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fallen_3c	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5	together	0	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fodder	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_3+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5+sq_mind_a_fallen+sq_mind_a_fallen_anchor+sq_mind_a_fallen_anchor_named+sq_mind_a_fallen_1+sq_mind_a_fallen_anchor_1+sq_mind_a_fallen_2+sq_mind_a_fallen_2a+sq_mind_a_fallen_3+sq_mind_a_fallen_3a+sq_mind_a_fallen_3b+sq_mind_a_fallen_3c	time	15	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_fodder_anchor	sq_mind_a_arc_hall+sq_mind_a_arc_hall_1+sq_mind_a_arc_hall_2+sq_mind_a_arc_hall_3+sq_mind_a_arc_hall_4+sq_mind_a_arc_hall_5+sq_mind_a_fallen+sq_mind_a_fallen_anchor+sq_mind_a_fallen_anchor_named+sq_mind_a_fallen_1+sq_mind_a_fallen_anchor_1+sq_mind_a_fallen_2+sq_mind_a_fallen_2a+sq_mind_a_fallen_3+sq_mind_a_fallen_3a+sq_mind_a_fallen_3b+sq_mind_a_fallen_3c	time	15	the earlier group is waited on elsewhere
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_hallway_shanks	sq_mind_a_fodder+sq_mind_a_fodder_anchor+sq_mind_a_fodder_1+sq_mind_a_fodder_1a+sq_mind_a_fodder_1b+sq_mind_a_fodder_anchor_1+sq_mind_a_fodder_2+sq_mind_a_fodder_2a+sq_mind_a_fodder_anchor_2	together	0	more at once than any recording shows
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_vents	sq_mind_a_fodder+sq_mind_a_fodder_anchor+sq_mind_a_fodder_1+sq_mind_a_fodder_1a+sq_mind_a_fodder_1b+sq_mind_a_fodder_anchor_1+sq_mind_a_fodder_2+sq_mind_a_fodder_2a+sq_mind_a_fodder_anchor_2	together	0	more at once than any recording shows
+strike_reliquary	enc_mind_a_reliquary.es	sq_mind_a_vents_1	sq_mind_a_fodder+sq_mind_a_fodder_anchor+sq_mind_a_fodder_1+sq_mind_a_fodder_1a+sq_mind_a_fodder_1b+sq_mind_a_fodder_anchor_1+sq_mind_a_fodder_2+sq_mind_a_fodder_2a+sq_mind_a_fodder_anchor_2	together	0	more at once than any recording shows
+strike_tracker	strike_tracker_northerntides.es	sq_cyclops_crush	sq_vex_mid	together	0	a trigger stands between
+strike_tracker	strike_tracker_northerntides.es	sq_skiff_trench	sq_cyclops_crush+sq_cyclops	few_left	0	the earlier group is waited on elsewhere
+strike_vampire	bundle_9f24395b.es	sq_far_balcony_sniper_left	sq_front_left_dreg+sq_captain_left_flank+sq_mid_left_dreg+sq_far_left_vandals+sq_maj_captain_left_flank+sq_left_flank_vandals+sq_front_left_captain+sq_front_left_vandals	time	305	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_far_balcony_sniper_center	sq_front_left_dreg+sq_captain_left_flank+sq_mid_left_dreg+sq_far_left_vandals+sq_maj_captain_left_flank+sq_left_flank_vandals+sq_front_left_captain+sq_front_left_vandals	time	305	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_far_balcony_sniper_right	sq_front_left_dreg+sq_captain_left_flank+sq_mid_left_dreg+sq_far_left_vandals+sq_maj_captain_left_flank+sq_left_flank_vandals+sq_front_left_captain+sq_front_left_vandals	time	305	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_near_balcony_snipers	sq_left_flank_vandals+sq_front_left_captain	together	0	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_front_right_vandals	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	together	0	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_far_right_dregs	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	together	0	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_mid_right_vandals	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	together	0	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_front_right_captain	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	together	0	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_mid_right_captain	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	together	0	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_far_suicide_shanks	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	together	0	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_near_suicide_shanks	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	together	0	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_panic_vandal_front	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	time	90	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_panic_vandal_back	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	time	90	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_exit_dregs	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	few_left	0	a trigger stands between
+strike_vampire	bundle_9f24395b.es	sq_exit_shanks	sq_far_balcony_sniper_left+sq_far_balcony_sniper_center+sq_far_balcony_sniper_right+sq_near_balcony_snipers	few_left	0	a trigger stands between
+strike_vampire	bundle_b4046ff3.es	sq_boss	sq_captain+sq_vandals_right+sq_sniper_rock+sq_sniper_back_left+sq_sniper_back_right+sq_sniper_teleporter_left+sq_sniper_teleporter_right+sq_sniper_far_right+sq_vandal_sword_left+sq_vandal_sword_right+sq_dreg_major_left+sq_dreg_major_right+sq_ship_right_melee+sq_ship_right_captain+sq_ship_left_captain+sq_ship_left_melee+sq_ship_left_snipers	time	20	the earlier group is waited on elsewhere
+strike_vampire	bundle_d733da5c.es	sq_tube_fallen01	sq_pod_knights+sq_pod_wizard	together	0	a trigger stands between
+strike_vampire	bundle_d733da5c.es	sq_tube_hive01	sq_pod_knights+sq_pod_wizard	together	0	a trigger stands between
+strike_vampire	bundle_d733da5c.es	sq_tube_obj_hive01	sq_tube_fallen01+sq_tube_hive01	together	0	a trigger stands between
+strike_vampire	bundle_d733da5c.es	sq_tube_obj_hive02	sq_tube_fallen01+sq_tube_hive01	together	0	a trigger stands between
+strike_vampire	bundle_d733da5c.es	sq_tube_obj_hive03	sq_tube_fallen01+sq_tube_hive01	together	0	a trigger stands between
+strike_vampire	bundle_d733da5c.es	sq_tube_obj_fallen02	sq_tube_fallen01+sq_tube_hive01	together	0	a trigger stands between
+venus_portal_1	enc_dig_site_strike1.es	sq_strike05a	sq_strike02+sq_strike03	together	0	a trigger stands between
+venus_portal_1	enc_dig_site_strike1.es	sq_strike05b	sq_strike01+sq_strike02+sq_strike03+sq_strike04	together	0	a trigger stands between
+venus_portal_1	enc_dig_site_strike1.es	sq_strike05c	sq_strike01+sq_strike02+sq_strike03+sq_strike04	together	0	a trigger stands between
+venus_portal_1	enc_dig_site_strike1.es	sq_strike06	sq_strike02+sq_strike03	together	0	a trigger stands between
+venus_portal_1	enc_dig_site_strike1.es	sq_strike08	sq_strike05a+sq_strike06	together	0	a trigger stands between
+venus_portal_1	enc_dig_site_strike1.es	sq_strike09	sq_strike05a+sq_strike06	together	0	a trigger stands between
+venus_portal_1	enc_dig_site_strike1.es	sq_strike10	sq_strike05a+sq_strike05b+sq_strike05c+sq_strike06	together	0	a trigger stands between
+venus_portal_1	venus_portal_1_mission4.esp	sq_boss	sq_strike01_8+sq_strike03_8	together	0	placed by the script's own helper, loop or branch
+venus_portal_1	venus_portal_1_mission4.esp	sq_boss_guard01	sq_strike01_8+sq_strike03_8	together	0	placed by the script's own helper, loop or branch
+venus_portal_1	venus_portal_1_mission4.esp	sq_boss_guard02	sq_strike01_8+sq_strike03_8	together	0	placed by the script's own helper, loop or branch
+venus_portal_1	venus_portal_1_mission4.esp	sq_boss_guard03	sq_strike01_8+sq_strike03_8	together	0	placed by the script's own helper, loop or branch
+venus_portal_1	venus_portal_1_mission4.esp	sq_boss_guard04	sq_strike01_8+sq_strike03_8	together	0	placed by the script's own helper, loop or branch
+venus_portal_1	venus_portal_1_mission4.esp	sq_boss_guard05	sq_strike01_8+sq_strike03_8	together	0	placed by the script's own helper, loop or branch
+venus_portal_1	venus_portal_1_mission4.esp	sq_boss_guard06	sq_strike01_8+sq_strike03_8	together	0	placed by the script's own helper, loop or branch
+venus_portal_2	enc_baby_dock_portal2.es	sq_back_anchor_bottom	sq_back_anchor_ledge+sq_back_ledge	together	0		4
+venus_portal_2	enc_baby_dock_portal2.es	sq_back_bottom	sq_back_anchor_ledge+sq_back_ledge	together	0		4
+venus_portal_2	enc_baby_dock_portal2.es	sq_mid_snipers	sq_back_anchor_bottom+sq_back_bottom	together	0	a step between the two groups
+venus_portal_2	enc_baby_dock_portal2.es	sq_mid01	sq_mid_snipers	together	0		4
+venus_portal_2	enc_baby_dock_portal2.es	sq_mid02	sq_mid_snipers	together	0		4
+venus_portal_2	enc_baby_dock_portal2.es	sq_mid_anchor	sq_mid_snipers	together	0	more at once than any recording shows
+venus_portal_2	enc_fallen_dock_portal2.es	sq_vex01	sq_fallen01+sq_fallen02	together	0		6
+venus_portal_2	enc_fallen_dock_portal2.es	sq_vex02	sq_fallen01+sq_fallen02	together	0		6
+venus_portal_2	enc_fallen_dock_portal2.es	sq_vex_top	sq_fallen01+sq_fallen02+sq_vex01+sq_vex02	together	0		6
+venus_portal_2	enc_fallen_dock_portal2.es	sq_vex_snipers	sq_fallen01+sq_fallen02+sq_vex01+sq_vex02	together	0		6
+venus_portal_2	enc_fallen_dock_portal2.es	sq_cloud01	sq_wave01_minotaur+sq_wave01_goblins01+sq_wave01_goblins02	together	0		6
+venus_portal_2	enc_fallen_dock_portal2.es	sq_cloud02	sq_wave01_minotaur+sq_wave01_goblins01+sq_wave01_goblins02	together	0		6
+venus_portal_2	enc_fallen_dock_portal2.es	sq_cloud03	sq_wave02_goblins01+sq_wave02_goblins02+sq_wave02_hobgoblins+sq_wave02_snipers	together	0	the recording shows another order or time than together	
+venus_portal_2	enc_technogod_portal2.es	sq_ledge03	sq_ledge01+sq_ledge02+sq_ledge_sniper01	together	0		5
+venus_portal_2	enc_technogod_portal2.es	sq_ledge_sniper02	sq_ledge01+sq_ledge02+sq_ledge_sniper01	together	0		5
+venus_portal_2	enc_technogod_portal2.es	sq_shock_daggers01	sq_ledge03+sq_ledge_sniper02	together	0	a step between the two groups
+venus_portal_2	enc_technogod_portal2.es	sq_shock_daggers02	sq_ledge03+sq_ledge_sniper02	together	0	a step between the two groups
+venus_portal_2	enc_technogod_portal2.es	sq_shock_shanks01	sq_shock_daggers01+sq_shock_daggers02	together	1		5
+venus_portal_2	enc_technogod_portal2.es	sq_shock_shanks02	sq_shock_daggers01+sq_shock_daggers02	together	0		5
+venus_portal_2	enc_technogod_portal2.es	sq_drop02	sq_drop01	together	0		5
+venus_portal_2	enc_technogod_portal2.es	sq_boss_shanks_btm01	sq_boss_servitor+sq_boss_shanks_top01+sq_boss_shanks_top02	together	0		5
+venus_portal_2	enc_technogod_portal2.es	sq_boss_shanks_btm02	sq_boss_servitor+sq_boss_shanks_top01+sq_boss_shanks_top02	together	0		5
+venus_portal_2	enc_thieves_den_portal2.es	sq_bottom_fallen	sq_entrance_fallen+sq_entrance_vex	together	0		6
+venus_portal_2	enc_thieves_den_portal2.es	sq_bottom01	sq_entrance_fallen+sq_entrance_vex	together	0		6
+venus_portal_2	enc_thieves_den_portal2.es	sq_bottom02	sq_entrance_fallen+sq_entrance_vex	together	0		6
+venus_portal_2	enc_thieves_den_portal2.es	sq_snipers	sq_entrance_fallen+sq_entrance_vex	together	0		6
+venus_portal_2	enc_thieves_den_portal2.es	sq_bottom_hydra	sq_bottom_fallen+sq_bottom01+sq_bottom02+sq_snipers	trigger	0	a trigger stands between
+venus_portal_2	enc_thieves_den_portal2.es	sq_ledge_fallen	sq_bottom_hydra	together	0		6
+venus_portal_2	enc_thieves_den_portal2.es	sq_ledge_vex	sq_bottom_hydra	together	0		6
+venus_portal_2	enc_thieves_den_portal2.es	sq_ledge_snipers	sq_bottom_hydra	together	0		6
+venus_portal_2_redux	enc_baby_dock_portal2_redux.es	sq_back_taken_anchor_bottom	sq_back_taken_anchor_ledge+sq_back_taken_ledge	together	0	more at once than any recording shows
+venus_portal_2_redux	enc_baby_dock_portal2_redux.es	sq_back_taken_bottom	sq_back_taken_anchor_ledge+sq_back_taken_ledge	together	0	more at once than any recording shows
+venus_portal_2_redux	enc_baby_dock_portal2_redux.es	sq_mid_taken_snipers	sq_back_taken_anchor_bottom+sq_back_taken_bottom	together	0	more at once than any recording shows
+venus_portal_2_redux	enc_baby_dock_portal2_redux.es	sq_mid_taken01	sq_mid_taken_snipers	together	0		6
+venus_portal_2_redux	enc_baby_dock_portal2_redux.es	sq_mid_taken02	sq_mid_taken_snipers	together	0		6
+venus_portal_2_redux	enc_baby_dock_portal2_redux.es	sq_mid_taken_anchor	sq_mid_taken_snipers	together	0		6
+venus_portal_2_redux	enc_fallen_dock_portal2_redux.es	sq_vex01	sq_fallen01+sq_fallen02	together	0		6
+venus_portal_2_redux	enc_fallen_dock_portal2_redux.es	sq_vex02	sq_fallen01+sq_fallen02	together	0		6
+venus_portal_2_redux	enc_fallen_dock_portal2_redux.es	sq_vex_top	sq_fallen01+sq_fallen02+sq_vex01+sq_vex02	together	0		6
+venus_portal_2_redux	enc_fallen_dock_portal2_redux.es	sq_vex_snipers	sq_fallen01+sq_fallen02+sq_vex01+sq_vex02	together	0		6
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_ranged01	sq_taken_melee01+sq_taken_melee02	together	0		5
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_ranged02	sq_taken_melee01+sq_taken_melee02	together	0		5
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_mid_fodder_top	sq_taken_sniper01+sq_taken_sniper02	together	0		5
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_fodder_btm01	sq_taken_fodder_top01+sq_taken_fodder_top02+sq_taken_mid_fodder_top	together	0		5
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_fodder_btm02	sq_taken_fodder_top01+sq_taken_fodder_top02+sq_taken_mid_fodder_top	together	0		5
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_mid_fodder_btm01	sq_taken_mid_fodder_top	together	0	more at once than any recording shows	
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_mid_fodder_btm02	sq_taken_mid_fodder_top	together	0	more at once than any recording shows	
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_fodder_top01	sq_taken_ranged01+sq_taken_ranged02+sq_taken_sniper01+sq_taken_sniper02	time	100	the earlier group is not placed at once	
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_fodder_top02	sq_taken_ranged01+sq_taken_ranged02+sq_taken_sniper01+sq_taken_sniper02	time	100	the earlier group is not placed at once	
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_anchor	sq_taken_fodder_btm01+sq_taken_fodder_btm02+sq_taken_mid_fodder_btm01+sq_taken_mid_fodder_btm02	time	110	the earlier group is not placed at once	
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_anchor_tier2	sq_taken_fodder_btm01+sq_taken_fodder_btm02+sq_taken_mid_fodder_btm01+sq_taken_mid_fodder_btm02	time	110	the earlier group is not placed at once	
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_heavy	sq_taken_fodder_btm01+sq_taken_fodder_btm02+sq_taken_mid_fodder_btm01+sq_taken_mid_fodder_btm02	time	110	the earlier group is not placed at once	
+venus_portal_2_redux	enc_technogod_portal2_redux.es	sq_taken_heavy_tier2	sq_taken_fodder_btm01+sq_taken_fodder_btm02+sq_taken_mid_fodder_btm01+sq_taken_mid_fodder_btm02	time	110	the earlier group is not placed at once	
+venus_portal_2_redux	enc_thieves_den_portal2_redux.es	sq_bottom_fallen	sq_entrance_fallen+sq_entrance_taken	together	0		6
+venus_portal_2_redux	enc_thieves_den_portal2_redux.es	sq_taken_bottom01	sq_entrance_fallen+sq_entrance_taken	together	0		6
+venus_portal_2_redux	enc_thieves_den_portal2_redux.es	sq_taken_bottom02	sq_entrance_fallen+sq_entrance_taken	together	0		6
+venus_portal_2_redux	enc_thieves_den_portal2_redux.es	sq_taken_snipers	sq_entrance_fallen+sq_entrance_taken	together	0		6
+venus_portal_2_redux	enc_thieves_den_portal2_redux.es	sq_bottom_taken_big	sq_bottom_fallen+sq_taken_bottom01+sq_taken_bottom02+sq_taken_snipers	time	45	a trigger stands between
+venus_portal_2_redux	enc_thieves_den_portal2_redux.es	sq_ledge_fallen	sq_taken_hall	together	0		6
+venus_portal_2_redux	enc_thieves_den_portal2_redux.es	sq_ledge_taken	sq_taken_hall	together	0		6
+venus_portal_2_redux	enc_thieves_den_portal2_redux.es	sq_ledge_taken_snipers	sq_taken_hall	together	0		6

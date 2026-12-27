@@ -6,14 +6,20 @@
 # Phase 3, phase_gondola: the gondola. Three objectives, obj_start_gondola, obj_ride_the_gondola
 # (neither has a trigger of its own) and obj_escape_gondola (a volume with its own trigger), in
 # that order (ours: inferred from the names and from the interactable object
-# o_gondola_interactable). The interactable is created with the first; what completes the first
-# and the second is not known: each wait is an open value of ours. The ridgeline squads (1 to 8,
-# with the two parts of the third) are placed as the ride starts, one after the other, not waited
-# on (ours: the order of the names), and the two gondola squads and the gondola's destroyer
-# dropship of the other bundle (bundle_85519f31) as the escape starts. The escape is done when its
-# trigger has fired (inferred; in game this wait would stall if the trigger never fires). The
-# phase's end trigger is declared and not waited on; the gondola object, its shoot objects and the
-# AI objective are not written.
+# o_gondola_interactable). The interactable is created with the first; nothing says what completes
+# the first (the tram is ordered at once: the phase before has waited for a player aboard; no use
+# prompt for the interactable was seen in the one game run) or the second: its wait is an open
+# value of ours. The ridgeline squads (1 to 8, with the two parts of the third) are placed as the
+# ride starts, one after the other, not waited on (ours: the order of the names), and the two
+# gondola squads and the gondola's destroyer dropship of the other bundle (bundle_85519f31) as the
+# escape starts. The escape is done when its trigger has fired (inferred; in game this wait would
+# stall if the trigger never fires). As the start objective finishes the tram's device row
+# d_gondola is ordered to position 1, which carries it up (ours: no recording covers this world;
+# the recordings and the Last Rites bridge show device rows moved that way). Seen in the game
+# once, solo (26 Dec 2026, build 56578): the tram rose with the Guardian inside and the escape
+# trigger fired at the top; the wait for a player aboard is not yet seen in game. The phase's end
+# trigger is declared and not waited on; the gondola's shoot objects and the AI objective are not
+# written.
 
 mission_pug_objective obj_start_gondola
 mission_pug_objective obj_ride_the_gondola
@@ -80,7 +86,7 @@ def wait_fall(boss):
 script main():
     obj_start_gondola.announce()
     o_gondola_interactable.create()
-    sleep(10)  # open value: ours, nothing observed says what completes the start of the gondola
+    bundle_85519f31.start_gondola()
     obj_start_gondola.finish()
     obj_ride_the_gondola.announce()
     place_group([sq_ridgeline_1])

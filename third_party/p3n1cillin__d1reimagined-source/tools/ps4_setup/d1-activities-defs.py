@@ -228,16 +228,19 @@ CROTA_SEGMENTS = {'the-abyss': 0, 'the-bridge': 2, 'ir-yut': 4, 'crota': 5}
 # A raid's chests: its name here, the incident the client sends as it is opened (each has its own in 56578's catalogue,
 # beside gather_material), whether the client was seen to send it (56578, when that chest was opened), and the encounters
 # whose loot it draws from. ⚠ 2732 to 2734 were NOT seen: they are read from their place in the catalogue, next to the first
-# chest's. ⚠ What a raid chest drew from is not known: ours.
+# chest's. ⚠ Nor was Crota's (None): it is the one its own definition names. ⚠ What a raid chest drew from is not known: ours.
 RAID_CHESTS = {'Vault of Glass': [
     ('chest-entrance', 2731, True, ('confluxes', 'templar')),
     ('chest-hidden', 2732, False, ('templar',)),
     ('chest-obvious', 2733, False, ('templar',)),
     ('chest-vault', 2734, False, ('templar',)),
     ('chest-templar', 2402, True, ('templar',)),
+], "Crota's End": [
+    ('chest-hall', 2127, None, ('the-bridge', 'ir-yut')),
 ]}
 CHEST_SEEN = 'the client sent this incident as the chest was opened (56578); its name here is ours'
 CHEST_NOT_SEEN = "NOT seen from the client: read from its place in 56578's incident catalogue, next to the first chest's; its name here is ours"
+CHEST_NAMED = "NOT seen from the client: the incident the chest's own definition names in 56578; its name here is ours"
 
 
 def raid_chests(name, encounters):
@@ -250,7 +253,7 @@ def raid_chests(name, encounters):
             out.append({'id': cid, 'incident': incident,
                         'rewards': [{'label': cid, 'items': items,
                                      'evidence': ev('stand-in', f"what a raid chest drew from is not known: the list of {', '.join(of)} (ours)")}],
-                        'evidence': ev('inferred', CHEST_SEEN if seen else CHEST_NOT_SEEN)})
+                        'evidence': ev('inferred', {True: CHEST_SEEN, False: CHEST_NOT_SEEN, None: CHEST_NAMED}[seen])})
     return out
 
 
@@ -280,8 +283,11 @@ RAID_PHASE_FOR = {
 
 
 # ⚠ LAB STAND-IN (ours): an encounter that is over before the next one opens, and the phase that says
-# so: the Templar is dead when the walk down begins, and the Labyrinth opens at the end of that walk.
-RAID_ENDS_FOR = {'Vault of Glass': {'templar': 'pit_phase01'}}
+# so: the Templar is dead when the walk down begins, and the Labyrinth opens at the end of that walk;
+# the Bridge is over when the hall behind it begins, and Ir Yut's part opens at the end of the hall;
+# the Warpriest is dead when the way down to the maze begins, Golgoroth when the Transept does.
+RAID_ENDS_FOR = {'Vault of Glass': {'templar': 'pit_phase01'}, "Crota's End": {'the-bridge': 'raid1_lens_hall_phase'},
+                 "King's Fall": {'warpriest': 'chamber_phase', 'golgoroth': 'traps_phase'}}
 
 
 def read_raid_script(folder):

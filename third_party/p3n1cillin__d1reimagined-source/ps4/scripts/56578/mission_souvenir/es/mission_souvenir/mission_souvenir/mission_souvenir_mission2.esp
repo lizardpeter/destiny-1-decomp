@@ -3,23 +3,60 @@
 #
 # es\mission_souvenir\mission_souvenir\mission_souvenir_mission2.esp
 #
-# Phase 2, lens_hallway_phase: the hallway to the funeral. One objective,
-# lens_goto_funeral_objective (its row carries no phase prefix; placing it here is ours), in the
-# order one run of the live capture shows it. That the phase starts where the bridge phase ends is
-# inferred (the boundary between the two is not observed). The objective is done when the phase's
-# end trigger has fired (inferred from the row name; trigger firing is never on the wire). The
-# phase's nav point is not written.
+# Phase 2, lens_bridge_phase: the lens, where the party arrives from the abyss. Three objectives
+# in the order one run of the live capture shows them: goto_lens_objective (shown active;
+# announced in the abyss phase and finished here), lens_get_key_objective and
+# lens_summon_bridge_objective (each announced in that run, never shown active; scripted as
+# reached, labelled so). Their rows carry no phase prefix, so they belong to no phase by name:
+# placing them here is ours. The sentry group (the bundle bundle_b6cb0732, served on the entry to
+# slice 32) places its ten squads in the order that run shows them change, as the phase starts
+# (ours: which objective they belong to is not observed). That the first objective is done when
+# the party reaches the phase's interior trigger, the second when the carry prefab's interact
+# object has been used (the key) and the third when its bridge trigger has fired is inferred from
+# the row names; trigger firing is never on the wire. The phase then ends when its end trigger has
+# fired (inferred). The bridge and door devices, the door trigger and the bundle's AI objective
+# are not written.
 
+trigger_volume interior_volume
+player_trigger interior_trigger bind(interior_volume)
+trigger_volume bridge_volume
+player_trigger bridge_trigger bind(bridge_volume)
 trigger_volume end_volume
 player_trigger end_trigger bind(end_volume)
-mission_souvenir_objective lens_goto_funeral_objective
+mission_souvenir_objective goto_lens_objective
+mission_souvenir_objective lens_get_key_objective
+mission_souvenir_objective lens_summon_bridge_objective
+mission_souvenir_carry carry_hive
+encounter_handle bundle_b6cb0732
+encounter_handle bundle_2879c98c  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
-    lens_goto_funeral_objective.announce()
+    bundle_b6cb0732.make_recorded_2()
+    bundle_b6cb0732.place_sentries()
+    interior_trigger.reset()
+    bridge_trigger.reset()
+    sleep_until(interior_trigger.is_triggered() or bridge_trigger.is_triggered())
+    goto_lens_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
+    goto_lens_objective.finish()
+    lens_get_key_objective.announce()
+    carry_hive.arm()
+    sleep_until(carry_hive.used())
+    lens_get_key_objective.finish()
+    lens_summon_bridge_objective.announce()
+    sleep_until(bridge_trigger.is_triggered())
+    lens_summon_bridge_objective.finish()
+    bundle_b6cb0732.open_recorded_2()
     end_trigger.reset()
     sleep_until(end_trigger.is_triggered())
-    lens_goto_funeral_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(lens_get_key_objective.seq_is_up())
+    bundle_2879c98c.mnm_svr_010_060_sequence.cue_start()
+    bundle_2879c98c.mnm_svr_010_090_sequence.cue_start()
+# end of recorded sequences

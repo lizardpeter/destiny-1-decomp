@@ -55,6 +55,8 @@ mars_portal_3_squadwait cw_14
 mars_portal_3_squadwait cw_15
 mars_portal_3_squadwait cw_16
 mars_portal_3_squadwait cw_17
+object vex_warp_gate_portal_a_1
+encounter_handle bundle_26b38439  # recorded sequences
 
 def arm_squad(sq):
     sq.set_objective(obj_hypogeum_portal3)
@@ -167,6 +169,124 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mars_portal_3: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending():
+            if idle_after([sq_entry_probe, sq_entry_anchor, sq_entry_upper, sq_bouncer360, sq_initial_sac, sq_sac_1, sq_sac_2, sq_ammo, sq_ammo_1, sq_vex_warped, sq_vex_warped_1, sq_vex_warped_2, sq_vex_warped_3, sq_vex_warped_4, sq_vex_warped_5, sq_back_bouncer, sq_boss_intro01, sq_boss_intro02], []) > 0:
+                cw_0.give_up("sq_entry_probe", sq_entry_probe, false)
+                cw_1.give_up("sq_entry_anchor", sq_entry_anchor, false)
+                cw_2.give_up("sq_entry_upper", sq_entry_upper, true)
+                cw_3.give_up("sq_bouncer360", sq_bouncer360, true)
+                cw_4.give_up("sq_initial_sac", sq_initial_sac, true)
+                cw_5.give_up("sq_sac_1", sq_sac_1, false)
+                cw_6.give_up("sq_sac_2", sq_sac_2, false)
+                cw_7.give_up("sq_ammo", sq_ammo, true)
+                cw_8.give_up("sq_ammo_1", sq_ammo_1, true)
+                cw_9.give_up("sq_vex_warped", sq_vex_warped, false)
+                cw_10.give_up("sq_vex_warped_1", sq_vex_warped_1, false)
+                cw_11.give_up("sq_vex_warped_2", sq_vex_warped_2, false)
+                cw_12.give_up("sq_vex_warped_3", sq_vex_warped_3, false)
+                cw_13.give_up("sq_vex_warped_4", sq_vex_warped_4, false)
+                cw_14.give_up("sq_vex_warped_5", sq_vex_warped_5, false)
+                cw_15.give_up("sq_back_bouncer", sq_back_bouncer, true)
+                cw_16.give_up("sq_boss_intro01", sq_boss_intro01, true)
+                cw_17.give_up("sq_boss_intro02", sq_boss_intro02, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_entry_upper:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bouncer360:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_initial_sac:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ammo:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ammo_1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_back_bouncer:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_boss_intro01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_boss_intro02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_entry_probe:
+        return cw_0.still_for()
+    if sq == sq_entry_anchor:
+        return cw_1.still_for()
+    if sq == sq_entry_upper:
+        return cw_2.still_for()
+    if sq == sq_bouncer360:
+        return cw_3.still_for()
+    if sq == sq_initial_sac:
+        return cw_4.still_for()
+    if sq == sq_sac_1:
+        return cw_5.still_for()
+    if sq == sq_sac_2:
+        return cw_6.still_for()
+    if sq == sq_ammo:
+        return cw_7.still_for()
+    if sq == sq_ammo_1:
+        return cw_8.still_for()
+    if sq == sq_vex_warped:
+        return cw_9.still_for()
+    if sq == sq_vex_warped_1:
+        return cw_10.still_for()
+    if sq == sq_vex_warped_2:
+        return cw_11.still_for()
+    if sq == sq_vex_warped_3:
+        return cw_12.still_for()
+    if sq == sq_vex_warped_4:
+        return cw_13.still_for()
+    if sq == sq_vex_warped_5:
+        return cw_14.still_for()
+    if sq == sq_back_bouncer:
+        return cw_15.still_for()
+    if sq == sq_boss_intro01:
+        return cw_16.still_for()
+    if sq == sq_boss_intro02:
+        return cw_17.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -259,3 +379,29 @@ script sc_adds():
 
 def boss_dead():
     return boss_done
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_entry_probe.area_passed()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    vex_warp_gate_portal_a_1.create()
+
+@startup()
+script sc_area():
+    make_area()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sq_boss_intro02.was_reported_alive())
+    sleep_until(sq_boss_intro02.alive_count() == 0)
+    sleep(0.7)
+    bundle_26b38439.seq_mars_portal3_cue2.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(sq_boss__ultra_hydra.was_reported_alive())
+    bundle_26b38439.seq_mars_portal3_cue2.cue_mask(2)
+# end of recorded sequences

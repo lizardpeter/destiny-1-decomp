@@ -20,6 +20,14 @@ const HOLD = nn("sq_objective", "01", "02", "03", "04", "05", "06", "07", "08");
 const WAVES = ["4", "6", "8"].map((w) => nn("sq_strike0", `1_${w}`, `2_${w}`, `3_${w}`));
 const GUARDS = [...nn("sq_boss_guard0", 1, 2, 3, 4, 5, 6), "sq_boss_enforcer"];
 
+// how many of a counted kill step's squads have fallen
+const FALLEN = `def fallen(squads):
+    n = 0
+    for sq in squads:
+        if squad_gone(sq):
+            n = n + 1
+    return n`;
+
 // a phase's own squads: pointed at the phase's objective, placed, waited on until cleared
 function phaseWaits(objective, refs) {
   // These explicitly placed combat squads live on phase rows without member lists.
@@ -63,40 +71,49 @@ const spec = {
       name: "engineering_phase",
       region: "0x1AD5E415",
       short: "engineering: the floors and the squads to kill",
-      comment: `engineering. Once the party is ready the activity goes live. The bubble objective (done at its trigger, bound to the phase's location) with the floors' Fallen, released at the entrance volume or after 60 s (ours); then kill the engineering squads, after which the portal's end door is opened (when they are dead). The door is also opened if the location is not reached within 120 s (ours). The doors door_a_object and door_b_object are not written: their bundle (0xdf991594) is only in slice set 16, off this strike's route as far as we know.`,
+      comment: `engineering. Once the party is ready the activity goes live. The bubble objective (done at its trigger, bound to the phase's location) with the floors' Fallen, released at the entrance volume or after 60 s (ours); then kill the three engineering squads (counted on the objective), after which the portal's end door is opened and the floor above is filled, both at the third kill as the recording of the original shows. The door is also opened if the location is not reached within 120 s (ours). The doors door_a_object and door_b_object are not written: their bundle (0xdf991594) is only in slice set 16, off this strike's route as far as we know.`,
       objectives: ["engineering_bubble_objective", "kill_squad_engineering"],
       areas: { engineering_bubble_objective: "engineering" },
+      count: { kill_squad_engineering: 3 },
       decls: [["location", "engineering"], ["objective", "obj_engineering_strike_phase"], ["object", "o_portal_end_door"], ...squads(...FLOOR1, ...HOLD)],
       trigs: ["pt_engineering_entrance01"],
       encs: [EN],
-      ...phaseWaits("obj_engineering_strike_phase", HOLD),
+      ...((w) => ({ ...w, defs: `${w.defs}\n\n${FALLEN}` }))(phaseWaits("obj_engineering_strike_phase", HOLD)),
       body: `${READY}
+o_portal_end_door.create()  # stands shut until a step below opens it
 engineering_bubble_objective.announce()
 sleep_until_timeout(pt_engineering_entrance01.is_triggered(), 60)  # open value: ours
-${EN}.begin_floor2()
 place_all(${list(FLOOR1)})
 sleep_until_timeout(engineering_bubble_objective.reached(), 120)  # open value: ours
 if not engineering_bubble_objective.reached():
     # the door may stand before the volume
-    o_portal_end_door.create()
     o_portal_end_door.set_device_position(1)
 sleep_until(engineering_bubble_objective.reached())
 engineering_bubble_objective.finish()
 kill_squad_engineering.announce()
-fight(${list(HOLD)})
+# the recording's order: the first squad, then the other two only after it has fallen (the third followed with no kill
+# between, and nothing recorded shows what brought it, so the two come together)
+place_all([sq_objective04])
+sleep(8)
+sleep_until(fallen([sq_objective04]) >= 1)
+kill_squad_engineering.count(1)
+place_all([sq_objective05, sq_objective06])
+sleep(8)
+${[2, 3].map((n) => `sleep_until(fallen([sq_objective04, sq_objective05, sq_objective06]) >= ${n})\nkill_squad_engineering.count(${n})`).join("\n")}
 kill_squad_engineering.finish()
-o_portal_end_door.create()
-o_portal_end_door.set_device_position(1)`,
+o_portal_end_door.set_device_position(1)
+${EN}.begin_floor2()`,
     },
     {
       name: "engineering_trans_phase",
       region: "engineering",
       short: "the way on to the dig site",
-      comment: `the walk to the dig site. Done when a player has entered the phase's monitor (pm_bubble_dig_site) since the last hard wipe, even if they left it again, or after 180 s (ours): the dig site itself waits for its own volume.`,
+      comment: `the walk to the dig site. Done when a player has entered the phase's monitor (pm_bubble_dig_site) since the last hard wipe, even if they left it again, once a player is in the dig site's area (the monitor did not report a party that crossed it), or after 180 s (ours): the dig site itself waits for its own volume.`,
       objectives: ["obj_generic_engineering"],
       monitors: ["pm_bubble_dig_site"],
+      handles: [DS],
       body: `obj_generic_engineering.announce()
-sleep_until_timeout(pm_bubble_dig_site.was_entered(), 180)  # open value: ours
+sleep_until_timeout(pm_bubble_dig_site.was_entered() or ${DS}.entered(), 180)  # open value: ours
 obj_generic_engineering.finish()`,
     },
     {
@@ -151,6 +168,7 @@ set_activity_complete()`,
         e.trig("pt_dig_site_suicide:tv_dig_site_suicide", "pt_dig_site_hydra:tv_dig_site_hydra");
         e.obj("strike_door_device");
         return `def begin():
+    strike_door_device.create()  # stands shut until the dig site's last squads are down
     sc_dig.wake()
 
 script sc_dig():
@@ -160,17 +178,19 @@ script sc_dig():
     sleep_until_timeout(pt_dig_site_hydra.is_triggered(), 60)  # open value: ours
     ${e.P("sq_strike07", "sq_strike08", "sq_strike09", "sq_strike10")}
     sleep_until(${e.D("sq_strike07", "sq_strike08", "sq_strike09", "sq_strike10")})
-    strike_door_device.create()
     strike_door_device.set_device_position(1)
     open = true
 
 def door_open():
-    return open`;
+    return open
+
+def entered():
+    return sq_strike01.area_entered()`;
       },
     },
     {
       bundle: EN,
-      header: `The engineering floor above: the second floor's Fallen, placed with the first floor's (engineering_phase).`,
+      header: `The engineering floor above: the second floor's Fallen, placed when the third engineering squad falls (engineering_phase).`,
       body(e) {
         return `def begin_floor2():
     ${e.P(/^sq_floor2_fallen0[1-5]$/)}`;

@@ -1,35 +1,31 @@
 # SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Phase 4, phase_upper_uppergarden: four objectives. The kill (pf_objective_kill, with
-# an encounter binding row, _squad) is the exterior's Taken, Vex and blight; the
-# cyclops (pf_objective_cyclops) is the turret's cyclops; the Taken interior
-# (pf_objective_taken_int) is a walk to its own volume; the necromancer
-# (pf_objective_taken_necro, with a _squad) is the interior's Taken fight. The order
-# is that of the names and the flow of the upper garden's squads (ext before int).
-mars_portal_3_com01_objective_nav pf_objective_kill
-mars_portal_3_com01_objective pf_objective_cyclops
-mars_portal_3_com01_goto_nav pf_objective_taken_int
-mars_portal_3_com01_objective_nav pf_objective_taken_necro
-encounter_handle enc_uppergarden_portal3_com01
+# Phase 4, phase_hypogeum: the way to the gate. The phase's one objective (pf_objective_gate) ends in its own
+# volume. The Hypogeum's entry squads, the Vex warped in, the bouncers and the
+# sacrifice squads come while the party goes there (ours: the phase has no kill
+# objective of its own, so the fights ride with the walk).
+mars_portal_3_com01_goto_nav pf_objective_gate
+encounter_handle enc_hypogeum_portal3_com01
+encounter_handle bundle_9c8b7f92  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
+# Ends at its place (ours: inferred from the objective ending in a trigger row and from a tester's
+# run, where the fight beside it was never reported cleared and the phase never ended): the place
+# trigger is armed first and the phase ends on it alone; the encounter keeps running on its own thread.
 script main():
-    pf_objective_kill.announce()
-    enc_uppergarden_portal3_com01.begin_exterior()
-    sleep_until(enc_uppergarden_portal3_com01.exterior_cleared())
-    pf_objective_kill.finish()
-    pf_objective_cyclops.announce()
-    enc_uppergarden_portal3_com01.begin_cyclops()
-    sleep_until(enc_uppergarden_portal3_com01.cyclops_dead())
-    pf_objective_cyclops.finish()
-    pf_objective_taken_int.announce()
-    sleep_until(pf_objective_taken_int.reached())
-    pf_objective_taken_int.finish()
-    pf_objective_taken_necro.announce()
-    enc_uppergarden_portal3_com01.begin_interior()
-    sleep_until(enc_uppergarden_portal3_com01.interior_cleared())
-    pf_objective_taken_necro.finish()
+    pf_objective_gate.announce()
+    enc_hypogeum_portal3_com01.begin_entry()
+    # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
+    sleep_until(pf_objective_gate.reached() or enc_hypogeum_portal3_com01.entry_cleared())
+    pf_objective_gate.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_gate.seq_is_done())
+    bundle_9c8b7f92.seq_mars_portal3_cue1.cue_stop()
+# end of recorded sequences

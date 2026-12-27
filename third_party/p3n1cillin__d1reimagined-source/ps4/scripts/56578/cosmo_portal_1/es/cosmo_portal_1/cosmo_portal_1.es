@@ -11,7 +11,7 @@
 # (ours), all of them: which squads belong to which step and the order of the waves; squads placed
 # directly in place of their dropships; the tank and the boss as the kill that ends their step;
 # the two doors opened after the tank; the console's fallback (180 s after the fight before it);
-# every wait on squads but the boss's capped at 240 s; no hard wipe.
+# no hard wipe.
 #
 #   cosmo_portal_1_mission1.esp  phase00  the Rocket Yard: to the refinery
 #   cosmo_portal_1_mission2.esp  phase01  the refinery: in to the laser grid

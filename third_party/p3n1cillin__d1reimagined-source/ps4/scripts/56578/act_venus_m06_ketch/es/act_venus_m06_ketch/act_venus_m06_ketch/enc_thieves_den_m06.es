@@ -40,7 +40,6 @@ act_venus_m06_ketch_squadwait cw_4
 act_venus_m06_ketch_squadwait cw_5
 act_venus_m06_ketch_squadwait cw_6
 act_venus_m06_ketch_squadwait cw_7
-act_venus_m06_ketch_squadwait cw_8
 act_venus_m06_ketch_squadwait cw_9
 act_venus_m06_ketch_squadwait cw_10
 act_venus_m06_ketch_squadwait cw_11
@@ -67,8 +66,6 @@ def carry_mark(sq):
         cw_6.mark()
     if sq == sq_ledge_sniper01:
         cw_7.mark()
-    if sq == sq_ledge_sniper02:
-        cw_8.mark()
     if sq == sq_vandal_shank_support:
         cw_9.mark()
     if sq == sq_major_vandals_rifle:
@@ -96,8 +93,6 @@ def squad_gone(sq):
         return cw_6.gone(sq_den_ledge03, "sq_den_ledge03", false, "")
     if sq == sq_ledge_sniper01:
         return cw_7.gone(sq_ledge_sniper01, "sq_ledge_sniper01", false, "")
-    if sq == sq_ledge_sniper02:
-        return cw_8.gone(sq_ledge_sniper02, "sq_ledge_sniper02", false, "")
     if sq == sq_vandal_shank_support:
         return cw_9.gone(sq_vandal_shank_support, "sq_vandal_shank_support", false, "")
     if sq == sq_major_vandals_rifle:
@@ -122,7 +117,6 @@ script carry_clock():
         held = cw_5.observe(sq_den_ledge02, "sq_den_ledge02", false, "") or held
         held = cw_6.observe(sq_den_ledge03, "sq_den_ledge03", false, "") or held
         held = cw_7.observe(sq_ledge_sniper01, "sq_ledge_sniper01", false, "") or held
-        held = cw_8.observe(sq_ledge_sniper02, "sq_ledge_sniper02", false, "") or held
         held = cw_9.observe(sq_vandal_shank_support, "sq_vandal_shank_support", false, "") or held
         held = cw_10.observe(sq_major_vandals_rifle, "sq_major_vandals_rifle", false, "") or held
         held = cw_11.observe(sq_major_vandals_blade, "sq_major_vandals_blade", false, "") or held
@@ -132,6 +126,106 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_venus_m06_ketch: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending():
+            if idle_after([sq_caldera_ent01, sq_den_bottom01, sq_den_bottom02, sq_den_bottom03, sq_den_ledge01, sq_den_ledge02, sq_den_ledge03, sq_ledge_sniper01, sq_vandal_shank_support, sq_major_vandals_rifle, sq_major_vandals_blade, sq_den_top01], []) > 0:
+                cw_0.give_up("sq_caldera_ent01", sq_caldera_ent01, false)
+                cw_1.give_up("sq_den_bottom01", sq_den_bottom01, false)
+                cw_2.give_up("sq_den_bottom02", sq_den_bottom02, true)
+                cw_3.give_up("sq_den_bottom03", sq_den_bottom03, false)
+                cw_4.give_up("sq_den_ledge01", sq_den_ledge01, true)
+                cw_5.give_up("sq_den_ledge02", sq_den_ledge02, true)
+                cw_6.give_up("sq_den_ledge03", sq_den_ledge03, true)
+                cw_7.give_up("sq_ledge_sniper01", sq_ledge_sniper01, true)
+                cw_9.give_up("sq_vandal_shank_support", sq_vandal_shank_support, true)
+                cw_10.give_up("sq_major_vandals_rifle", sq_major_vandals_rifle, true)
+                cw_11.give_up("sq_major_vandals_blade", sq_major_vandals_blade, false)
+                cw_12.give_up("sq_den_top01", sq_den_top01, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_den_bottom02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_den_ledge01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_den_ledge02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_den_ledge03:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ledge_sniper01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_vandal_shank_support:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_major_vandals_rifle:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_den_top01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_caldera_ent01:
+        return cw_0.still_for()
+    if sq == sq_den_bottom01:
+        return cw_1.still_for()
+    if sq == sq_den_bottom02:
+        return cw_2.still_for()
+    if sq == sq_den_bottom03:
+        return cw_3.still_for()
+    if sq == sq_den_ledge01:
+        return cw_4.still_for()
+    if sq == sq_den_ledge02:
+        return cw_5.still_for()
+    if sq == sq_den_ledge03:
+        return cw_6.still_for()
+    if sq == sq_ledge_sniper01:
+        return cw_7.still_for()
+    if sq == sq_vandal_shank_support:
+        return cw_9.still_for()
+    if sq == sq_major_vandals_rifle:
+        return cw_10.still_for()
+    if sq == sq_major_vandals_blade:
+        return cw_11.still_for()
+    if sq == sq_den_top01:
+        return cw_12.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -189,8 +283,14 @@ def begin_fight():
     sc_fight.wake()
 
 script sc_fight():
-    fight([sq_caldera_ent01, sq_den_bottom01, sq_den_bottom02, sq_den_bottom03], [])
-    fight([sq_den_ledge01, sq_den_ledge02, sq_den_ledge03, sq_ledge_sniper01, sq_ledge_sniper02, sq_vandal_shank_support], [])
+    place_group([sq_caldera_ent01, sq_den_bottom01, sq_den_bottom02, sq_den_bottom03])
+    sleep(3)  # read from recordings of the original: the spacing of one recording
+    place_group([sq_den_ledge02])
+    sleep(2)  # read from recordings of the original: the spacing of one recording
+    place_group([sq_den_ledge01])
+    sleep_until(group_dead([sq_caldera_ent01, sq_den_bottom01, sq_den_bottom02, sq_den_bottom03]))
+    place_group([sq_den_ledge03, sq_ledge_sniper01, sq_vandal_shank_support])
+    sleep_until(group_dead([sq_den_ledge01, sq_den_ledge02, sq_den_ledge03, sq_ledge_sniper01, sq_vandal_shank_support]))
     pt_vandals_advance.reset()
     sleep_until(pt_vandals_advance.is_triggered())
     fight([sq_major_vandals_rifle, sq_major_vandals_blade], [])

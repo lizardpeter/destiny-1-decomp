@@ -12,6 +12,11 @@
 
 mission_destroyer_goto_area_nav goto_bubble_block
 location block
+encounter_handle bundle_4e8d6ed0
+encounter_handle bundle_6c4aec54
+encounter_handle bundle_3fb99687
+encounter_handle bundle_92fe2532
+encounter_handle bundle_eb839ccf  # recorded sequences
 
 script init(): pass
 
@@ -21,8 +26,21 @@ def user_import():
     goto_bubble_block.bind_area(block)
 
 script main():
+    bundle_4e8d6ed0.open_recorded_1()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     goto_bubble_block.announce()
+    # one run of the live capture creates these four at 1 on the way to the block: the first two as the party arrives, the others later in the walk (here they come with the objective: inferred)
+    bundle_4e8d6ed0.open_landing_zone()
+    bundle_6c4aec54.open_stern_door()
+    bundle_3fb99687.open_bow_door()
+    bundle_92fe2532.open_gate()
     sleep_until(goto_bubble_block.reached())
     goto_bubble_block.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(goto_bubble_block.seq_is_up())
+    bundle_eb839ccf.dst0010_dialogue.cue_start()
+# end of recorded sequences

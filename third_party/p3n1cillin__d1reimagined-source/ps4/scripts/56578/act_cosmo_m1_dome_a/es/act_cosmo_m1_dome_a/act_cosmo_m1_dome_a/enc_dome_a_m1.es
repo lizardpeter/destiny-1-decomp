@@ -132,6 +132,113 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_cosmo_m1_dome_a: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending():
+            if idle_after([sq_hive_basement_thrall01, sq_hive_basement_troopers01, sq_hive_basement_troopers02, sq_hive_scare02a, sq_hive_scare02b, sq_hive_scare02c, sq_hive_scare02d, sq_hive_upper_front01, sq_hive_upper_front02, sq_hive_upper_front03], []) > 0:
+                cw_0.give_up("sq_hive_basement_thrall01", sq_hive_basement_thrall01, false)
+                cw_1.give_up("sq_hive_basement_troopers01", sq_hive_basement_troopers01, false)
+                cw_2.give_up("sq_hive_basement_troopers02", sq_hive_basement_troopers02, true)
+                cw_3.give_up("sq_hive_scare02a", sq_hive_scare02a, true)
+                cw_4.give_up("sq_hive_scare02b", sq_hive_scare02b, true)
+                cw_5.give_up("sq_hive_scare02c", sq_hive_scare02c, true)
+                cw_6.give_up("sq_hive_scare02d", sq_hive_scare02d, true)
+                cw_7.give_up("sq_hive_upper_front01", sq_hive_upper_front01, false)
+                cw_8.give_up("sq_hive_upper_front02", sq_hive_upper_front02, true)
+                cw_9.give_up("sq_hive_upper_front03", sq_hive_upper_front03, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_hive_basement_troopers02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_scare02a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_scare02b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_scare02c:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_scare02d:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_upper_front02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_upper_front03:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_hive_basement_thrall01:
+        return cw_0.still_for()
+    if sq == sq_hive_basement_troopers01:
+        return cw_1.still_for()
+    if sq == sq_hive_basement_troopers02:
+        return cw_2.still_for()
+    if sq == sq_hive_scare02a:
+        return cw_3.still_for()
+    if sq == sq_hive_scare02b:
+        return cw_4.still_for()
+    if sq == sq_hive_scare02c:
+        return cw_5.still_for()
+    if sq == sq_hive_scare02d:
+        return cw_6.still_for()
+    if sq == sq_hive_upper_front01:
+        return cw_7.still_for()
+    if sq == sq_hive_upper_front02:
+        return cw_8.still_for()
+    if sq == sq_hive_upper_front03:
+        return cw_9.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
+
+def fight_idle(squads, groups):
+    if lone_up(squads, groups):
+        return false
+    after = idle_after(squads, groups)
+    if after == 180:
+        print("act_cosmo_m1_dome_a: nothing changed in this fight for 180 s, going on")
+    if after == 600:
+        print("act_cosmo_m1_dome_a: nothing changed in this fight for 600 s with one body left, going on")
+    return after > 0
+
+def squads_spent(squads, groups):
+    if squads_dead(squads, groups):
+        return true
+    return fight_idle(squads, groups)
 
 def place_group(squads):
     for sq in squads:
@@ -262,7 +369,7 @@ script run_upper():
     sq_hive_upper_back01.set_task("0x8E05866A")
     place_squads([sq_hive_upper_front01, sq_hive_upper_front02, sq_hive_upper_front03, sq_hive_upper_back01], [])
     lane_upper_rush.wake()
-    sleep_until_timeout(squads_dead([sq_hive_upper_front01, sq_hive_upper_front02, sq_hive_upper_front03], []), 90)  # ours: one stuck enemy must not stop the mission
+    sleep_until(squads_spent([sq_hive_upper_front01, sq_hive_upper_front02, sq_hive_upper_front03], []))  # ours: the wizard comes once they are down, or idle
     sq_hive_upper_wizard01.set_task("0x8F0587D6")
     sq_hive_upper_rush02.set_task("0x8F0587DA")
     sq_hive_upper_back02.set_task("0x537FECCB")

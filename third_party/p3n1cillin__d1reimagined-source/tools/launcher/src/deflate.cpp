@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Project Tiger launcher - a small deflate compressor for the report zip (see d1l/deflate.h).

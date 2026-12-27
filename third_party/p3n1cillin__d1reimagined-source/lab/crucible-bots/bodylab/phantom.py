@@ -72,8 +72,6 @@ def line(s):
 # Hook: the one call into the sim-element dispatcher (0xBAD376: call 0xBA9330) is pointed at a small cave in the
 # code padding (0x18D4280, after the client patch's cave which ends at 0x18D41E4). The cave runs our call once,
 # on that thread, then jumps to 0xBA9330 as before. The hook is removed after it ran.
-import ctypes
-from ctypes import wintypes as wt
 
 REPL_BLOCK = 0x273DCD0       # replicated players block: +0xD0 + i*0xE8 = add records (0x906750 re-adds from it) | 56578, unverified
 ADD_PLAYER = 0x90EE70  # 56578 eboot address, unverified
@@ -127,9 +125,58 @@ def build_record(game, salt=0):
     # (0x703410). Copied from player 0, every bot carried your key, so the match host's rows for the bots (named
     # 0xCB0B00000000000N, the id brain.py joins them with) found no player and the Ghost roster listed only you.
     # Set at the add only: changing the key of a live entry crashed the game (divide by zero at 0x810253, 11:08).
-    if salt and os.environ.get('CB_BOT_KEYS') == '1':
+    if salt and own_names():
         out[0x98:0xA8] = struct.pack('<Q', 0xCB0B000000000000 | (salt & 0xFF)) * 2
     return bytes(out), src, {'rebuilt': built.hex(), 'replicated': repl.hex() if repl else None}
+
+
+def own_names():
+    """Has every bot a name of its own in this session (CB_BOT_KEYS=1)?"""
+    return os.environ.get('CB_BOT_KEYS') == '1'
+
+
+# The player table (idtable.py): [[..]] entries, +0x10 their size. An entry's key is at +0x18, the player bundle of the host's that names him at +0x50 (0x1195F0, without
+# the 0x400000 of the older notes, looks for it among the bundles by their key: when he is added and when a bundle comes), his body at +0x54 (0x301DC0 sets it each time he
+# gets one; 0x303E40 finds him by it). What the raid puts on "one player" is said by his bundle: 0x129580 goes from the bundle to the entry and from there to the body.
+NAMES = 0x2689580
+NOBODY = 0xFFFFFFFF
+
+
+def entries(game):
+    """Read only: [(place, key, bundle, body)] of everybody in the table; None where there is none."""
+    p, base = game.p, game.base
+    t = p.u(base + NAMES, 'Q')
+    arr, size = p.u(t, 'Q'), p.u(t + 0x10, 'I')
+    out = []
+    for i in range(24):
+        e = arr + i * size
+        key, bundle, body = p.u(e + 0x18, 'Q'), p.u(e + 0x50, 'I'), p.u(e + 0x54, 'I')
+        if key:
+            out.append((i, key, None if bundle == NOBODY else bundle, None if body == NOBODY else body))
+    return out
+
+
+def ties(game):
+    """Read only: {bot: (his bundle, his body)} of the bots that have a name of their own in the game (see build_record)."""
+    return {key & 0xFF: (bundle, body) for _, key, bundle, body in entries(game) if key >> 8 == 0xCB0B0000000000}
+
+
+def names(game):
+    """Read only: whom the game knows by name, with his bundle and his body, and whose name each body carries. One line for the log."""
+    p, base = game.p, game.base
+    say_ = lambda what, h: f'no {what}' if h is None else f'{what} {h:#x}'
+    out = [f'[{i}] {key:#x} ' + say_('bundle', bundle) + ' ' + say_('body', body) for i, key, bundle, body in entries(game)]
+    for r in players(game)['players']:
+        if r['unit_644'] in (0, 0xFFFFFFFF):
+            continue
+        try:
+            u = goto._object(p, base, r['unit_644'])
+            h = p.u(u + 0x208, 'I')
+            who = p.u(goto._object(p, base, h) + p.u(u + 0x210, 'Q'), 'Q') if h != 0xFFFFFFFF else 0
+            out.append(f"player {r['i']}: unit {r['unit_644']:#x} is named {who:#x}")
+        except Exception as exc:  # noqa: BLE001
+            out.append(f"player {r['i']}: {exc}")
+    return '; '.join(out)
 
 
 def _cave(data, base, target):
@@ -146,15 +193,12 @@ def call_live(game, fn, edi, say, rsi=None, edx=0, payload=b'', absolute=False):
     """Run game function eboot+fn(edi, rsi, edx) once on the game's main loop thread (between two frames).
     rsi=None passes a pointer to `payload` (copied into the game's memory). Returns eax."""
     p, base, g = game.p, game.base, game.g
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.VirtualAllocEx.restype = ctypes.c_void_p
-    k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
     pad = p.read(base + CAVE, 0x80)
     if any(pad) and not pad.startswith(b'\x48\xB8'):       # empty, or our own cave from an earlier try
         raise OSError('the code padding at 0x18D4280 holds something else; not touching it')
-    data = k32.VirtualAllocEx(p.h, None, 0x1000, 0x3000, 0x04)
+    data = p.alloc(0x1000)
     if not data:
-        raise OSError(f'VirtualAllocEx failed ({ctypes.get_last_error()})')
+        raise OSError('no memory in the game')
     arg = data + 0x30 if rsi is None else rsi
     p.write(data, struct.pack('<BxxxIIxxxxQQI', 0, edi & 0xFFFFFFFF, 0, fn if absolute else base + fn, arg, edx)
             + b'\0' * 12 + payload)
@@ -199,7 +243,7 @@ CHAR_DATA = (0x850, 0x1660)  # players[i] character data: +0x850.. class/race/ge
 def dress(game, index, say):
     """Give players[index] player 0's character: copy the character data range (process paused while copying),
     then the game's own set-definition call on the main thread."""
-    p, base, g = game.p, game.base, game.g
+    p, base = game.p, game.base
     r0 = player0(game)
     r1 = r0 + index * STRIDE
     lo, hi = CHAR_DATA
@@ -211,13 +255,8 @@ def dress(game, index, say):
         if 0x10000 <= v < 0x800000000000 and v >> 32:
             blob[o:o + 8] = mine[o:o + 8]
             kept += 1
-    ntdll = g['ntdll']
-    if ntdll.NtSuspendProcess(p.h) != 0:
-        raise OSError('NtSuspendProcess failed')
-    try:
+    with p.frozen():
         p.write(r1 + lo, bytes(blob))
-    finally:
-        ntdll.NtResumeProcess(p.h)
     say(f'  copied player 0 character data (+{lo:#x}..+{hi:#x}) to player {index} ({kept} pointer-like words left alone)')
     res = call_live(game, SET_DEFINITION, index, say, rsi=r0 + 0x1660)
     say(f'  set-definition ran; player {index} definition now {p.u(r1 + 0x1660, "Q"):#018x}')
@@ -246,9 +285,6 @@ _LAST_XF = None
 
 def spawn_body(game, index, say, offset=(3.0, 0.0), at=None):
     p, base = game.p, game.base
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.VirtualAllocEx.restype = ctypes.c_void_p
-    k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
     code = bytearray(SPAWN_CODE)
     # 15:10: comp B ("team entry") takes its team hash from [0x26C2214 + 4 * def byte +9]; every player shares one
     # definition, so every body got your team. BODY_TEAM[index] (0..4) picks the table slot instead:
@@ -263,10 +299,10 @@ def spawn_body(game, index, say, offset=(3.0, 0.0), at=None):
     for i in range(len(code) - 7):
         if code[i + 6:i + 8] == b'\x5a\x5a':
             code[i:i + 8] = struct.pack('<Q', base + (struct.unpack_from('<Q', code, i)[0] & 0xFFFFFFFFFFFF))
-    fn = k32.VirtualAllocEx(p.h, None, 0x1000, 0x3000, 0x40)
-    data = k32.VirtualAllocEx(p.h, None, 0x2000, 0x3000, 0x04)   # descriptor at +0x800 (21:12: at +0x40 it overran +0x160)
+    fn = p.alloc(0x1000, code=True)
+    data = p.alloc(0x2000)   # descriptor at +0x800 (21:12: at +0x40 it overran +0x160)
     if not fn or not data:
-        raise OSError(f'VirtualAllocEx failed ({ctypes.get_last_error()})')
+        raise OSError('no memory in the game')
     p.write(fn, bytes(code))
     r0 = player0(game)
     r1 = r0 + index * STRIDE

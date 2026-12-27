@@ -97,3 +97,7 @@ script sc_attack():
 
 def attack_cleared():
     return attack_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return boss.area_entered()

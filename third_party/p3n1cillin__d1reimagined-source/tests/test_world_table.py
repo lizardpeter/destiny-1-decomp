@@ -256,6 +256,16 @@ class CommittedTablesTest(unittest.TestCase):
             self.assertIn((r['world'], s), self.t.slices, i)
             self.assertEqual(r['start_public'], self.t.slices[(r['world'], s)]['public'], i)
 
+    def test_a_variant_world_starts_where_its_recorded_base_world_did(self):
+        recorded = {r['world']: r['start_region'] for r in self.t.activities.values() if r['start_source'] == 'capture'}
+        checked = set()
+        for i, r in self.t.activities.items():
+            base = M.base_world(r['world'])
+            if base != r['world'] and base in recorded and (r['world'], int(recorded[base])) in self.t.slices:
+                checked.add(r['world'])
+                self.assertEqual(r['start_region'], recorded.get(r['world'], recorded[base]), f"{i} {r['world']}")
+        self.assertLessEqual({'mars_portal_3_com01', 'city_tower_fol'}, checked)
+
     def test_the_hand_built_activities_agree(self):
         a = self.t.activities
         self.assertEqual((a[164]['world'], a[164]['start_region'], a[164]['status']), ('act_cosmo_m0_highway', '113', 'cross-checked'))

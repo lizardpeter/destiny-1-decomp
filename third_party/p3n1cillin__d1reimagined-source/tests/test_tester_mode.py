@@ -205,7 +205,7 @@ class Layout:
 
         # The servers run locally in these tests: tester mode would default to the hosted servers without this launcher.env
         # (tests/test_hosted_contained.py covers the hosted lists).
-        settings = self.tmp / 'appdata' / 'd1reimagined' / 'launcher.env'
+        settings = self.tmp / 'appdata' / 'ProjectTiger' / 'launcher.env'
         settings.parent.mkdir(parents=True)
         settings.write_text('D1_SERVERS=local' + chr(10))
 
@@ -470,7 +470,7 @@ class OrbitDryRun(unittest.TestCase):
         launcher = REPO / 'tools' / 'launcher' / 'Start-D1Session.ps1'
         with tempfile.TemporaryDirectory() as tmp:
             lay = Layout(tmp)
-            r = pwsh(['-File', str(launcher), '-Session', 'mission1', '-Name', 'tester2', '-Settings', str(lay.tmp / 'appdata' / 'd1reimagined' / 'launcher.env'), '-DryRun'], lay.env())
+            r = pwsh(['-File', str(launcher), '-Session', 'mission1', '-Name', 'tester2', '-Settings', str(lay.tmp / 'appdata' / 'ProjectTiger' / 'launcher.env'), '-DryRun'], lay.env())
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
             self.assertNotIn('MISSING', r.stdout)
             self.assertRegex(r.stdout, r'(?m)^\s*ok\s+d1-oracle \(vendor purchases\)')

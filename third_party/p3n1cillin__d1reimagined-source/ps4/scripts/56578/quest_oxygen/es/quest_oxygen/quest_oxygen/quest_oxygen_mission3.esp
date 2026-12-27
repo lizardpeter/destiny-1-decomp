@@ -8,12 +8,16 @@
 # not scripted.
 
 quest_oxygen_goto_nav oxygen_goto_gatehouse_objective
+encounter_handle bundle_5b08155e
+encounter_handle bundle_844f6b71
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_5b08155e.open_gate()
     oxygen_goto_gatehouse_objective.announce()
-    sleep_until(oxygen_goto_gatehouse_objective.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(oxygen_goto_gatehouse_objective.reached() or bundle_844f6b71.entered())
     oxygen_goto_gatehouse_objective.finish()

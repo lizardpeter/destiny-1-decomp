@@ -139,7 +139,7 @@ describe("without rule first (the session's setting)", () => {
       assert.equal(dt.apply(change), change);
       const later = squadChange({ ...state, carried: true });
       assert.equal(dt.apply(later), later, "a later change of the same placement too");
-      assert.equal(logs.filter((l) => l === "default-task: sq_wizard left as placed (rule first is off in this world)").length, 1);
+      assert.equal(logs.filter((l) => l === "default-task: sq_wizard left as placed (no recorded order, and no rule finds one)").length, 1);
     }
   });
   it("the name rule still applies", () => {

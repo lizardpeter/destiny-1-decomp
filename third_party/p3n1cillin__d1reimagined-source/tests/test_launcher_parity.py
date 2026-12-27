@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Inventory source-declared launcher contracts without importing or starting a launcher."""
 import ast
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -177,6 +181,22 @@ class Parity(unittest.TestCase):
         self.assertTrue(enum_errors(args[0].replace('["", "contained", "lab"]', '["", "contained", "lab", "fixture-only"]'), *args[1:]))
         self.assertTrue(enum_errors(*args[:2], args[2].replace("D1_LINUX_NET:-auto", "D1_FIXTURE_NET:-auto"), args[3]))
 
+    def test_start_over_offers_the_same_guardians_everywhere(self):
+        import re as _re
+        bridge = _re.search(r'^GUARDIANS = \((.*?)\)', read("linux/d1_ui_bridge.py"), _re.M)[1]
+        unix = set(_re.findall(r'"([^"]+)"', bridge))
+        self.assertEqual(unix, {"this-pc", "ours", "test"})
+        cpp = read("tools/launcher/src/ui_bridge.cpp")
+        self.assertEqual(set(_re.findall(r'to != "([^"]+)"', cpp)), unix, "Windows")
+        ts = _re.search(r'export type GuardianServer = (.*?);', read("tools/launcher/ui/src/bridge/messages.ts"))[1]
+        self.assertEqual(set(_re.findall(r'"([^"]+)"', ts)), unix, "the Servers page")
+        page = read("tools/launcher/ui/src/screens/ServersScreen.tsx")
+        self.assertEqual(set(_re.findall(r'\{ value: "([^"]+)", label: "My Guardian', page)), unix)
+        qt = read("linux/d1-launcher.py").split("def fill_guardian_choice", 1)[1].split("def ", 1)[0]
+        self.assertEqual(set(_re.findall(r'\("([\w-]+)", "[^"]+"\)', qt)), unix, "the Linux and macOS settings window")
+        imgui = read("tools/launcher/src/destiny_settings.cpp")
+        self.assertEqual(len(_re.findall(r'offer\("##startover', imgui)), len(unix), "the Windows settings screen")
+
     def test_shared_actions_and_options(self):
         src = read("linux/d1_ui_bridge.py")
         unix = unix_contract(src)
@@ -210,23 +230,42 @@ class Parity(unittest.TestCase):
         self.assertEqual(mac - linux, set())
         self.assertIn("D1_LAUNCHER_TOWER_NPCS", mac)
         self.assertIn('self.script_cmd("items-env")', ui)
-        for path, reads_tower in (("linux/d1-linux.sh", True), ("macos/d1-mac.sh", False)):
-            shell = read(path)
-            self.assertEqual(bool(re.search(r"\$\{D1_LAUNCHER_TOWER_NPCS[:}]", shell)), reads_tower)
+        for path in ("linux/d1-linux.sh", "macos/d1-mac.sh"):
+            for knob in ("D1_LAUNCHER_TOWER_NPCS", "D1_LAUNCHER_FPS60", "D1_LAUNCHER_WIDTH", "D1_LAUNCHER_HEIGHT"):
+                self.assertRegex(read(path), rf"\$\{{{knob}[:}}]", path)
 
     def test_unix_servers_get_the_games_packages(self):
         for path in ("linux/d1-linux.sh", "macos/d1-mac.sh"):
             with self.subTest(path=path):
                 shell = read(path)
-                self.assertIn('export D1_PKGDIR="$D1_UPDATE/packages"', shell)
-                self.assertIn('export D1_PKGDIR="$D1_GAME/packages"', shell)
+                self.assertEqual(shell.count('"$(package_dirs)"'), 2)  # the servers and the item manager
                 self.assertIn("export D1_ORACLE=", shell)
+        self.assertRegex(read("tools/ps4_setup/Start-D1ContainedBoot.ps1"),
+                         r"dumpInfo\.Base.*\$dumpInfo\.Update[^\n]*\n[^\n]*'packages'[^\n]*\n[^\n]*D1_PKGDIR")
+
+    @unittest.skipIf(os.name == "nt", "the scripts' own systems")
+    def test_a_split_dump_gives_the_base_and_the_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp) / "CUSA 1"
+            (game / "packages").mkdir(parents=True)
+            for path in ("linux/d1-linux.sh", "macos/d1-mac.sh"):
+                body = re.search(r"^package_dirs\(\) \{.*?^\}", read(path), re.M | re.S).group(0)
+                def ask(more=""):
+                    return subprocess.run(["bash", "-euc", body + "\npackage_dirs"], capture_output=True, text=True, check=True,
+                                          env={**os.environ, "D1_GAME": str(game), "D1_UPDATE": f"{game}-UPDATE{more}"}).stdout
+                self.assertEqual(ask(), f"{game}/packages", path)
+                (Path(f"{game}-UPDATE") / "packages").mkdir(parents=True)
+                self.assertEqual(ask(), f"{game}/packages:{game}-UPDATE/packages", path)
+                Path(f"{game}-UPDATE").rename(f"{game}-UPDATE:2")
+                self.assertEqual(ask(":2"), f"{game}-UPDATE:2/packages", path)
+                Path(f"{game}-UPDATE:2").rename(f"{game}-UPDATE")
+                shutil.rmtree(f"{game}-UPDATE")
 
     def test_platform_entrypoints(self):
         linux = unix_commands(read("linux/d1-linux.sh"))
         mac = unix_commands(read("macos/d1-mac.sh"))
         self.assertTrue(linux & mac)
-        self.assertEqual(linux - mac, {"items-env"}, "Linux-only shell commands")
+        self.assertEqual(linux - mac, set(), "Linux-only shell commands")
         self.assertEqual(mac - linux, {"tune"}, "macOS-only shell commands")
         win = set(re.findall(r'_wcsicmp\(argv\[i\], L"(--[\w-]+)"', read("tools/launcher/src/destiny_main.cpp")))
         self.assertEqual(win, set("--report --dry-run --snapshot --terms --size --scale --orbit --mission1 --tower --activity --test".split()), "Review new or removed Windows-only command-line options")

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Opt-in native smoke test: the embedded production React bundle must execute in WebView2 and

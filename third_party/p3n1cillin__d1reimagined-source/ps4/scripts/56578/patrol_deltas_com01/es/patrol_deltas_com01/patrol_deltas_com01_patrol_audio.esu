@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_deltas_com01\patrol_deltas_com01_patrol_audio.esu
+#
+# Who speaks when a mission is taken: the mentor of the class of the player who took it, or for a scan mission the one who asks
+# for it. Without one the lines have no speaker and are silent; with the three mentors there the last one made spoke to
+# everybody (seen: Ikora, to a Hunter), so one is there at a time. Ours: a fireteam hears the mentor of who took it, and a class
+# the host does not know gets the Hunter's; that a scan mission's lines are said by its faction's row is read from the rows' names.
+# Not written: announcer_hunter_hiveship.
+
+object announcer_titan
+object announcer_hunter
+object announcer_warlock
+object announcer_cryptarch
+object announcer_do
+object announcer_fwc
+object announcer_nm
+object announcer_shader
+object announcer_ship
+object announcer_weapons
+int speaker = -1  # who is there, by the list above
+
+def speak(who):
+    if who != speaker:
+        if speaker == 0:
+            announcer_titan.delete_object()
+        if speaker == 1:
+            announcer_hunter.delete_object()
+        if speaker == 2:
+            announcer_warlock.delete_object()
+        if speaker == 3:
+            announcer_cryptarch.delete_object()
+        if speaker == 4:
+            announcer_do.delete_object()
+        if speaker == 5:
+            announcer_fwc.delete_object()
+        if speaker == 6:
+            announcer_nm.delete_object()
+        if speaker == 7:
+            announcer_shader.delete_object()
+        if speaker == 8:
+            announcer_ship.delete_object()
+        if speaker == 9:
+            announcer_weapons.delete_object()
+        if who == 0:
+            announcer_titan.create()
+        if who == 1:
+            announcer_hunter.create()
+        if who == 2:
+            announcer_warlock.create()
+        if who == 3:
+            announcer_cryptarch.create()
+        if who == 4:
+            announcer_do.create()
+        if who == 5:
+            announcer_fwc.create()
+        if who == 6:
+            announcer_nm.create()
+        if who == 7:
+            announcer_shader.create()
+        if who == 8:
+            announcer_ship.create()
+        if who == 9:
+            announcer_weapons.create()
+        speaker = who
+
+def speak_to(player_class):
+    if player_class == 0 or player_class == 2:
+        speak(player_class)
+    else:
+        speak(1)

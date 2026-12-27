@@ -8,13 +8,13 @@
 # dialogue rows of the audio bundle (seq_dialog_hellmouth_intro and the transition into the Upper
 # Citadel), which are not written. What the phase does beyond starting the mission is not in the
 # rows and not observed: it ends at once.
-
-
+encounter_handle bundle_26f3186d
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_26f3186d.open_recorded_1()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)

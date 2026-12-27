@@ -103,9 +103,11 @@ of it assist waits (20 s each) where a player would be the real wait.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen
   standing does not hang a phase). Ours.
 - 3 s: the pause before the last phase completes the activity. Ours.
+- Half health: when the witch leaves at her first appearance. Open value, ours.
 - The doors: `o_auto_door02` opens at the scan-code volume or after 60 s; `o_basement_door01`,
   opens when the last Dome C squad is down, or 180 s after it is placed; `o_dome_hive_gate01` and
-  `o_arena_door01/02` open at the start. Stand-ins: neither the times nor which door stands where is in any row or source we have.
+  `o_arena_door01/02` stand shut until `phase05` starts, as one run of the live capture shows them (0.7 for the arena doors).
+  The other two are stand-ins: neither their times nor which door stands where is in any row or source we have.
 - `end_game(30)`: follows the #506 scripts' usage, unverified.
 - Test budgets (assist 20 s, 7200 s limit) are ours.
 - The order of the squads within a phase and which squads belong to which phase: ours (the rows say neither).
@@ -116,7 +118,7 @@ of it assist waits (20 s each) where a player would be the real wait.
 
 - The Fallen dropships' flight (pilots, enter and exit control-point sets): the drop squads are placed
   directly. The lasers' and blocking grids' behaviour beyond standing until the ground floor is clear.
-- The squad groups (`sqg_*`: the rows list no children), the AI objectives (`obj_*` rows), the firing areas,
+- The squad groups (`sqg_*`: the rows list no children), the AI objectives (`obj_*` rows) but `obj_witch_battle` of the boss rounds, the firing areas,
   the kill volumes and the Ghost prefabs (`pf_strike_ghost01`, `pf_strike_ghost02`).
 - The flame sequences and their nav points, the fog horn and laugh cues, the reinforcement timer, the dialogue
   prefab (`pf_md_020_30`), the dialogue-volume triggers of the audio bundle.
@@ -149,3 +151,39 @@ The objectives of phase01 and phase04 that end at a place have a console each (r
 `pf_strike_ghost02` in the Hive dome) whose object carries the identifier of the objective's own object. The script offers it
 with the objective, and the scan finishes it. A stand-in (ours), so neither step is a
 dead end: once the place is reached, the scan is waited on for 45 s at most. Nothing finishes before the place or the scan.
+
+## The wait on a squad (ours)
+
+**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `cosmo_portal_2_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
+- A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap of its own, but the wait on every ordinary squad (never a boss, a tank or a named mini-boss, nor a one-member squad of a last fight that was reported alive) also goes on once nothing in the fight of its script has changed for 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party is in the area with nobody down, also when the squad was never reported alive; so a stuck or unreachable enemy cannot hold the mission, and a fight left alone for that long goes on too (ours).
+- A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `cosmo_portal_2: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. No squad is carried on until the client has reported at least one squad alive in this world (`reports_flowing()`); until then every wait holds and one line per 60 s says "no squad report from the game yet in this world: waits hold".
+- Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end unless it is written as squads_spent() (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (a last wait written as squads_spent() is not one of these) (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).
+- Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk, cloud or harvester; a name with pike, tank, cyclops, minion or anchor never is (bar a harvester), nor is a boss that is not a skiff; a name with cloud always is). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
+- Open, not seen: a squad re-placed after a hard wipe at the same count may not be re-reported by the client; a never-carried squad would then hold.
+- Open, not changed: footage of the original shows a mission-end countdown of about 30 s after the complete banner (one observation); ours waits 3 s before set_activity_complete().
+- Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss and transport rules and the carry-on itself are open values of ours. No clock ends a fight in which something still happens; the 180 s idle release above is the one time limit on a squad. A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.
+
+## A party already past the spot (ours)
+
+Ours: phases 1, 4 ended on a spot on the way out. That wait now also ends when the client reports a later area past the spot (the host says which area bundles are active), so a party that ran or fell past the spot is not held. Offline results only: nothing here says how it plays in game.
+
+## A fight already left behind (ours)
+
+Ours: in phases 2, 3, 4 a wait on a fight, console or flag of an area also ends once every player has been in a later area, one the mission has not used before: the area's own scripts stop running when no player is left there, so the wait could never end. In a fireteam the fight goes on while one player has not been further, and its area's scripts keep running. A squad left behind is not removed. Not covered: bosses, hard-wipe rooms, ways the script itself keeps shut. Offline results only: nothing here says how it plays in game.
+
+## Opening orders taken from a recording of the original
+
+Written by `tools/script-host/tools/strike-gen/recorded.mjs`. This replaces anything above that calls these rows not written. The
+rows and their opening are recorded; the phase or step they are given in is ours. None is closed again: a door the original shuts
+again later stays open, as an open door blocks nothing. Recorded rows that are not ordered, and why: `recorded_data.mjs`
+(`LEFT_OUT`). In all worlds: 90 rows are written this way, in 35 worlds; of 1038 recorded rows, 447 are ordered by a script and 591 are left out.
+
+- after `obj_r1_s2_strike2_phase04_m2.announce()` in `phase04`: `o_device_control_invisible`
+
+## Volume switches taken from a recording of the original
+
+Kill, damage and respawn zones (trigger groups), written by `tools/script-host/tools/strike-gen/recorded.mjs`, each with its
+volume. The switch is recorded; the moment of ours that stands for it is ours. The host sends the volume in every activity
+once its row settings are wanted (`D1_AH_SCRIPTS_HOP_ONS`).
+
+- after `enc_dome_hive_portal2.begin_boss()` in phase 7: on `tg_strike_boss`

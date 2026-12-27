@@ -3,11 +3,13 @@
 #
 # es\raid_epiphany\raid_epiphany\raid_epiphany_mission2.esp
 #
-# Phase 2, platforming_phase: the Hive ship jumps. The phase row has no rows
-# of its own, so it only runs the canal encounter and ends when the party has
-# gone through the canal door (pm_encounter_complete is the encounter's).
+# Phase 2, platforming_phase: the Hive ships. The phase row has no rows of its own; it
+# is over when the first of the party stands above the lift at the canal's end, at the
+# way to the Totems. Whoever dies here comes back by himself, at the first dock (no
+# @hard_wipe(), and no spawn points of their own: as in the one run of the original seen).
 
 encounter_handle raid_epiphany_platforming
+encounter_handle raid_epiphany_control
 
 script init(): pass
 
@@ -15,5 +17,6 @@ script complete(): pass
 
 script main():
     raid_epiphany_platforming.begin()
-    sleep_until(raid_epiphany_platforming.cleared())
-    sleep_until(raid_epiphany_platforming.pm_encounter_complete.test_any_inside())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(raid_epiphany_platforming.is_crossed() or raid_epiphany_control.entered(), 0.25)
+    raid_epiphany_platforming.finish()

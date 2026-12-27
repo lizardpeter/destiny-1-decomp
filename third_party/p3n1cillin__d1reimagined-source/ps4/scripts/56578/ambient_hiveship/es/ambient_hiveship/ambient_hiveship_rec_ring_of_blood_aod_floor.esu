@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_hiveship\ambient_hiveship_rec_ring_of_blood_aod_floor.esu
+#
+# The rows ring_of_blood_aod_floor.* that are written only to be switched.
+trigger_volume remove_fire_debuff_volume
+trigger_group remove_fire_debuff_toggle bind(remove_fire_debuff_volume)
+trigger_volume safe_area_back_volume
+trigger_group safe_area_back_toggle bind(safe_area_back_volume)
+trigger_volume safe_area_left_volume
+trigger_group safe_area_left_toggle bind(safe_area_left_volume)
+trigger_volume safe_area_right_volume
+trigger_group safe_area_right_toggle bind(safe_area_right_volume)
+trigger_volume safe_area_middle_volume
+trigger_group safe_area_middle_toggle bind(safe_area_middle_volume)
+trigger_volume safe_area_bottom_volume
+trigger_group safe_area_bottom_toggle bind(safe_area_bottom_volume)

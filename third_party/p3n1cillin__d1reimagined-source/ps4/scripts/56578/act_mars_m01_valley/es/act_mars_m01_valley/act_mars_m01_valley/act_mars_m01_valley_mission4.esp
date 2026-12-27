@@ -16,6 +16,7 @@
 act_mars_m01_valley_goto_nav sp_objective_goto
 act_mars_m01_valley_objective_nav sp_objective_console
 encounter_handle enc_checkpoint_m01
+encounter_handle bundle_11b7a83e  # recorded sequences
 
 script init(): pass
 
@@ -23,6 +24,7 @@ script complete(): pass
 
 script main():
     sp_objective_goto.announce()
+    enc_plains_m01.order_garage_door()  # the live capture's second order, as this objective comes up
     sleep_until(sp_objective_goto.reached())
     sp_objective_goto.finish()
     sp_objective_console.announce()
@@ -31,3 +33,10 @@ script main():
     sleep_until(enc_checkpoint_m01.console_used())
     enc_checkpoint_m01.console_disarm()
     sp_objective_console.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_goto.seq_is_done())
+    bundle_11b7a83e.seq_dialog_checkpoint_console.cue_start()
+# end of recorded sequences

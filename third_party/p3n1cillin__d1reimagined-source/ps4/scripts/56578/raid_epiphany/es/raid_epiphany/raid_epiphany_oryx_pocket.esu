@@ -3,14 +3,22 @@
 #
 # es\raid_epiphany\raid_epiphany_oryx_pocket.esu
 #
-# The pocket dimension the Blight pulls the party into at half health (rows
-# oryx.pocket_dimension.*): the veil, the teleporters and their destinations,
-# the Shade of Oryx's squad (sq_oryx_incarnation) and the monitors inside and
-# outside. Our name for it.
+# Oryx' other world (rows oryx.pocket_dimension.*): the dome he puts up in the arena, the room under
+# it where one of the party after the other finds himself, and the Shade of Oryx in there. With the
+# Shade dead the dome goes and everybody is back. Our name for the class.
+#
+# The Shade comes at them from one place of the veil to another, five times, and only then fights
+# them on the floor, until his own behaviour says that he has "escaped"; then he does it all again.
+#
+# From one run of the original (one run is an example, it was up twice): the rows, their order, the
+# seconds (open values), the temperament, the Shade's channel. How long the party has for him is not
+# known: he was dead in time both times, and here they have as long as they need. Rows that stayed
+# empty in it are left out: ho_player_teleport, of_player_teleport.
 
 objective obj_incarnation
 squad sq_oryx_incarnation
 squad_member sq_oryx_incarnation__boss
+action_point veil_attack_points
 object o_veil
 object o_teleporter_source
 object o_player_teleport_action
@@ -18,26 +26,138 @@ static_array<object, 10> o_destination
 static_array<object, 3> o_player_teleport_destination
 static_array<object, 3> o_player_teleport_return_destination
 static_array<object, 14> o_ai_blocker
+trigger_volume tv_pocket_dimension
 player_monitor pm_pocket_dimension
 player_monitor pm_outside_pocket
+object_filter of_all_players
+object_filter of_outside_pocket
+object_filter of_darkened_soul
+object_filter of_close_pocket_dimension
+object_filter of_player_teleport_return
+hop_on ho_waypoint_outside_pocket
+hop_on ho_darkened_soul
+hop_on ho_close_dimension
+hop_on ho_player_teleport_return
+hop_on ho_restore_regen
+incident_listener feed
+bool shade_fell = false
+# A lost report must not hang the fight: both maxima are ours and only safety nets. The floor is a fight, so its
+# maximum is far longer than the Shade lived in the run seen; past it he only goes behind the veil again.
+int report_at_most = 30
+int floor_at_most = 120
+# Ours: the Shade counts as beaten only once the client counted his squad above 0 since his latest placement (the client's
+# first report of a member is always alive). Not counted in time, he is placed again.
+int seen_within = 60
+raid_epiphany_patience patience
+raid_epiphany_patience appearing
 
-def open():
+command_script cs_out_of_the_veil(where):
+    point_targeted_ability("teleport", "command_script", veil_attack_points, where)
+
+# The room is there from the start.
+def build():
     sq_oryx_incarnation.set_objective(obj_incarnation)
-    for blocker in o_ai_blocker:
-        blocker.create()
+    of_all_players.add_all_players()
+    for of_inside in [of_darkened_soul, of_close_pocket_dimension, of_player_teleport_return]:
+        of_inside.add_all_players()
+        of_inside.keep_in(tv_pocket_dimension)
+    ho_darkened_soul.set_filter(of_darkened_soul)
+    ho_waypoint_outside_pocket.set_filter(of_outside_pocket)
     o_veil.create()
     o_teleporter_source.create()
-    for dest in o_destination:
-        dest.create()
-    for dest in o_player_teleport_destination:
-        dest.create()
-    o_player_teleport_action.create()
+    o_teleporter_source.snap_device_position(0)
+    for i in range(0, 10):
+        o_destination[i].create()
+    for i in range(0, 3):
+        o_player_teleport_destination[i].create()
+        o_player_teleport_return_destination[i].create()
+    for i in range(0, 14):
+        o_ai_blocker[i].create()
+
+# What those who are not inside have a marker over.
+def marks(thing):
+    of_outside_pocket.add(thing)
+
+def raise_the_dome():
+    o_teleporter_source.snap_device_position(1)
+
+# The way in is open.
+def begin():
+    shade_fell = false
+    ho_player_teleport_return.clear_filter()
+    ho_close_dimension.clear_filter()
+    comes()                                    # (before anything asks after him)
+    sc_taken_in.restart()
+    sc_shade.restart()
+    sc_shade_falls.restart()
+
+def shade_is_dead():
+    return shade_fell
+
+# One of those who are still outside at a time; the client says which.
+script sc_taken_in():
+    while true:
+        o_player_teleport_action.create()
+        sleep(8)                               # open value
+        sleep_until(pm_outside_pocket.test_any_inside(), 0.5)
+        o_player_teleport_action.delete_object()
+
+script sc_shade():
+    while true:
+        for i in range(0, 5):
+            sq_oryx_incarnation__boss.execute(cs_out_of_the_veil(mathlib.random_int_inclusive(0, 7)))
+            sleep(1)
+            patience.allow(report_at_most)
+            sleep_until(not is_at_it() or patience.is_up(), 0.25)
+        sq_oryx_incarnation.deactivate_temperament("0x64AFD684")
+        sq_oryx_incarnation.set_task(1)
+        patience.allow(floor_at_most)
+        sleep_until(sq_oryx_incarnation__boss.event_has_come("escaped") or patience.is_up(), 0.25)
+        sleep(4)                               # open value
+        behind_the_veil()
+
+def behind_the_veil():
+    sq_oryx_incarnation.set_task(0)
+    sq_oryx_incarnation.activate_temperament("0x64AFD684")
+    sq_oryx_incarnation__boss.listen_for_event("escaped")
+
+def is_at_it():
+    return sq_oryx_incarnation__boss.get_command_script_state() == e_command_script_state.executing
+
+# The same each time. The squad's own place() drops what was_reported_alive() knew of the Shade before him, and remove() makes
+# place() put up a new one even where the host still takes the last one to stand.
+def comes():
+    sq_oryx_incarnation__boss.set_channel_scalar("boss_phase", 3)
+    behind_the_veil()
     sq_oryx_incarnation.place()
+    sq_oryx_incarnation__boss.remove()
+    sq_oryx_incarnation__boss.place()
 
-def shade_dead():
-    return not sq_oryx_incarnation__boss.is_alive()
+script sc_shade_falls():
+    while not sq_oryx_incarnation.was_reported_alive():
+        appearing.allow(seen_within)
+        sleep_until(sq_oryx_incarnation.was_reported_alive() or appearing.is_up(), 0.25)
+        if not sq_oryx_incarnation.was_reported_alive():
+            comes()
+    sleep_until(not sq_oryx_incarnation__boss.is_alive(), 0.25)
+    shade_fell = true
+    sc_shade.kill()
+    sc_taken_in.kill()
 
+# Everybody comes back out.
 def close():
-    for dest in o_player_teleport_return_destination:
-        dest.create()
-    o_veil.delete_object()
+    o_player_teleport_action.delete_object()
+    o_teleporter_source.snap_device_position(0)
+    ho_close_dimension.set_filter(of_close_pocket_dimension)
+    feed.announce("0x9476F1BC")
+    sc_back.restart()
+
+script sc_back():
+    sleep(1)                                   # open value
+    ho_player_teleport_return.set_filter(of_player_teleport_return)
+    sleep(0.9)                                 # open value
+    ho_restore_regen.set_filter(of_all_players)
+
+def is_over():
+    ho_restore_regen.clear_filter()
+    feed.announce("0x683DDEF8")

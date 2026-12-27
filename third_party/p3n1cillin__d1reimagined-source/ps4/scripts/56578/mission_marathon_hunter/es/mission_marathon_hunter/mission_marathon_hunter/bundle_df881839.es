@@ -111,7 +111,7 @@ def squad_gone(sq):
     if sq == sq_final_anchors02:
         return cw_5.gone(sq_final_anchors02, "sq_final_anchors02", false, "")
     if sq == sq_final_anchor_cloud01:
-        return cw_6.gone(sq_final_anchor_cloud01, "sq_final_anchor_cloud01", false, "")
+        return cw_6.skip("sq_final_anchor_cloud01")
     if sq == sq_final_tevis_ambush02a:
         return cw_7.gone(sq_final_tevis_ambush02a, "sq_final_tevis_ambush02a", false, "")
     if sq == sq_final_tevis_ambush02b:
@@ -144,7 +144,6 @@ script carry_clock():
         held = cw_1.observe(sq_final_tevis_ambush01b, "sq_final_tevis_ambush01b", false, "") or held
         held = cw_4.observe(sq_final_anchors01, "sq_final_anchors01", false, "") or held
         held = cw_5.observe(sq_final_anchors02, "sq_final_anchors02", false, "") or held
-        held = cw_6.observe(sq_final_anchor_cloud01, "sq_final_anchor_cloud01", false, "") or held
         held = cw_7.observe(sq_final_tevis_ambush02a, "sq_final_tevis_ambush02a", false, "") or held
         held = cw_8.observe(sq_final_tevis_ambush02b, "sq_final_tevis_ambush02b", false, "") or held
         held = cw_11.observe(sq_final_tevis_ambush03, "sq_final_tevis_ambush03", true, "in the last fight of this world, before its end") or held
@@ -157,6 +156,91 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_marathon_hunter: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_4.pending() or cw_5.pending() or cw_7.pending() or cw_8.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending():
+            if idle_after([sq_final_tevis_ambush01a, sq_final_tevis_ambush01b, sq_final_anchors01, sq_final_anchors02, sq_final_tevis_ambush02a, sq_final_tevis_ambush02b, sq_final_tevis_ambush03, sq_final_anchors03_right, sq_final_anchors03_mid, sq_final_anchors03_left, sq_final_anchors04], []) > 0:
+                cw_0.give_up("sq_final_tevis_ambush01a", sq_final_tevis_ambush01a, false)
+                cw_1.give_up("sq_final_tevis_ambush01b", sq_final_tevis_ambush01b, false)
+                cw_4.give_up("sq_final_anchors01", sq_final_anchors01, false)
+                cw_5.give_up("sq_final_anchors02", sq_final_anchors02, false)
+                cw_7.give_up("sq_final_tevis_ambush02a", sq_final_tevis_ambush02a, true)
+                cw_8.give_up("sq_final_tevis_ambush02b", sq_final_tevis_ambush02b, false)
+                cw_11.give_up("sq_final_tevis_ambush03", sq_final_tevis_ambush03, false)
+                cw_12.give_up("sq_final_anchors03_right", sq_final_anchors03_right, false)
+                cw_13.give_up("sq_final_anchors03_mid", sq_final_anchors03_mid, false)
+                cw_14.give_up("sq_final_anchors03_left", sq_final_anchors03_left, false)
+                cw_15.give_up("sq_final_anchors04", sq_final_anchors04, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_final_tevis_ambush02a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_final_anchors04:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_final_tevis_ambush01a:
+        return cw_0.still_for()
+    if sq == sq_final_tevis_ambush01b:
+        return cw_1.still_for()
+    if sq == sq_final_anchors01:
+        return cw_4.still_for()
+    if sq == sq_final_anchors02:
+        return cw_5.still_for()
+    if sq == sq_final_tevis_ambush02a:
+        return cw_7.still_for()
+    if sq == sq_final_tevis_ambush02b:
+        return cw_8.still_for()
+    if sq == sq_final_tevis_ambush03:
+        return cw_11.still_for()
+    if sq == sq_final_anchors03_right:
+        return cw_12.still_for()
+    if sq == sq_final_anchors03_mid:
+        return cw_13.still_for()
+    if sq == sq_final_anchors03_left:
+        return cw_14.still_for()
+    if sq == sq_final_anchors04:
+        return cw_15.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:

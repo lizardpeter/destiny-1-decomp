@@ -62,12 +62,18 @@ export const spec = {
       short: "the airfield (the start)",
       comment: `the start (inferred from the name: the airfield is the first place and its slice set holds the first two encounters), so once the party is ready the activity goes live here. One objective, track_shade_objective (no trigger of its own; its rows carry no phase prefix, so placing it in this phase is ours). The two airfield encounters of the other bundle (${AIR}), a and b, are fought one after the other as it starts (ours); it is done once the phase's trigger base_trigger, bound to the phase's location base, has fired (inferred from the names; trigger firing is never on the wire, so in game this wait would stall if the trigger never fires).`,
       objectives: [],
-      instances: [obj("track_shade_objective")],
+      instances: [obj("track_shade_objective"), ["device", "base_door_device"], ["device", "base_transition_door_device"], ["device", "arena_door_device"]],
       decls: [["location", "base"], ["player_trigger", "base_trigger"]],
       userImport: ["base_trigger.import_only_bind(base)"],
       encs: [AIR],
       body: `${READY}
 track_shade_objective.announce()
+# device rows of the phase bundle (sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1)
+base_door_device.set_device_position(1)  # one run of the live capture creates it at 1 as the party arrives
+# one run of the live capture opens it just after the party reaches the base; where that trigger lies is not known, so it opens as the start phase begins
+arena_door_device.set_device_position(1)
+# one run of the live capture creates it at 1 as the party reaches the base; here it comes as the start phase begins, so the door is never in the way (inferred)
+base_transition_door_device.set_device_position(1)
 ${AIR}.begin_a()
 sleep_until(${AIR}.a_cleared())
 ${AIR}.begin_b()
@@ -79,12 +85,14 @@ track_shade_objective.finish()`,
       name: "base_entrance_phase",
       region: "base",
       short: "kill the Taken at the base entrance",
-      comment: `the base entrance (inferred from the name). One objective, kill_taken_objective (no trigger of its own; its rows carry no phase prefix, so placing it in this phase is ours). The base bundle's (${BASE}) encounter d is placed as the phase begins and encounter c (the wizards, shadow, psions, centurion and the polyps) when its own trigger is crossed, in the order from one live capture (51539): d right after the base trigger, then c (placed when the client reports encounter_c_trigger, a row of this bundle); the capture has the arena trigger after both); the phase's arena trigger (arena_trigger, bound to arena_volume) is then waited on, and the objective is done once the arena trigger is crossed and both encounters are dead (ours). The arena door device and the dialogue sequences are not written.`,
+      comment: `the base entrance (inferred from the name). One objective, kill_taken_objective (no trigger of its own; its rows carry no phase prefix, so placing it in this phase is ours). The base bundle's (${BASE}) encounter d is placed as the phase begins and encounter c (the wizards, shadow, psions, centurion and the polyps) when its own trigger is crossed, in the order from one live capture (51539): d right after the base trigger, then c (placed when the client reports encounter_c_trigger, a row of this bundle); the capture has the arena trigger after both); the phase's arena trigger (arena_trigger, bound to arena_volume) is then waited on, and the objective is done once the arena trigger is crossed and both encounters are dead (ours). The arena door device is opened as the phase starts (one run of the live capture). The dialogue sequences are not written.`,
       objectives: [],
-      instances: [obj("kill_taken_objective")],
+      instances: [obj("kill_taken_objective"), ["device", "base_transition_door_device"], ["device", "arena_door_device"]],
       decls: [["trigger_volume", "arena_volume"], ["player_trigger", "arena_trigger"]],
       encs: [BASE],
       body: `kill_taken_objective.announce()
+base_transition_door_device.set_device_position(1)  # again, for a start at this phase
+arena_door_device.set_device_position(1)  # again, for a start at this phase
 ${BASE}.begin_d()
 ${BASE}.begin_c()
 sleep_until(arena_trigger.is_triggered())
@@ -99,12 +107,14 @@ kill_taken_objective.finish()`,
       outro: true,
       comment: `the boss (inferred from the name; it is placed last). One objective, kill_shade_objective (no trigger of its own; its rows carry no phase prefix, so placing it in this phase is ours). The lure object is created and the phase's lure trigger (lure_trigger, bound to lure_volume) is waited on (inferred from the names), then the base bundle's (${BASE}) boss fight is run (the mines, vents, darkness pools and shade spawner, the boss with its minions and the three waves); the objective is done once the boss squad is dead (ours). The activity is then completed, and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified). The quarantine and dummy volumes are not written.`,
       objectives: [],
-      instances: [obj("kill_shade_objective")],
+      instances: [obj("kill_shade_objective"), ["device", "arena_door_device"]],
       decls: [["object", "lure_object"], ["trigger_volume", "lure_volume"], ["player_trigger", "lure_trigger"]],
       encs: [BASE],
       body: `kill_shade_objective.announce()
 lure_object.create()
 sleep_until(lure_trigger.is_triggered())
+arena_door_device.set_device_position(1)  # again, for a start at this phase
+# One run of the live capture shuts the arena door again here; not written, so that nobody is shut out.
 ${BASE}.begin_boss()
 sleep_until(${BASE}.boss_cleared())
 kill_shade_objective.finish()
@@ -127,6 +137,9 @@ set_activity_complete()`,
     {
       bundle: BASE,
       id: 0x6bb0c6e1,
+      // in `after`: a position order in a body would switch the squad arming off for the whole world (build.mjs)
+      after: `def end_fx():
+    taken_fx_object.set_device_position(0)  # one recording`,
       header: `The base: the bundle 0x6bb0c6e1 (slice set 8; no name found for it). The order of its encounters in the script (d, then c, then the boss) is from one live capture (51539). Written: encounter c (two wizard squads, the shadow squad, two psion squads, the centurion squad, the four polyps and the encounter's own polyp, its trigger with its volume), encounter d (primary, anchor and secondary squads and the spawn owner), and the boss (the boss squad, its minions, the three waves, the quest, shadow, turret and ammo owner squads, the mines, the thermal vents, the darkness pools and the shade spawner). The order of the encounters (d, c, then the boss), the waves one after the other and what is placed with the boss are ours (inferred from the names). Not written: the floor toggles and volumes, the boss's teleport points and performance, the hop-on and its filter, the firing areas and influencer sets, the squad groups, the utility rows and the objectives: nothing says what places them.`,
       body(e) {
         e.trig("encounter_c_trigger:encounter_c_trigger_volume");
@@ -186,6 +199,7 @@ ${fight("boss_wave_2_squads")}
 ${fight("boss_wave_3_squads", "boss_quest_squad")}
     sleep_until(${e.D("boss_squad", "boss_shadow_squad", "boss_minion_squads")})
     boss_done = true
+    end_fx()  # one recording: as the boss objective ends
 
 def boss_cleared():
     return boss_done`;

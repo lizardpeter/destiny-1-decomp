@@ -27,8 +27,6 @@ else:
 # The kick still came with the timeout off (23:55): it is the in-world state's prerequisite 1 failing with reason
 # 0x12 (0x792CD0 loops the prerequisites, 0x792ED0 checks one: 0 pass, 1 pending, else fail, reason in [rcx]).
 # Hook that one call (0x792D32) so a failure whose reason is 0x12 (inactivity) counts as a pass.
-import ctypes
-from ctypes import wintypes as wt
 SITE, TARGET, TRAMP = 0x792D32, 0x792ED0, 0x18D4320  # 56578 eboot address, unverified
 CAVE = bytes.fromhex('4883ec0849bbd02e790000005a5a41ffd34883c40883f801740d85c0740941833c2412750231c0c3')
 site = base + SITE
@@ -37,10 +35,7 @@ dest = site + 5 + struct.unpack('<i', cur[1:])[0]
 if cur[0] == 0xE8 and dest == base + TRAMP:
     print('no-afk: prerequisite hook already in')
 elif cur[0] == 0xE8 and dest == base + TARGET:
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.VirtualAllocEx.restype = ctypes.c_void_p
-    k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
-    mem = k32.VirtualAllocEx(p.h, None, 0x1000, 0x3000, 0x40)
+    mem = p.alloc(0x1000, code=True)
     c = bytearray(CAVE)
     i = c.index(b'\x5a\x5a') - 6
     c[i:i + 8] = struct.pack('<Q', base + TARGET)

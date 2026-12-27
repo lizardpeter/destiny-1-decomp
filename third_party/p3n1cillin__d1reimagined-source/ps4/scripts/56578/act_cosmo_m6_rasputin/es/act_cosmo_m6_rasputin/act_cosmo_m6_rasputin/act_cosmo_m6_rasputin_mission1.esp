@@ -13,6 +13,8 @@
 act_cosmo_m6_rasputin_goto_nav sp_objective_goto
 encounter_handle bundle_51f665ba
 encounter_handle bundle_6071a5f0
+encounter_handle bundle_bc9a36c7
+encounter_handle bundle_ef78ad7a  # recorded sequences
 
 script init(): pass
 
@@ -24,5 +26,30 @@ script main():
     sp_objective_goto.announce()
     bundle_51f665ba.place_tank()
     bundle_6071a5f0.place_road()
-    sleep_until(sp_objective_goto.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(sp_objective_goto.reached() or bundle_bc9a36c7.entered())
     sp_objective_goto.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_goto.seq_is_done())
+    sleep(0.8)
+    bundle_ef78ad7a.seq_dialog_delta_sea_transition.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(sp_objective_goto.seq_is_done())
+    bundle_ef78ad7a.seq_dialog_vendor_door_opened.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(sp_objective_goto.seq_is_up())
+    bundle_ef78ad7a.seq_music_delta.cue_mask(1)
+    bundle_ef78ad7a.seq_music_delta.cue_start()
+
+@startup()
+script seq_cue_4():
+    sleep_until(bundle_ef78ad7a.seq_dialog_vendor_door_opened.is_done())
+    bundle_ef78ad7a.seq_dialog_delta_intro.cue_start()
+# end of recorded sequences

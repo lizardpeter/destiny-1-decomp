@@ -13,6 +13,26 @@ const COURT = "bundle_9e35e180";
 const GUARD = "bundle_45de78dc";
 const DEF = "bundle_9e7d3c02";
 const ASL = "bundle_0c6ea3a4";
+const DECK = "bundle_02a9932b";
+const GATE = "bundle_4612a11e";
+
+// The ring floor is a prefab (rows ring_of_blood_aod_floor.*): a class of ours holds the devices the script orders.
+const FLOOR = `${W}_floor`;
+const FLOOR_CLASS = `${HDR.trim()}
+#
+# es\\${W}\\${FLOOR}.esu
+#
+# The floor of the core's ring as the bundle keeps it (rows <name>.aod_floor_base_device and .aod_floor_device[0..4]). Only these
+# devices are ordered; the fence devices are not. Our name for the class.
+
+device aod_floor_base_device
+static_array<device, 5> aod_floor_device
+
+def raise_floor():
+    aod_floor_base_device.set_device_position(1)
+    for part in aod_floor_device:
+        part.set_device_position(1)
+`;
 const LINK = "deploy_link_placement";
 const BIND = listenerBind(W, W, `${P}goto_breech`, LINK, "deploy_link");
 
@@ -36,7 +56,7 @@ export const spec = {
   phaseBundle: W,
   start: ["shroud", `${P}cinematic_landing`],
   pad: 34,
-  extraClasses: [[`${W}_cutscene`, CUTSCENE], [`${W}_interact`, INTERACT_CLASS(W, `Used by the deploy link placement of the breech (${LINK}).`, { listener: true })]],
+  extraClasses: [[`${W}_cutscene`, CUTSCENE], [FLOOR, FLOOR_CLASS], [`${W}_interact`, INTERACT_CLASS(W, `Used by the deploy link placement of the breech (${LINK}).`, { listener: true })]],
   encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and from when to when, is capture (see the README).`,
   rootComment: `The Dreadnaught (world ${W}; activity 275 and the activities that name the same world). The root starts nothing of its own: it declares the six phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the places of the first phase (${P}cinematic_landing) and the last (${P}outro) are inferred; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its other cinematics and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: shroud is slice sets 128 and 129, which share one region hash, core is 72 and breech is 8). One run of the live capture (Xbox 360, build 51539; label capture) shows the party start in slice 129 (the landing cinematic) and move 129, 128, 72, 8. The first two phases play in shroud, the disable-core phase in core and the last three in breech. The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
@@ -45,10 +65,12 @@ export const spec = {
       name: `${P}cinematic_landing`,
       region: "shroud",
       short: "the landing cinematic (inferred first)",
-      comment: `the start (inferred: the capture starts in slice 129, the landing cinematic, and the phase row holds only the cinematic and its objective row). Once the party is ready the activity goes live and the cinematic plays; the phase ends when it is done (a player watching or skipping it). What the cinematic shows is not written.`,
+      comment: `the start (inferred: the capture starts in slice 129, the landing cinematic, and the phase row holds only the cinematic and its objective row). Once the party is ready the activity goes live and the cinematic plays; the phase ends when it is done (a player watching or skipping it). What the cinematic shows is not written. One run of the live capture creates the wall door and the breech door of the deck open at the start (capture). They are device rows, sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1, like every device row here.`,
       objectives: [],
+      encs: [DECK],
       instances: [[`${W}_cutscene`, "pf_cinematic_bookend"]],
       body: `${READY}
+${DECK}.open_deck_doors()
 pf_cinematic_bookend.play()
 sleep_until(pf_cinematic_bookend.done())`,
     },
@@ -56,7 +78,7 @@ sleep_until(pf_cinematic_bookend.done())`,
       name: `${P}infiltrate_shroud`,
       region: "shroud",
       short: "goto the core, find a path",
-      comment: `the way into the shroud. The cave squads (cave1_h1_squad, cave2_h1_squad of bundle 0x9405a5b0, served from the start until slice 72 loads, capture) and the courtyard's door sentries and first summoner (bundle 0x9e35e180, served from the start until slice 8 loads, capture) are placed as the phase starts (ours). Four objective announcements in the order one run of the live capture shows: goto_core, find_path, goto_core again, then goto_core_fallback. What switches between them is not observed. Ours: find_path follows at once and is done at its own trigger; goto_core is announced again; and goto_core_fallback follows after a wait (one run of the live capture shows each fallback objective after its main one; what brings it is not observed, the phase's objective_fallback_trigger or a timer; the 60 s hold is an open value: ours) and is done at its own trigger. The phase's other trigger sets (platforms, caves, exploring, the ghost prompt) and nav points are not written.`,
+      comment: `the way into the shroud. The cave squads (cave1_h1_squad, cave2_h1_squad of bundle 0x9405a5b0, served from the start until slice 72 loads, capture) and the courtyard's door sentries and first summoner (bundle 0x9e35e180, served from the start until slice 8 loads, capture) are placed as the phase starts (ours). Four objective announcements in the order one run of the live capture shows: goto_core, find_path, goto_core again, then goto_core_fallback. What switches between them is not observed. Ours: find_path follows at once and is done at its own trigger; goto_core is announced again; and goto_core_fallback follows after a wait (one run of the live capture shows each fallback objective after its main one; what brings it is not observed, the phase's objective_fallback_trigger or a timer; the 60 s hold is an open value: ours) and is done at its own trigger. The phase's other trigger sets (platforms, caves, exploring, the ghost prompt) and nav points are not written. The caves' six bridges rise as the squads come (capture: as the party enters; ordered as the phase starts, inferred) One run of the live capture retracts them after the second cave squad; not written, so that nobody is shut out.`,
       objectives: ["goto_core", "find_path", "goto_core_fallback"],
       encs: [CAVE, COURT],
       decls: [["trigger_volume", "fallback_volume"]],
@@ -78,7 +100,7 @@ goto_core_fallback.finish()`,
       name: `${P}disable_core`,
       region: "core",
       short: "goto the core, disable the shroud",
-      comment: `the core. The three guard squads of bundle 0x45de78dc (guard01..03, the ambient guard-engaged task; served from the start until slice 8 loads, capture) are placed as the phase starts (ours). Three objectives in the order one run of the live capture shows: goto_core, goto_core_fallback and disable_shroud. None of the three has a trigger of its own (the rows hold none), so what completes them is ours, read from the phase's own trigger names: the view trigger (the party has the core in view) completes goto_core; one run of the live capture shows the fallback after its main one (the 60 s hold is an open value: ours), done at the view trigger or at the fallback trigger; disable_shroud is done once the shroud's three nodes have each had their capture trigger fire (inferred from the row names; one run of the live capture shows none of them). The three triggers are armed together as the objective goes up, so a node the party reaches early still counts. Each node's shell object is placed at the start of the phase and removed once its node is reached (the passage, wall and breech order, and the holds, are the 56578 reference notes'). The phase's devices, ghost links (no script class reads them), turret squads, stun hop-on and look triggers are not written, so no door is opened by this phase.`,
+      comment: `the core. The three guard squads of bundle 0x45de78dc (guard01..03, the ambient guard-engaged task; served from the start until slice 8 loads, capture) are placed as the phase starts (ours). Three objectives in the order one run of the live capture shows: goto_core, goto_core_fallback and disable_shroud. None of the three has a trigger of its own (the rows hold none), so what completes them is ours, read from the phase's own trigger names: the view trigger (the party has the core in view) completes goto_core; one run of the live capture shows the fallback after its main one (the 60 s hold is an open value: ours), done at the view trigger or at the fallback trigger; disable_shroud is done once the shroud's three nodes have each had their capture trigger fire (inferred from the row names; one run of the live capture shows none of them). The three triggers are armed together as the objective goes up, so a node the party reaches early still counts. Each node's shell object is placed at the start of the phase and removed once its node is reached (the passage, wall and breech order, and the holds, are the 56578 reference notes'). As one run of the live capture shows (capture): the three conduits are created up as the phase starts, and so is the ring's floor; each node's shell device moves to 1 when the node is begun (the trigger as the moment is inferred), then its light comes on and its conduit goes out as the shell goes; the breech door to the next area opens after the third. That run moves the third node's shell back and forth while it is contested; only the opening is ordered. The wall node's shell goes about 12 s after its device moves, as in that run. The ghost links (no script class reads them), turret squads, stun hop-on and look triggers are not written.`,
       objectives: ["goto_core", "goto_core_fallback", "disable_shroud"],
       decls: [
         ["trigger_volume", "view_volume"],
@@ -89,6 +111,7 @@ goto_core_fallback.finish()`,
         ["object", "passage_shell"],
         ["object", "wall_shell"],
         ["object", "breech_shell"],
+        ...["passage", "wall", "breech"].flatMap((n) => ["shell", "light", "conduit"].map((k) => ["device", `${n}_${k}_device`])),
       ],
       instances: [
         ["player_trigger", "view_trigger bind(view_volume)"],
@@ -97,8 +120,10 @@ goto_core_fallback.finish()`,
         ["player_trigger", "passage_node_capture_trigger bind(passage_node_capture_volume)"],
         ["player_trigger", "wall_node_capture_trigger bind(wall_node_capture_volume)"],
       ],
-      encs: [GUARD, DEF],
-      body: `goto_core.announce()
+      encs: [GUARD, DEF, GATE],
+      body: `${GATE}.close_breech_door()
+${["passage", "wall", "breech"].map((n) => `${n}_shell_device.set_device_position(0)\n${n}_light_device.set_device_position(0)\n${n}_conduit_device.set_device_position(1)`).join("\n")}
+goto_core.announce()
 passage_shell.create()
 wall_shell.create()
 breech_shell.create()
@@ -117,17 +142,28 @@ breech_node_capture_trigger.reset()
 # each node's shell goes once its node is reached; the holds are the 56578 reference notes'
 sleep_until(passage_node_capture_trigger.is_triggered())
 ${DEF}.after_passage()
+passage_shell_device.set_device_position(1)
 sleep(18)
 passage_shell.delete_object()
+passage_light_device.set_device_position(1)
+passage_conduit_device.set_device_position(0)
 sleep_until(wall_node_capture_trigger.is_triggered())
+wall_shell_device.set_device_position(1)
+sleep(12)  # capture, one run
 wall_shell.delete_object()
+wall_light_device.set_device_position(1)
+wall_conduit_device.set_device_position(0)
 sleep_until(breech_node_capture_trigger.is_triggered())
 ${DEF}.after_breech_node()
+breech_shell_device.set_device_position(1)
 sleep(47)
 breech_shell.delete_object()
+breech_light_device.set_device_position(1)
+breech_conduit_device.set_device_position(0)
 sleep(1)
 ${DEF}.core_falls()
 sleep(3)
+${GATE}.open_breech_door()
 disable_shroud.finish()`,
     },
     {
@@ -137,10 +173,12 @@ disable_shroud.finish()`,
       comment: `the breech. The breech task's squads of bundle 0x9e7d3c02 (breech_d1_squad, both anchors, the first minion; served from the start until slice 8 loads, capture) are placed as the phase starts (ours). Two objectives in the order one run of the live capture shows: investigate_cabal (a volume with its own trigger, active in slice 8) and deploy_link (no trigger of its own). deploy_link is done when a player has used the phase's deploy_link_placement, or after 90 s (open value: ours; its prompt has not been seen in game), bound to the identifier of the objective's listener (ours: read from the row names); the interact zone is placed with it and removed after. That using the placement is what deploys the link is inferred, ours: the placement rows could also be a timed hold on the zone, which the script host cannot read.`,
       objectives: ["investigate_cabal", "deploy_link"],
       encs: [DEF, ASL],
+      handles: [GATE],
       decls: [["location", "breech"], ["object", "interact_zone"]],
       instances: [[`${W}_interact`, LINK]],
       userImport: [BIND.line],
-      body: `investigate_cabal.announce()
+      body: `${GATE}.open_breech_door()  # again, for a start at this phase
+investigate_cabal.announce()
 ${DEF}.place_breech()
 ${DEF}.begin_retreat()
 ${ASL}.begin_breech()
@@ -153,6 +191,8 @@ interact_zone.create()
 ${LINK}.arm()
 sleep_until_timeout(${LINK}.used(), 90)  # open value: ours, the prompt has not been seen in game, so the mission goes on
 ${LINK}.disarm()
+if ${LINK}.used():
+    ${LINK}._object.set_device_position(1)  # the recording has no part position for this one
 deploy_link.finish()
 interact_zone.delete_object()
 ${ASL}.link_deployed()`,
@@ -183,19 +223,49 @@ set_activity_complete()`,
   ],
   encounters: [
     {
+      bundle: DECK,
+      id: 0x02a9932b,
+      header: `The deck: the bundle 0x02a9932b (no name found for it). Written: only the wall door and the breech door devices.`,
+      body(e) {
+        e.decl("device", "wall_door_device");
+        e.decl("device", "breech_door_device");
+        return `def open_deck_doors():
+    wall_door_device.set_device_position(1)
+    breech_door_device.set_device_position(1)`;
+      },
+    },
+    {
+      bundle: GATE,
+      id: 0x4612a11e,
+      header: `The gate of the core: the bundle 0x4612a11e (no name found for it). Written: only the breech door device (the way from the core to the breech).`,
+      body(e) {
+        e.decl("device", "breech_door_device");
+        return `def close_breech_door():
+    breech_door_device.set_device_position(0)
+
+def open_breech_door():
+    breech_door_device.set_device_position(1)`;
+      },
+    },
+    {
       bundle: CAVE,
       id: 0x9405a5b0,
       extraDecls: ["player_trigger shroud_trigger", "player_trigger hall_kickoff_trigger", "player_trigger hall_fallback_trigger"],
-      header: `The caves: the encounter of phase_touchdown_infiltrate_shroud, in the bundle 0x9405a5b0 (no name found for it). Written (the 56578 reference notes' values and order): the cave and hall squads that come at the shroud trigger, with their tasks, and the two lures with their triggers. Not written: the Taken effect, the other cave, exterior and hall squads, the monitors. Authored from the row names.`,
+      header: `The caves: the encounter of phase_touchdown_infiltrate_shroud, in the bundle 0x9405a5b0 (no name found for it). Written (the 56578 reference notes' values and order): the cave and hall squads that come at the shroud trigger, with their tasks, the two lures with their triggers, the lures' devices and the six bridges. Not written: the Taken effect, the other cave, exterior and hall squads, the monitors. Authored from the row names.`,
       body(e) {
         e.decl("objective", "infiltrate_objective");
         e.sq("cave2_h1_squad", "hall1_h1_squad");
         e.obj("hall_lure", "chasm_lure");
+        const bridges = [0, 1, 2, 3, 4, 5].map((i) => e.decl("device", `bridge0${i}_device`));
+        e.decl("device", "hall_lure_device");
+        e.decl("device", "chasm_lure_device");
+        const move = (x) => bridges.map((b) => `    ${b}.set_device_position(${x})`).join("\n");
         return `${PRELUDE}
 
 # The cave and hall squads wait for the shroud trigger, each with its task, and the lures stand while the party crosses the hall (lanes of beats, see
 # beats.mjs; the 56578 reference notes' values).
 def place_caves():
+${move(1)}
     cave2_h1_squad.set_objective(infiltrate_objective)
     hall1_h1_squad.set_objective(infiltrate_objective)
     ${beats(e, [["wake", "lane_shroud"], ["wake", "lane_lures"]])}
@@ -203,8 +273,8 @@ def place_caves():
 ${lane(e, "lane_shroud", [["trig", "shroud_trigger"], ["place", ["cave2_h1_squad", "0x88697CA4"], ["hall1_h1_squad", "0xC73B9F5D"]]])}
 
 ${lane(e, "lane_lures", [
-  ["prop", "hall_lure", "create"], ["trig", "hall_kickoff_trigger"], ["prop", "chasm_lure", "create"], 2, ["prop", "hall_lure", "delete"],
-  ["trig", "hall_fallback_trigger"], 4, ["prop", "chasm_lure", "delete"],
+  ["prop", "hall_lure", "create"], ["trig", "hall_kickoff_trigger"], ["prop", "hall_lure_device", 1], ["prop", "chasm_lure", "create"], 2, ["prop", "hall_lure", "delete"],
+  ["trig", "hall_fallback_trigger"], ["prop", "chasm_lure_device", 1], 4, ["prop", "chasm_lure", "delete"],
 ])}`;
       },
     },
@@ -229,8 +299,8 @@ ${lane(e, "lane_lures", [
     {
       bundle: DEF,
       id: 0x9e7d3c02,
-      extraDecls: ["player_trigger null_trigger", "player_trigger wall_trigger", "player_trigger breech_trigger"],
-      header: `The core's defence: the encounter of phase_touchdown_disable_core and phase_touchdown_goto_breech, in the bundle 0x9e7d3c02 (no name found for it). Written (the 56578 reference notes' values, order and waits): the intro minion, the wall, breech, transept and gateway squads at the three nodes, the core's fall, and the retreat. Not written: the Taken effect, the ring of blood's floor and its objects, the core gateway object, the dialogue sequences and the other triggers. Authored from the row names.`,
+      extraDecls: ["player_trigger null_trigger", "player_trigger wall_trigger", "player_trigger breech_trigger", `${FLOOR} ring_of_blood_aod_floor`],
+      header: `The core's defence: the encounter of phase_touchdown_disable_core and phase_touchdown_goto_breech, in the bundle 0x9e7d3c02 (no name found for it). Written (the 56578 reference notes' values, order and waits): the intro minion, the wall, breech, transept and gateway squads at the three nodes, the core's fall, and the retreat. Not written: the Taken effect, the ring of blood's fences and objects, the core gateway object, the dialogue sequences and the other triggers. Authored from the row names.`,
       body(e) {
         const sqs = ["intro_minion1_squad", "wall_minion1_squad", "wall_minion2_squad", "breech_minion1_squad", "breech_minion3_squad", "breech_anchor1_squad", "breech_anchor2_squad", "breech_summon1_squad", "breech_summon2_squad", "shroud_transept_minion0_squad", "shroud_transept_taken1_squad", "wall_transept_minion0_squad", "wall_transept_taken1_squad", "breech_transept_minion0_squad", "breech_transept_taken1_squad", "null_transept_minion0_squad", "null_transept_taken1_squad", "gateway_minion1_squad", "gateway_anchor1_squad", "transept_h1_squad"];
         e.decl("objective", "defend_objective");
@@ -243,6 +313,7 @@ ${lane(e, "lane_lures", [
 # The core's nodes as lanes of beats (see beats.mjs): squads, tasks, triggers and gaps are the 56578 reference notes' values. ours: the squads are pointed at
 # their objective as the core phase starts, and the node triggers are read by the phase.
 def begin_core():
+    ring_of_blood_aod_floor.raise_floor()
     for sq in ${e.list(sqs.slice(0, 9))}:
         sq.set_objective(defend_objective)
     for sq in ${e.list(sqs.slice(9))}:

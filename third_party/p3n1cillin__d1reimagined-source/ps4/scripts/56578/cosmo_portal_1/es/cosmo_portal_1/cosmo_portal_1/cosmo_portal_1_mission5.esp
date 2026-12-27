@@ -5,10 +5,11 @@
 #
 # Phase 5, phase04: the tank. One player objective; the fight starts at the phase's own volume
 # (pt_play_s01_x100_s01_x110, the first trigger of the capture in this region) and the objective
-# is done when the Devil Walker (sq_tank) is dead. The door of the phase is then opened (when it
-# opens is ours).
+# is done when the Devil Walker (sq_tank) is dead. The door of the phase stands shut from the
+# start and is opened then, as in one recording of the original.
 
 cosmo_portal_1_objective obj_s1_phase04_m1
+nav_point ap_eliminate_fallen01
 object o_cosmo_strike01_door01
 encounter_handle enc_blast_portal1
 trigger_volume tv_play_s01_x100_s01_x110
@@ -19,12 +20,15 @@ script init(): pass
 script complete(): pass
 
 script main():
+    o_cosmo_strike01_door01.create()  # stands shut until the Walker is dead
+    o_cosmo_strike01_door01.set_device_position(0)
     pt_play_s01_x100_s01_x110.reset()  # armed before the lines
     obj_s1_phase04_m1.announce()
+    obj_s1_phase04_m1._player_objective.nav_point_activate(ap_eliminate_fallen01)  # waypoint: the live capture's
     # the party can pass the volume during phase03's completion line, before this phase can arm it: the wait is bounded
     sleep_until_timeout(pt_play_s01_x100_s01_x110.is_triggered(), 30)  # open value: ours
     enc_blast_portal1.begin_tank()
     sleep_until(enc_blast_portal1.tank_cleared())
+    obj_s1_phase04_m1._player_objective.nav_point_clear()  # waypoint: the live capture's
     obj_s1_phase04_m1.finish()
-    o_cosmo_strike01_door01.create()
     o_cosmo_strike01_door01.set_device_position(1)

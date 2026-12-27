@@ -18,6 +18,7 @@ script init(): pass
 script complete(): pass
 
 script main():
+    enc_dolphin_dome_hive_dlc03.place_area_7()
     obj_r1_s2_strike2_phase05_m1.announce()
     enc_dolphin_dome_hive_dlc03.begin_ground()
     sleep_until(obj_r1_s2_strike2_phase05_m1.reached())

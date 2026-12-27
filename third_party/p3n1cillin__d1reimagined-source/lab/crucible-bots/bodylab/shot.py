@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Screenshot of the game window to a .bmp (no extra packages): PrintWindow into a DIB, written by hand."""
-import ctypes, struct, subprocess
+"""Screenshot of the game window to a .bmp (no extra packages): PrintWindow into a DIB, written by hand. Windows only: elsewhere save() raises OSError,
+and whoever asked goes on without a picture."""
+import ctypes, os, struct
 from ctypes import wintypes as wt
+import guest
 
-u32, g32 = ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32')
+u32, g32 = (ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32')) if os.name == 'nt' else (None, None)
 
 
 def game_window():
-    out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq shadPS4.exe', '/FO', 'CSV', '/NH'], capture_output=True, text=True).stdout
-    pids = [int(l.split('","')[1]) for l in out.splitlines() if l.startswith('"shadPS4')]
+    pids = [c.pid for c in guest.clients()]
     found = []
     EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 
@@ -26,6 +27,8 @@ def game_window():
 
 
 def save(path):
+    if u32 is None:
+        raise OSError('pictures of the game window are made on Windows only')
     h, r = game_window()
     if not h:
         raise OSError('no game window')

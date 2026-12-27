@@ -10,6 +10,7 @@
 
 act_mars_m06_subway_objective_nav pf_objective_battleground_interact
 encounter_handle bundle_61f2c2cd
+encounter_handle bundle_04e6ac69  # recorded sequences
 
 script init(): pass
 
@@ -22,3 +23,10 @@ script main():
     bundle_61f2c2cd.disarm_console()
     pf_objective_battleground_interact.finish()
     sleep(8)  # the 56578 reference notes' wait after the interaction
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_battleground_interact.seq_is_done())
+    bundle_04e6ac69.seq_d_bg_travel_s01.cue_start()
+# end of recorded sequences

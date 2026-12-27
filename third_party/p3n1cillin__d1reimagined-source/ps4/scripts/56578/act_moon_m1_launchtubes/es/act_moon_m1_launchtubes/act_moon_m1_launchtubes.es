@@ -63,8 +63,23 @@ act_moon_m1_launchtubes_mission6 phase_4_launchtubes
 act_moon_m1_launchtubes_mission7 phase_door_launchtubes
 act_moon_m1_launchtubes_mission8 phase_5_launchtubes
 act_moon_m1_launchtubes_mission9 phase_launchtubes_complete
+encounter_handle bundle_d66ce681  # recorded sequences
 
 @startup()
 script ss_act_moon_m1_launchtubes():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    sleep(3.3)
+    bundle_d66ce681.seq_d_o2_s11.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    sleep(0.4)
+    bundle_d66ce681.seq_music_intro.cue_start()
+# end of recorded sequences

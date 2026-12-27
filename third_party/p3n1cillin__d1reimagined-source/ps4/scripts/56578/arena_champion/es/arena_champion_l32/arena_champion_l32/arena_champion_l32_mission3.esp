@@ -4,12 +4,11 @@
 # es\arena_champion_l32\arena_champion_l32\arena_champion_l32_mission3.esp
 #
 # Phase 3, phase_prison_treasure_room: the treasure room of The Forever Eater. The treasure room
-# objective starts, the chests are made (o_chest, o_chest_1, o_chest_2; the chest controller, the
-# floor door and the lighting controller are not written), the music cue and seq_treasure_room
-# play. Ours, a stand-in: the room ends when a player stands in its volume or the chest is used
-# (the capture does not show which; the lab assist releases either), and the activity is then
-# complete; the lifetime then ends the game after the results (30 follows the #506 scripts' usage,
-# unverified).
+# objective starts, the chests are made (o_chest, o_chest_1, o_chest_2; the chest and lighting
+# controllers are only opened), the music cue and seq_treasure_room play. Ours, a stand-in: the
+# room ends when a player stands in its volume or the chest is used (the capture does not show
+# which; the lab assist releases either), and the activity is then complete; the lifetime then
+# ends the game after the results (30 follows the #506 scripts' usage, unverified).
 
 arena_champion_l32_objective treasure_room
 object o_chest
@@ -19,6 +18,10 @@ trigger_volume tv_treasure_room
 player_monitor pm_treasure_room bind(tv_treasure_room)
 interactable chest_use
 encounter_handle arena_champion_l32_sequences
+object lighting_controller
+object o_chest_controller
+trigger_volume sv_end
+trigger_group ending_volume_toggle bind(sv_end)
 
 script init(): pass
 
@@ -29,6 +32,12 @@ def user_import():
     chest_use.import_only_bind(o_chest)
 
 script main():
+    ending_volume_toggle.activate()
+    # recorded opening orders: the rows and that the original opens them are recorded; the moment (this start) is ours
+    lighting_controller.create()
+    lighting_controller.set_device_position(1)
+    o_chest_controller.create()
+    o_chest_controller.set_device_position(1)
     treasure_room.announce()
     o_chest.create()
     o_chest_1.create()

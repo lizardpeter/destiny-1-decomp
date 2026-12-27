@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\raid_epiphany\raid_epiphany_fire_floor.esu
+#
+# The burning floor of the court around the Portal (rows fire_floor.*): the floor's
+# pieces and their devices, and the volumes that burn whoever stands in them, each
+# switched by a trigger group of its own. The floor burns until all six statues hum;
+# the volumes named safe_area_* are off from the start. Not written, because their use
+# is not known: its two effects (fire_floor_hopon, safe_zone_hopon) and the five
+# fences. Our name for the class.
+
+object aod_floor_base_object
+static_array<object, 5> aod_floor_object
+device aod_floor_base_device
+static_array<device, 5> aod_floor_device
+trigger_volume remove_fire_debuff_volume
+trigger_group remove_fire_debuff_toggle bind(remove_fire_debuff_volume)
+trigger_volume safe_area_back_volume
+trigger_group safe_area_back_toggle bind(safe_area_back_volume)
+trigger_volume safe_area_left_volume
+trigger_group safe_area_left_toggle bind(safe_area_left_volume)
+trigger_volume safe_area_right_volume
+trigger_group safe_area_right_toggle bind(safe_area_right_volume)
+trigger_volume safe_area_middle_volume
+trigger_group safe_area_middle_toggle bind(safe_area_middle_volume)
+trigger_volume safe_area_bottom_volume
+trigger_group safe_area_bottom_toggle bind(safe_area_bottom_volume)
+trigger_volume fire_floor_back_volume
+trigger_group fire_floor_back_toggle bind(fire_floor_back_volume)
+trigger_volume fire_floor_left_volume
+trigger_group fire_floor_left_toggle bind(fire_floor_left_volume)
+trigger_volume fire_floor_right_volume
+trigger_group fire_floor_right_toggle bind(fire_floor_right_volume)
+trigger_volume fire_floor_middle_volume
+trigger_group fire_floor_middle_toggle bind(fire_floor_middle_volume)
+trigger_volume fire_floor_bottom_volume
+trigger_group fire_floor_bottom_toggle bind(fire_floor_bottom_volume)
+trigger_volume fire_floor_center_left_volume
+trigger_group center_left_toggle bind(fire_floor_center_left_volume)
+trigger_volume fire_floor_center_right_volume
+trigger_group center_right_toggle bind(fire_floor_center_right_volume)
+trigger_volume fire_floor_bottom_left_volume
+trigger_group bottom_left_toggle bind(fire_floor_bottom_left_volume)
+trigger_volume fire_floor_bottom_right_volume
+trigger_group bottom_right_toggle bind(fire_floor_bottom_right_volume)
+trigger_volume fire_floor_stairs_left_volume
+trigger_group stairs_left_toggle bind(fire_floor_stairs_left_volume)
+trigger_volume fire_floor_stairs_right_volume
+trigger_group stairs_right_toggle bind(fire_floor_stairs_right_volume)
+trigger_volume fire_floor_top_volume
+trigger_group top_volume_toggle bind(fire_floor_top_volume)
+
+def burn():
+    aod_floor_base_object.create()
+    aod_floor_base_device.set_device_position(1)
+    for i in range(0, 5):
+        aod_floor_object[i].create()
+        aod_floor_device[i].set_device_position(1)
+    remove_fire_debuff_toggle.deactivate()
+    safe_area_back_toggle.deactivate()
+    safe_area_left_toggle.deactivate()
+    safe_area_right_toggle.deactivate()
+    safe_area_middle_toggle.deactivate()
+    safe_area_bottom_toggle.deactivate()
+    fire_floor_back_toggle.activate()
+    fire_floor_left_toggle.activate()
+    fire_floor_right_toggle.activate()
+    fire_floor_middle_toggle.activate()
+    fire_floor_bottom_toggle.activate()
+    center_left_toggle.activate()
+    center_right_toggle.activate()
+    bottom_left_toggle.activate()
+    bottom_right_toggle.activate()
+    stairs_left_toggle.activate()
+    stairs_right_toggle.activate()
+    top_volume_toggle.activate()
+
+def go_out():
+    aod_floor_base_device.set_device_position(0)
+    for i in range(0, 5):
+        aod_floor_device[i].set_device_position(0)
+    fire_floor_back_toggle.deactivate()
+    fire_floor_left_toggle.deactivate()
+    fire_floor_right_toggle.deactivate()
+    fire_floor_middle_toggle.deactivate()
+    fire_floor_bottom_toggle.deactivate()
+    center_left_toggle.deactivate()
+    center_right_toggle.deactivate()
+    bottom_left_toggle.deactivate()
+    bottom_right_toggle.deactivate()
+    stairs_left_toggle.deactivate()
+    stairs_right_toggle.deactivate()
+    top_volume_toggle.deactivate()
+    remove_fire_debuff_toggle.activate()
+
+def clear_away():
+    aod_floor_base_object.delete_object()
+    for i in range(0, 5):
+        aod_floor_object[i].delete_object()

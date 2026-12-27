@@ -29,8 +29,8 @@ class LauncherFiles(unittest.TestCase):
         for p in SOURCES:
             head = p.read_text(encoding="utf-8")[:600]
             self.assertIn("SPDX-License-Identifier: GPL-2.0-or-later", head, p.name)
-            self.assertTrue("Copyright 2026 xpbeats00-sudo (Platinum Banner)" in head or "Copyright 2026 D1 Reimagined contributors" in head,
-                            p.name)
+            self.assertTrue("Copyright 2026 xpbeats00-sudo (Platinum Banner)" in head or "Copyright 2026 Project Tiger contributors" in head
+                            or "Copyright 2026 Project Tiger contributors" in head, p.name)
 
     def test_vendored_ui_code_and_fonts_carry_their_licences_and_are_listed(self):
         third = LAUNCHER / "third_party"
@@ -318,6 +318,20 @@ class SessionScript(unittest.TestCase):
         self.assertNotIn("D1_LAUNCHER", on)
 
     @unittest.skipUnless(os.name == "nt", "the lab scripts' dry runs are Windows paths")
+    def test_tower_characters_reach_mission1_and_0_turns_them_off(self):
+        off = self._dry("mission1", "D1_LAUNCHER_TOWER_NPCS=0\n")
+        self.assertNotIn("d1-tower-npcs.py", off)
+        on = self._dry("mission1", "")
+        self.assertRegex(on, r"--world-table \S+world-table-tower\.txt")
+        self.assertIn("sensor-clients-city_tower_all-areas.txt", on)
+
+    def test_linux_and_macos_set_up_the_tower_characters_for_orbit_and_mission1(self):
+        for script in ("linux/d1-linux.sh", "macos/d1-mac.sh"):
+            text = (ROOT / script).read_text(encoding="utf-8")
+            self.assertIn('[[ ( "$want" == orbit || "$want" == mission1 ) && "${D1_LAUNCHER_TOWER_NPCS:-1}" != 0 ]]', text, script)
+            self.assertIn('[[ "$2" == mission1 ]] && option=--world-table name=world-table-tower.txt', text, script)
+
+    @unittest.skipUnless(os.name == "nt", "the lab scripts' dry runs are Windows paths")
     def test_native_option_takes_the_60hz_client_patch_only_when_the_launcher_says_it_runs_d1native(self):
         self.assertNotIn("60hz", self._dry("tower", "D1_LAUNCHER_NATIVE=1\n"))  # the setting alone: the launcher may have fallen back to the emulator
         self.assertIn("-lab-orbit-60hz.xml", self._dry("tower", "", extra_env={"D1_LAUNCHER_NATIVE": "1", "D1_SHADPS4": str(ROOT / "bin" / "native")}))
@@ -417,6 +431,16 @@ class LauncherSettingsSave(unittest.TestCase):
         save = src[src.index("std::string save() {"):]
         save = save[:save.index("\n}\n")]
         self.assertIn("d1l::LauncherSettings v = d1l::settingsFromKnobs(s.knobs);", save)      # from defaults, Save blanked D1_LAUNCHER_LANGUAGE
+
+
+class LauncherStaysOpen(unittest.TestCase):
+    """When the game ends the launcher is at Home again (checked by its text); only a command-line start ends with the game."""
+
+    def test_only_a_command_line_start_closes_the_launcher_when_the_game_ends(self):
+        main = (LAUNCHER / "src" / "destiny_main.cpp").read_text(encoding="utf-8")
+        self.assertIn("if (app.oneRun) DestroyWindow(app.window);\n    else backHome();", main)
+        self.assertEqual(main.count("app.oneRun = true;"), 1)   # where the command line's start is posted
+        self.assertIn("if (home) app.oneRun = false;", main)
 
 
 class LauncherTerms(unittest.TestCase):

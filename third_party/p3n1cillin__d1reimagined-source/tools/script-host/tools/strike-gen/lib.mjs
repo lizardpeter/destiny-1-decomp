@@ -1,20 +1,24 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+import { readmeNote } from "./markers.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { armScript, isScriptFile } from "./arm.mjs";
 import { strikeRules } from "./goto-ends.mjs";
+import { dropNeverPlaced } from "./never_placed.mjs";
 import { fnv1, load } from "./h.mjs";
 
 // the committed scripts: <repo>/ps4/scripts/56578 (this file is <repo>/tools/script-host/tools/strike-gen/lib.mjs)
 export const OUT = fileURLToPath(new URL("../../../../ps4/scripts/56578", import.meta.url));
 export const HDR = "# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project\n# SPDX-License-Identifier: GPL-2.0-or-later\n";
 
-export function write(file, text) {
+// last: applied to a script after the shared rules, which match the text as the specs wrote it
+export function write(file, text, last = (t) => t) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const clean = text.replace(/\r/g, "");
-  fs.writeFileSync(file, isScriptFile(file) ? strikeRules(file, armScript(clean)) : clean);
+  const note = path.basename(file) === "README.md" ? readmeNote(path.basename(path.dirname(file))) : "";
+  fs.writeFileSync(file, isScriptFile(file) ? dropNeverPlaced(file, last(strikeRules(file, armScript(clean)))) : clean + note);
 }
 export const wrap = (text, width = 96) => {
   const out = [];
@@ -282,7 +286,7 @@ export const classKey = (f) => `${f.inc ? "i" : ""}${f.comp ? "c" : ""}${f.trig 
 export function classSuffix(f) {
   const k = classKey(f);
   const base = { ic: "objective", ictv: "goto", ict: "goto_area", i: "objective_short", "": "objective_bare" }[k] ?? `objective_${k}`;
-  return `${base}${f.loot ? "_loot" : ""}${f.nav ? "_nav" : ""}`;
+  return `${base}${f.count ? "_count" : ""}${f.loot ? "_loot" : ""}${f.nav ? "_nav" : ""}`;
 }
 
 export function objectiveClass(world, f) {
@@ -293,7 +297,7 @@ export function objectiveClass(world, f) {
     f.trig ? "a player trigger" + (f.vol ? " and its volume" : " with no volume row of its own (the phase binds it to a location row it holds, bind_area)") : "",
     f.nav ? "a navigation point (the waypoint the objective shows while it is active)" : "",
   ].filter(Boolean).join("; ");
-  lines.push(comment(`A phase objective as the bundle keeps it (rows <phase>.<objective>._player_objective${f.inc ? ", ._incoming_sequence" : ""}${f.comp ? ", ._completion_sequence" : ""}${f.trig ? ", ._player_trigger" : ""}${f.vol ? " and ._trigger_volume" : ""}${f.nav ? " and ._nav_point" : ""}): ${what}. The phase that owns it decides when it is done. Our name and our order; Bungie's are unknown. Open values: how long a line may hold the objective before it moves on is not known from the rows or any other source; 15 s is our placeholder.`));
+  lines.push(comment(`A phase objective as the bundle keeps it (rows <phase>.<objective>._player_objective${f.inc ? ", ._incoming_sequence" : ""}${f.comp ? ", ._completion_sequence" : ""}${f.trig ? ", ._player_trigger" : ""}${f.vol ? " and ._trigger_volume" : ""}${f.nav ? " and ._nav_point" : ""}): ${what}. The phase that owns it decides when it is done. Our name and our order; ${f.count ? "the original's" : "Bungie's"} are unknown. Open values: how long a line may hold the objective before it moves on is not known from the rows or any other source; 15 s is our placeholder.`));
   lines.push("");
   lines.push("player_objective _player_objective");
   if (f.inc) lines.push("sequence _incoming_sequence");
@@ -305,12 +309,14 @@ export function objectiveClass(world, f) {
   lines.push("");
   if (f.loot) lines.push("def bind_loot(material):\n    _loot.import_only_bind(material)\n");
   if (f.trig && !f.vol) lines.push("def bind_area(area):\n    _player_trigger.import_only_bind(area)\n");
+  if (f.count) lines.push(`def count(done):\n    _player_objective.progress_update(done)\n`);
   lines.push("def announce():");
   if (f.inc) {
     lines.push("    _incoming_sequence.start()", "    _player_objective.set_incoming()", "    sleep_until_timeout(_incoming_sequence.is_done(), 15)  # open value (see above)");
   } else lines.push("    _player_objective.set_incoming()");
   if (f.nav) lines.push("    _player_objective.nav_point_activate(_nav_point)");
   lines.push("    _player_objective.set_active()");
+  if (f.count) lines.push(`    _player_objective.progress_activate(0, ${f.count})`);
   // the originals' trigger objectives end objective_begin() with _player_trigger.reset(): the host writes the trigger armed and the client reports the party's arrival
   if (f.trig) lines.push("    _player_trigger.reset()");
   lines.push("");

@@ -16,6 +16,7 @@
 
 strike_oyster_goto_nav ketch_trigger_volume_objective
 encounter_handle bundle_cc212d95
+encounter_handle bundle_f35bc347
 trigger_volume tv_to_moonthrone
 player_trigger pt_to_moonthrone bind(tv_to_moonthrone)
 
@@ -30,8 +31,9 @@ script main():
     bundle_cc212d95.begin_guard()
     sleep_until(bundle_cc212d95.throne_cleared())
     bundle_cc212d95.open_teleporter()
-    sleep_until(bundle_cc212d95.guard_cleared())
-    sleep_until(ketch_trigger_volume_objective.reached())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_cc212d95.guard_cleared() or bundle_f35bc347.passed())
+    sleep_until_timeout(ketch_trigger_volume_objective.reached(), 180)  # ours: the waypoint is outside this volume
     ketch_trigger_volume_objective.finish()
     bundle_cc212d95.begin_boss()
     sleep_until(bundle_cc212d95.boss_cleared())

@@ -8,6 +8,7 @@
 //
 //   node tools/script-host/tools/export-bundles.mjs <packages> <D1_BUNDLES_DIR> [WORLD ...]
 //   node tools/script-host/tools/export-bundles.mjs <packages> --tables <repo>/ps4/fixtures/56578/scripts
+//   node tools/script-host/tools/export-bundles.mjs <packages> --map   (for d1-sandbox-map.py: JSON in, JSON out)
 //
 // The first form writes `<D1_BUNDLES_DIR>/<world>.json` and `index.json`. These hold row NAMES, which
 // are game data: the directory must be OUTSIDE the repository (the tool refuses a path inside it).
@@ -32,10 +33,10 @@
 // Reads packages with gibbon (tiger, MIT) through tools/ps4_setup/d1-worlds.mjs's loader, so
 // there is one reader of the world chain. D1_TIGER (or D1_TIGER_DIR) names the tiger checkout.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILD, EMPTY, fnv1, hex, loadGibbon } from "../../ps4_setup/d1-worlds.mjs";
+import { BUILD, EMPTY, fnv1, hex, loadGibbon, openSet } from "../../ps4_setup/d1-worlds.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const SUFFIX = ":scenario_client";
@@ -118,7 +119,7 @@ export class BundleReader {
         const host = set.try_read_tag(g.read_definition(ld, g.s_activity_lookup).host_tag);
         if (!host) continue;
         const off = g.checked_host_offsets(host, size);
-        if (off) yield { host, off };
+        if (off) yield { host, off, tag: g.read_definition(ld, g.s_activity_lookup).host_tag >>> 0 };
       }
     }
   }
@@ -261,14 +262,95 @@ export function sliceStatesTsv(worlds) {
   return `${lines.join("\n")}\n`;
 }
 
+// What the mission sandbox map needs from the tags gibbon can walk. Request: {static_world, bubbles:
+// [index], tags: [bundle tag]}. Answer: rows [[bundle, type, index, host tag, squad definition tag]],
+// content (every lookup's host tag: rows with no sensor head, such as trigger volumes, are in these)
+// and per bubble its spawn points [x, y, z, qx, qy, qz, qw] and the walk-map (8080059D) tags placed there.
+export function readMap(g, set, { static_world, bubbles, tags }) {
+  const reader = new BundleReader(g, set);
+  const rows = [];
+  const content = new Set();
+  for (const tag of tags) {
+    const data = set.try_read_tag(tag);
+    if (!data) continue;
+    const bundle = g.read_definition(data, g.s_activity_bundle);
+    for (const lg of bundle.lookup_groups) {
+      for (const l of lg.lookups) {
+        const ld = set.try_read_tag(l.tag);
+        if (ld) content.add(g.read_definition(ld, g.s_activity_lookup).host_tag >>> 0);
+      }
+    }
+    for (const { host, off, tag: hostTag } of reader.hosts(bundle)) {
+      const at = host.subarray(off.definition);
+      const { sensor } = g.read_definition(at, g.s_sensor_host_definition);
+      let squad = 0;
+      if (host.readUInt32LE(off.definition - 4) >>> 0 === DEFINITION.squad) {
+        squad = g.read_definition(at, g.s_squad_sensor_host_definition).squad >>> 0;
+      }
+      rows.push([sensor.bundle >>> 0, sensor.type, sensor.index, hostTag, squad]);
+    }
+  }
+  const out = { rows, content: [...content], bubbles: {} };
+  const root = g.find_worlds(set).get(static_world >>> 0);
+  if (root === undefined) return out;
+  const nav = new Set([...set.entries_of_class(0x8080059d)].map((e) => e.hash >>> 0));
+  const refs = (tag) => {
+    const d = set.try_read_tag(tag);
+    const found = [];
+    for (let o = 0; d && o + 4 <= d.length; o += 4) {
+      const v = d.readUInt32LE(o);
+      if (v >= 0x80800000 && v < 0x82000000 && v >>> 16 !== 0x8080) found.push(v);
+    }
+    return found;
+  };
+  const world = g.read_definition(set.read_tag(root), g.s_world);
+  for (const bi of bubbles) {
+    const bubble = world.bubbles[bi]?.tag;
+    if (bubble === undefined) continue;
+    const spawns = [];
+    for (const sp of g.find_world_bubble_spawn_point_sets(set, bubble)) {
+      for (const p of g.read_definition(set.read_tag(sp), g.s_spawn_point_set).points) {
+        spawns.push([...p.position.slice(0, 3), ...p.rotation]);
+      }
+    }
+    // bubble -> placement set list -> placement set -> object -> blueprint -> nav tag
+    const tiles = new Set();
+    let frontier = [];
+    for (const { tag: list } of g.read_definition(set.read_tag(bubble), g.s_world_bubble).lists) {
+      for (const { tag } of g.read_definition(set.read_tag(list), g.s_placement_set_list).placement_sets) frontier.push(tag >>> 0);
+    }
+    const seen = new Set(frontier);
+    for (let depth = 0; depth < 2; depth++) {
+      const next = [];
+      for (const v of frontier.flatMap(refs)) {
+        if (nav.has(v)) tiles.add(v);
+        else if (!seen.has(v)) {
+          seen.add(v);
+          next.push(v);
+        }
+      }
+      frontier = next;
+    }
+    for (const v of frontier.flatMap(refs)) if (nav.has(v)) tiles.add(v);
+    out.bubbles[bi] = { spawns, nav: [...tiles].sort((a, b) => a - b) };
+  }
+  return out;
+}
+
 function main(argv) {
   const [packages, out, ...rest] = argv;
+  if (out === "--map") {
+    const g = loadGibbon(process.env.D1_TIGER ?? process.env.D1_TIGER_DIR);
+    const set = openSet(g, packages);
+    process.stdout.write(JSON.stringify(readMap(g, set, JSON.parse(readFileSync(0, "utf8")))));
+    return;
+  }
   if (!packages || !out) {
     console.error("usage: export-bundles.mjs <packages> <D1_BUNDLES_DIR> [WORLD ...]\n       export-bundles.mjs <packages> --tables <dir>");
     process.exit(2);
   }
   const g = loadGibbon(process.env.D1_TIGER ?? process.env.D1_TIGER_DIR);
-  const set = g.c_package_set.open_directory(packages);
+  const set = openSet(g, packages);
   if (out === "--tables") {
     const dir = rest[0];
     if (!dir) throw new Error("--tables needs a directory");

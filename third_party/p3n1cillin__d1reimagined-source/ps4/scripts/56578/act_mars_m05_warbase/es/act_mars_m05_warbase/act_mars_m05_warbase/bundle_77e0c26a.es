@@ -10,6 +10,8 @@
 
 @activity_bundle(0x77e0c26a)
 act_mars_m05_warbase_interact pf_placement_button
+static_array<object, 10> dynamics
+encounter_handle bundle_3d68033c  # recorded sequences
 
 def place_group(squads):
     for sq in squads:
@@ -59,3 +61,34 @@ def console_used():
 
 def disarm_console():
     pf_placement_button.disarm()
+    if pf_placement_button.used():
+        pf_placement_button.scan(0.1, 1)
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return pf_placement_button._object.area_entered()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    dynamics[0].create()
+    dynamics[1].create()
+    dynamics[2].create()
+    dynamics[3].create()
+    dynamics[4].create()
+    dynamics[5].create()
+    dynamics[6].create()
+    dynamics[7].create()
+    dynamics[8].create()
+    dynamics[9].create()
+
+@startup()
+script sc_area():
+    make_area()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_placement_button.used())
+    sleep(2.3)
+    bundle_3d68033c.seq_d_o1_s08.cue_start()
+# end of recorded sequences

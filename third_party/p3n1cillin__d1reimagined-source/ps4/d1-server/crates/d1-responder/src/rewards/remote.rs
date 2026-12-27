@@ -16,6 +16,8 @@
 //! * `ACTIVITY_HASH`: the manifest hash the client launched (`0x` hex or decimal);
 //! * `OUTCOME`: `completed`, `incomplete` or `abandoned` (only `completed` grants anything, as
 //!   [`super::loot::grant_activity_rewards`] rules);
+//! * `event=TIER[:MATERIAL]`: a public event's pay instead ([`super::public_event`]);
+//! * `stacks=HASH:N,..`: these stacks instead of the activity's rewards (an opened chest, #1321);
 //! * `page=`: the Cryptarch guide page ([`super::ActivityOutcome::community_page`]), `engrams=1`
 //!   the placeholder engram roll, `seed=` a fixed seed, `source=` a free word for the log (for
 //!   example `script`, `event:12:gold`, `chest`).
@@ -97,6 +99,14 @@ impl GrantTarget {
             Self::Identity(b) => d1_mp::identity::MemberIdentity::parse(b).map(|m| m.character.0),
         }
     }
+
+    /// As the grant line spells it (`d1-activity-host`'s `reward_forward::target_word`).
+    pub fn word(&self) -> String {
+        match self {
+            Self::Key(k) => format!("{k:#018x}"),
+            Self::Identity(b) => format!("id:{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()),
+        }
+    }
 }
 
 /// One `grant` line.
@@ -112,6 +122,8 @@ pub struct GrantCommand {
     /// ── stream R ── `rep=NAME:N` (repeatable): progression progress to add for the character the
     /// grant names, after its rewards (a Crucible match's faction, its Trials card's tickets).
     pub reputation: Vec<(String, u32)>,
+    /// `xp=N`: XP for the character and its equipped items, as a kill's is paid (a patrol mission's).
+    pub xp: u32,
     /// F49: `item=HASH` (or `item=tutorial-special`): grant this one item instead of the activity's
     /// rewards. The live host answered the client's `tutorial_weapon_special` (A Guardian Rises'
     /// loot cache) with the class's special weapon pushed into the inventory.
@@ -126,8 +138,12 @@ pub enum NamedItem {
     /// the live game pushed it (`D1_RAID_LOOT_PUSH`; no client claim). Only a `completed` grant
     /// places anything; the weekly lockout is the host's (a locked encounter sends no line).
     List(Vec<u32>),
+    /// `stacks=HASH:N,HASH:N,..`: that many of each stackable item (an opened chest or material node, #1321).
+    Stacks(Vec<(u32, u32)>),
     /// The class's tutorial special weapon ([`super::loot::tutorial_special_weapon`]).
     TutorialSpecial,
+    /// `event=TIER[:MATERIAL]`: what a finished public event pays ([`super::public_event`]).
+    Event(super::public_event::Event),
 }
 
 fn num64(s: &str) -> Result<u64> {
@@ -158,7 +174,7 @@ pub fn parse(fields: &[&str]) -> Result<GrantCommand> {
         "abandoned" => GrantOutcome::Abandoned,
         o => bail!("outcome {o:?} is not completed, incomplete or abandoned"),
     };
-    let mut c = GrantCommand { target, activity_hash, outcome, page: None, engrams: false, seed: None, source: None, reputation: Vec::new(), item: None };
+    let mut c = GrantCommand { target, activity_hash, outcome, page: None, engrams: false, seed: None, source: None, reputation: Vec::new(), xp: 0, item: None };
     for t in rest {
         match t.split_once('=') {
             Some(("page", v)) if !v.is_empty() => c.page = Some(v.to_string()),
@@ -173,7 +189,19 @@ pub fn parse(fields: &[&str]) -> Result<GrantCommand> {
                 let n = u32::try_from(num64(n)?).map_err(|_| anyhow!("{t:?}: the amount is not 32-bit"))?;
                 c.reputation.push((name.to_string(), n));
             }
-            Some(("item" | "items", _)) if c.item.is_some() => bail!("{t:?}: a grant names item= or items= once"),
+            Some(("xp", v)) => {
+                c.xp = u32::try_from(num64(v)?).ok().filter(|n| *n <= 10_000).ok_or_else(|| anyhow!("{t:?}: XP above 10000"))?
+            }
+            Some(("item" | "items" | "stacks" | "event", _)) if c.item.is_some() => bail!("{t:?}: a grant names item=, items=, stacks= or event= once"),
+            Some(("event", v)) => c.item = Some(NamedItem::Event(super::public_event::Event::parse(v)?)),
+            Some(("stacks", v)) => {
+                let word = |s: &str| u32::try_from(num64(s)?).map_err(|_| anyhow!("{t:?}: {s:?} is not 32-bit"));
+                let stacks = v
+                    .split(',')
+                    .map(|s| s.split_once(':').ok_or_else(|| anyhow!("{t:?}: stacks= is HASH:N,..")).and_then(|(h, n)| Ok((word(h)?, word(n)?))))
+                    .collect::<Result<Vec<_>>>()?;
+                c.item = Some(NamedItem::Stacks(stacks));
+            }
             Some(("item", "tutorial-special")) => c.item = Some(NamedItem::TutorialSpecial),
             Some(("item", v)) => {
                 c.item = Some(NamedItem::Hash(u32::try_from(num64(v)?).map_err(|_| anyhow!("{t:?}: the item hash is not 32-bit"))?))
@@ -185,7 +213,7 @@ pub fn parse(fields: &[&str]) -> Result<GrantCommand> {
                     .collect::<Result<Vec<_>>>()?;
                 c.item = Some(NamedItem::List(hashes));
             }
-            _ => bail!("{t:?}: not page=, engrams=, seed=, source=, rep=, item= or items="),
+            _ => bail!("{t:?}: not page=, engrams=, seed=, source=, rep=, xp=, item=, items=, stacks= or event="),
         }
     }
     Ok(c)
@@ -206,14 +234,21 @@ pub fn format(c: &GrantCommand) -> String {
     if let Some(NamedItem::List(v)) = &c.item {
         line += &format!(" items={}", v.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
     }
+    if let Some(NamedItem::Stacks(v)) = &c.item {
+        line += &format!(" stacks={}", v.iter().map(|(h, n)| format!("{h}:{n}")).collect::<Vec<_>>().join(","));
+    }
     if let Some(s) = &c.source {
         line += &format!(" source={s}");
     }
     for (name, n) in &c.reputation {
         line += &format!(" rep={name}:{n}");
     }
+    if c.xp > 0 {
+        line += &format!(" xp={}", c.xp);
+    }
     match &c.item {
-        Some(NamedItem::List(_)) => {}
+        Some(NamedItem::List(_) | NamedItem::Stacks(_)) => {}
+        Some(NamedItem::Event(e)) => line += &format!(" event={}", e.word()),
         Some(NamedItem::Hash(h)) => line += &format!(" item={h:#010x}"),
         Some(NamedItem::TutorialSpecial) => line += " item=tutorial-special",
         None => {}
@@ -373,6 +408,8 @@ pub struct GrantSummary {
     pub notes: Vec<String>,
     /// New instances placed in a bucket (stream O2), in order: each is pushed with the profile.
     pub delivered: Vec<u64>,
+    /// XP to pay beside it: `xp=`'s, and a public event's own.
+    pub xp: u32,
 }
 
 impl GrantSummary {
@@ -627,6 +664,25 @@ fn place_items(a: &mut Adapter<'_>, character: u64, items: &[u32], completed: bo
     g
 }
 
+/// `stacks=`: each stack goes through [`super::currencies::grant`] (its caps); an item the manifest table does not know, or
+/// one that does not stack, is skipped and noted.
+fn place_stacks(a: &mut Adapter<'_>, character: u64, stacks: &[(u32, u32)], completed: bool) -> super::loot::RewardGrant {
+    let mut g = super::loot::RewardGrant { character, ..Default::default() };
+    if !completed {
+        return g;
+    }
+    g.rules.push("item.stacks");
+    for &(h, n) in stacks {
+        if super::tables::tables().items.get(&h).is_some_and(|d| !d.instanced) {
+            g.currencies.push(super::currencies::grant(&mut *a, character, h, n, &super::currencies::Source::Other));
+        } else {
+            tracing::warn!("rewards: stacks= {h} is not a stackable item of the manifest table; skipped");
+            g.rules.push("item.skipped");
+        }
+    }
+    g
+}
+
 /// [`execute`] with an item element template (a decoded `0x80801732`, `D1_VENDOR_ITEM_TEMPLATE`):
 /// new instances are written as elements and delivered into a slot of their bucket
 /// ([`GrantSummary::delivered`]); without one they are kept in the overlay only.
@@ -657,6 +713,7 @@ pub fn execute_with(store: &mut dyn PlayerStore, cmd: &GrantCommand, index: &dyn
     };
     let kept: Vec<Option<Value>> = OVERLAY_ATTRIBUTES.iter().map(|k| store.character_attribute(k).cloned()).collect();
     let line = format(cmd);
+    let (mut xp, mut reputation) = (cmd.xp, cmd.reputation.clone());
     let (g, notes, attributes, delivered) = {
         let mut a = Adapter::new(store, index, class_type);
         a.element_template = template.map(<[u8]>::to_vec);
@@ -674,6 +731,16 @@ pub fn execute_with(store: &mut dyn PlayerStore, cmd: &GrantCommand, index: &dyn
                     }
                     _ => place_items(&mut a, own, items, completed, cmd.seed),
                 }
+            }
+            Some(NamedItem::Stacks(stacks)) => place_stacks(&mut a, own, stacks, outcome.completed),
+            Some(NamedItem::Event(_)) if !outcome.completed => super::loot::RewardGrant { character: own, ..Default::default() },
+            Some(NamedItem::Event(e)) => {
+                let (g, pays) = super::public_event::grant(&mut a, own, *e, cmd.seed);
+                xp += pays.xp;
+                if pays.reputation > 0 {
+                    reputation.push(("faction_fotc_vanguard".into(), pays.reputation));
+                }
+                g
             }
             Some(NamedItem::TutorialSpecial) => {
                 let h = super::loot::tutorial_special_weapon(class_type)
@@ -715,6 +782,12 @@ pub fn execute_with(store: &mut dyn PlayerStore, cmd: &GrantCommand, index: &dyn
                 }
             }
         }
+        // The reward list's own reputation (House of Judgment), beside what the line names.
+        for (display, value) in &g.for_progression {
+            if let Some(name) = super::loot::reputation_of(*display).filter(|_| *value > 0) {
+                reputation.push((name.to_string(), *value));
+            }
+        }
         a.finish(&format!("rewards: {line}"))?;
         (g, a.notes.clone(), overlay_attributes(&a, own), a.delivered.clone())
     };
@@ -730,16 +803,19 @@ pub fn execute_with(store: &mut dyn PlayerStore, cmd: &GrantCommand, index: &dyn
         rules: g.rules.clone(),
         notes,
         delivered,
+        xp,
     };
     // ── stream R ── the grant's reputation (a Crucible match), for the character it named: the
     // checks above refused another player's under D1_MP=1.
     let mut summary = summary;
-    for (name, n) in &cmd.reputation {
+    for (name, n) in &reputation {
         let w = store.add_reputation(name, *n);
         summary.notes.push(format!("reputation {name} +{n}: {w}"));
     }
     let mut kept = store.character_attribute(ATTR_GRANTS).and_then(Value::as_array).cloned().unwrap_or_default();
-    kept.push(summary.json());
+    if !matches!(cmd.item, Some(NamedItem::Stacks(_) | NamedItem::Event(_))) {
+        kept.push(summary.json()); // an opened chest or a public event is no activity: it would push those out of the short list
+    }
     let drop = kept.len().saturating_sub(GRANTS_KEPT);
     kept.drain(..drop);
     store.set_character_attribute(ATTR_GRANTS, Value::Array(kept));
@@ -780,6 +856,41 @@ mod tests {
         let h = parse(&["0xd100000000000101", "0", "completed", "item=0xc94104a0"]).unwrap();
         assert_eq!(h.item, Some(NamedItem::Hash(0xC941_04A0)));
         assert_eq!(parse(&format(&h).split_whitespace().skip(1).collect::<Vec<_>>()).unwrap(), h);
+    }
+
+    #[test]
+    fn an_opened_chests_stacks_go_into_the_wallet_and_the_bag() {
+        let mut s = lab_store();
+        // The line `d1-activity-host`'s `reward_forward::stacks_line` writes.
+        let line = format!("grant {:#018x} 0x00000000 completed stacks=3159615086:43,2882093969:2,1:5 source=gathered", s.identity().character);
+        let c = parse(&line.split_whitespace().skip(1).collect::<Vec<_>>()).unwrap();
+        assert_eq!(format(&c), line);
+        for bad in ["stacks=", "stacks=5", "stacks=5:x", "stacks=5:1,"] {
+            assert!(parse(&["0xd100000000000101", "0", "completed", bad]).is_err(), "{bad}");
+        }
+        let index = ResponderIndex::from_slots(&s.record.account.slots);
+        let before = s.currency(869);
+        let g = execute(&mut s, &c, &index, 0, true).unwrap();
+        assert_eq!(g.currencies, [(currencies::GLIMMER, 43), (2_882_093_969, 2)]);
+        assert!(g.rules.contains(&"item.skipped"), "item 1 does not exist");
+        assert_eq!(s.currency(869), before + 43);
+        // A finished patrol mission's line (`patrol_line` there): reputation beside the stacks.
+        let line = format!("grant {:#018x} 0x00000000 completed rep=faction_fotc_vanguard:40 stacks=3159615086:50 xp=250 source=patrol", s.identity().character);
+        let c = parse(&line.split_whitespace().skip(1).collect::<Vec<_>>()).unwrap();
+        let had = s.chr().progress.get("faction_fotc_vanguard").copied().unwrap_or(0);
+        execute(&mut s, &c, &index, 0, true).unwrap();
+        assert_eq!((s.currency(869), s.chr().progress["faction_fotc_vanguard"]), (before + 93, had + 40));
+        assert_eq!(c.xp, 250, "the store pays it (`grant_for_player`)");
+        // A public event's (`event_line` there), twice in a day.
+        let line = format!("grant {:#018x} 0x00000000 completed source=public-event event=gold:2882093969", s.identity().character);
+        let c = parse(&line.split_whitespace().skip(1).collect::<Vec<_>>()).unwrap();
+        assert_eq!(format(&c), line);
+        let had = s.chr().progress["faction_fotc_vanguard"];
+        let paid = [(); 2].map(|_| execute(&mut s, &c, &index, 0, true).unwrap());
+        assert_eq!(paid.each_ref().map(|g| (g.xp, g.items, g.rules[0])), [(4000, 1, "event.first_gold"), (1500, 1, "event.tier")]);
+        assert_eq!(s.chr().progress["faction_fotc_vanguard"], had + 50);
+        assert_eq!(parse(&format(&c).split_whitespace().skip(1).collect::<Vec<_>>()).unwrap(), c);
+        assert!(parse(&["0x1", "0", "completed", "xp=10001"]).is_err());
     }
 
     #[test]
@@ -888,7 +999,7 @@ mod tests {
         let (activity, item) = currency_activity().expect("the manifest table has activities that grant currencies");
         let index = ResponderIndex::from_slots(&s.record.account.slots);
         assert_eq!(index.glimmer, Some(869), "slot 308's content");
-        let cmd = GrantCommand { target: GrantTarget::Key(me), activity_hash: activity, outcome: GrantOutcome::Completed, page: None, engrams: false, seed: Some(1), source: Some("test".into()), reputation: Vec::new(), item: None };
+        let cmd = GrantCommand { target: GrantTarget::Key(me), activity_hash: activity, outcome: GrantOutcome::Completed, page: None, engrams: false, seed: Some(1), source: Some("test".into()), reputation: Vec::new(), xp: 0, item: None };
         let held = |s: &Store| -> u32 {
             if item == currencies::GLIMMER {
                 return s.currency(869);
@@ -1126,7 +1237,7 @@ mod tests {
         let parts = currencies::WEAPON_PARTS;
         let row = json!([[format!("c{me:x}"), parts, 7]]);
         s.set_character_attribute(ATTR_STACKS, row.clone());
-        let cmd = GrantCommand { target: GrantTarget::Key(me), activity_hash: activity, outcome: GrantOutcome::Incomplete, page: None, engrams: false, seed: Some(1), source: None, reputation: Vec::new(), item: None };
+        let cmd = GrantCommand { target: GrantTarget::Key(me), activity_hash: activity, outcome: GrantOutcome::Incomplete, page: None, engrams: false, seed: Some(1), source: None, reputation: Vec::new(), xp: 0, item: None };
         execute(&mut s, &cmd, &index, 0, true).unwrap();
         assert_eq!(s.character_attribute(ATTR_STACKS), Some(&row), "no profile yet: still kept");
         s.chr_mut().profile_object = Some(fixture("vendor-profile.obj"));
@@ -1240,6 +1351,7 @@ mod tests {
             seed: Some(3),
             source: Some("encounter:the-abyss".into()),
             reputation: Vec::new(),
+            xp: 0,
             item: Some(NamedItem::List(vec![gear, plain, unknown])),
         };
         let none = execute_with(&mut s, &cmd(GrantOutcome::Incomplete), &index, 0, false, Some(&fixture("vendor-item-template.obj"))).unwrap();
@@ -1281,6 +1393,7 @@ mod tests {
             seed: None,
             source: Some(if encounter.is_empty() { "chest".into() } else { format!("encounter:{encounter}") }),
             reputation: Vec::new(),
+            xp: 0,
             item: Some(NamedItem::List(items.to_vec())),
         }
     }
@@ -1397,13 +1510,47 @@ mod tests {
         let mut s = lab_store();
         let index = ResponderIndex::from_slots(&s.record.account.slots);
         let activity = tables().activities.keys().next().copied().unwrap();
-        let mut cmd = GrantCommand { target: GrantTarget::Key(0x1234), activity_hash: activity, outcome: GrantOutcome::Incomplete, page: None, engrams: false, seed: Some(1), source: None, reputation: Vec::new(), item: None };
+        let mut cmd = GrantCommand { target: GrantTarget::Key(0x1234), activity_hash: activity, outcome: GrantOutcome::Incomplete, page: None, engrams: false, seed: Some(1), source: None, reputation: Vec::new(), xp: 0, item: None };
         assert!(execute(&mut s, &cmd, &index, 0, true).is_err(), "D1_MP=1: not this player's");
         let g = execute(&mut s, &cmd, &index, 0, false).unwrap();
         assert!(g.retargeted && g.currencies.is_empty() && g.rules.is_empty(), "single player: applied, and nothing for an incomplete run");
         cmd.activity_hash = 0xDEAD_BEEF;
         cmd.outcome = GrantOutcome::Completed;
         assert!(execute(&mut s, &cmd, &index, 0, false).is_err(), "not in the manifest table");
+    }
+
+    /// #1887: every activity whose list names an item as itself or a mapped reputation pays it: the
+    /// items once a week per character, the reputation every clear.
+    #[test]
+    fn every_listed_item_and_reputation_is_paid() {
+        use crate::rewards::loot::{reputation_of, TREASURE_OF_AGES};
+        let t = tables();
+        let (mut with_items, mut with_reputation) = (0, 0);
+        for activity in t.activities.values() {
+            let listed = |keep: &dyn Fn(u32) -> bool| activity.rewards.iter().copied().filter(|&(h, v)| v > 0 && keep(h)).collect::<Vec<_>>();
+            let items = listed(&|h| t.items.contains_key(&h) && h != TREASURE_OF_AGES && !t.reward_display.contains_key(&h) && !t.weekly_bonus.contains_key(&h));
+            let reputation = listed(&|h| reputation_of(h).is_some());
+            if items.is_empty() && reputation.is_empty() {
+                continue;
+            }
+            with_items += usize::from(!items.is_empty());
+            with_reputation += usize::from(!reputation.is_empty());
+            let mut s = lab_store();
+            let index = ResponderIndex::from_slots(&s.record.account.slots);
+            let cmd = GrantCommand { target: GrantTarget::Key(s.identity().character), activity_hash: activity.hash, outcome: GrantOutcome::Completed, page: None, engrams: false, seed: Some(7), source: None, reputation: Vec::new(), xp: 0, item: None };
+            for clear in 1..=2 {
+                let g = execute(&mut s, &cmd, &index, 0, true).unwrap();
+                for &(item, value) in &items {
+                    let paid: Vec<u32> = g.currencies.iter().filter(|c| c.0 == item).map(|c| c.1).collect();
+                    assert_eq!(paid, if clear == 1 { vec![value] } else { Vec::new() }, "{} item {item}, clear {clear}", activity.hash);
+                }
+                for &(display, value) in &reputation {
+                    let total = s.chr().progress.get(reputation_of(display).unwrap()).copied().unwrap_or(0);
+                    assert_eq!(total, u64::from(clear * value), "{} reputation, clear {clear}", activity.hash);
+                }
+            }
+        }
+        assert!(with_items >= 11 && with_reputation >= 11, "{with_items} {with_reputation}: the Challenge of the Elders arenas");
     }
 
     #[test]
@@ -1417,7 +1564,7 @@ mod tests {
         let mut s = lab_store();
         let me = s.identity().character;
         let index = ResponderIndex::from_slots(&s.record.account.slots);
-        let cmd = GrantCommand { target: GrantTarget::Key(me), activity_hash: activity.hash, outcome: GrantOutcome::Completed, page: None, engrams: false, seed: Some(7), source: None, reputation: Vec::new(), item: None };
+        let cmd = GrantCommand { target: GrantTarget::Key(me), activity_hash: activity.hash, outcome: GrantOutcome::Completed, page: None, engrams: false, seed: Some(7), source: None, reputation: Vec::new(), xp: 0, item: None };
         let limit = activity.rewards.iter().find_map(|(h, _)| t.weekly_bonus.get(h).copied()).unwrap();
         // Each grant here is a fresh adapter, as each control line is; the bonus still runs down.
         let mut lefts = Vec::new();
@@ -1447,6 +1594,7 @@ mod tests {
             seed: Some(11),
             source: Some("mission:a-guardian-rises".into()),
             reputation: Vec::new(),
+            xp: 0,
             item: None,
         };
 

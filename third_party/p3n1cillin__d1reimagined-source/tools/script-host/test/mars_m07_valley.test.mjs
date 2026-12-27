@@ -15,16 +15,18 @@ import { fileURLToPath } from "node:url";
 import { findBullshcript, loadBullshcript } from "../src/bullshcript.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
+import { flagDecls, flagStartup, PLAYER_FLAGS } from "../tools/strike-gen/player_flags.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
 
 const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../ps4/scripts/56578");
 const W = "act_mars_m07_lowergarden";
-const phase2 = readFileSync(join(SCRIPTS, W, "es", W, W, `${W}_mission2.esp`), "utf8");
+// without the waypoint lines (test/objective_markers.test.mjs), which follow an announce()
+const phase2 = readFileSync(join(SCRIPTS, W, "es", W, W, `${W}_mission2.esp`), "utf8").replace(/^.*\.nav_point_(?:activate|clear)\(.*\n/gm, "");
 
 describe("The Black Garden, the valley (script text)", () => {
   it("the kill waits on the gate's defenders, not on the psions", () => {
     assert.match(phase2, /sleep_until\(sp_objective_goto\.reached\(\)\)\n {4}bundle_866b68df\.begin_gate\(\)/);
-    assert.match(phase2, /sp_objective_kill\.announce\(\)\n {4}sleep_until\(bundle_866b68df\.gate_cleared\(\)\)/);
+    assert.match(phase2, /sp_objective_kill\.announce\(\)\n(?: {4}#.*\n)? {4}sleep_until\(bundle_866b68df\.gate_cleared\(\) or enc_catacombs_m07\.passed\(\)\)/);
     assert.doesNotMatch(phase2, /bunker_cleared/);
     assert.match(phase2, /enc_checkpoint_amb1\.begin_bunker\(\)/);
   });
@@ -45,11 +47,13 @@ describe("The Black Garden, the valley (replay, assist off)", { skip }, () => {
     for (const b of bundles.bundles) for (const r of b.rows) names.set(`${b.bundle >>> 0}:${r.typeIndex}`, r.name);
     const phases = [];
     const logs = [];
+    const flags = [];
     const fired = new Set();
     const placed = new Map(); // name -> second placed
     const seen = { gateAt: undefined, killAt: undefined };
     const take = (out) => {
       for (const m of out) {
+        if (m.type === "activity_flag") flags.push([m.hash, m.active]);
         if (m.type === "phase") phases.push(m.name);
         if (m.type === "log") logs.push(m.text);
         if (m.type !== "rows") continue;
@@ -76,7 +80,7 @@ describe("The Black Garden, the valley (replay, assist off)", { skip }, () => {
       if (seen.killAt === undefined && logs.some((t) => /sp_objective_kill.*player objective (incoming|active)/.test(t))) seen.killAt = session.runtime.now;
       if (seen.gateAt === undefined && logs.some((t) => /sp_objective_gate.*player objective incoming/.test(t))) seen.gateAt = session.runtime.now;
     };
-    return { logs, names, phases, placed, seen, session, take, tickOnce };
+    return { flags, logs, names, phases, placed, seen, session, take, tickOnce };
   }
 
   const GATE = /^scp_vexcloud_gate\._squad\[\d\]$/;
@@ -110,6 +114,8 @@ describe("The Black Garden, the valley (replay, assist off)", { skip }, () => {
     const lastPlaced = Math.max(...sixGate(rr.placed).map((n) => rr.placed.get(n)));
     assert.ok(rr.seen.gateAt > lastPlaced + 20, `the gate objective began after the defenders were dead (placed ${lastPlaced}, gate ${rr.seen.gateAt})`);
     assert.ok(rr.seen.gateAt < lastPlaced + 80, "and not on the 90 s limit");
+    // the gate lets only players through who hold this flag
+    assert.deepEqual(rr.flags, [[0x530db6cc, true]], "every player holds the gate's flag from the start, and keeps it");
     assert.ok(rr.phases.includes("phase_catacombs"));
     assert.deepEqual(rr.logs.filter((t) => /thread \S+ failed|is not a row/.test(t)), []);
   });
@@ -146,9 +152,51 @@ describe("The Black Garden, the valley (replay, assist off)", { skip }, () => {
   });
 });
 
+describe("Flags every player holds for the whole activity (script text)", () => {
+  for (const world of Object.keys(PLAYER_FLAGS)) {
+    it(world, () => {
+      const text = readFileSync(join(SCRIPTS, world, "es", world, `${world}.es`), "utf8").replaceAll("\r\n", "\n");
+      assert.ok(text.includes(flagDecls(world).trimEnd()) && text.includes(`print("script startup")\n${flagStartup(world)}`));
+    });
+  }
+});
+
 describe("The Black Garden, the catacombs (script text)", () => {
   it("the objective and the squads do not wait on a trigger of the next bubble", () => {
     const phase4 = readFileSync(join(SCRIPTS, W, "es", W, W, `${W}_mission4.esp`), "utf8");
-    assert.match(phase4, /script main\(\):\n {4}sp_objective_pit\.announce\(\)\n {4}enc_catacombs_m07\.begin_catacombs\(\)/);
+    assert.match(phase4, /script main\(\):\n {4}#[^\n]*\n {4}catacombs_activity_flag\.import_only_bind\("0xE80A9810"\)\n {4}catacombs_activity_flag\.activate\(\)\n {4}sp_objective_pit\.announce\(\)\n {4}enc_catacombs_m07\.begin_catacombs\(\)/);
+  });
+});
+
+// Hosted run of 27 December 2026: the second wave's Vex cloud was reported standing and never gone, and the heart never lit a statue.
+describe("The Black Garden, the heart's waves (replay, assist off)", { skip }, () => {
+  it("goes on once the second wave's enemies are dead, with its cloud still standing", async () => {
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(bundlesPathFor(W, process.env));
+    const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, W)), bundles);
+    const session = await ActivitySession.create({ activity: W, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 5, scripts });
+    const rows = new Map(bundles.bundles.flatMap((b) => b.rows.filter((r) => r.typeId === 1).map((r) => [`${b.bundle}:${r.typeIndex}`, { bundle: b.bundle, ...r }])));
+    const placed = new Set();
+    const waiting = [];
+    const take = (out) => {
+      for (const m of out) for (const c of m.type === "rows" ? m.changes : []) {
+        const r = c.kind === "squad" && c.state.bodies > 0 ? rows.get(`${c.item.bundle}:${c.item.typeIndex}`) : undefined;
+        if (r && !placed.has(r.name)) { placed.add(r.name); waiting.push(r); }
+      }
+    };
+    const tell = (type, r, more) => take(session.handle({ type, bundle: r.bundle, type_index: r.typeIndex, ...more }));
+    take(session.handle({ type: "start" }));
+    take(session.handle({ key: "0", type: "player_spawned" }));
+    for (let s = 0; s < 120 && !placed.has("sq_minions_a_harpy_a"); s++) {
+      for (const r of waiting.splice(0)) {
+        tell("squad_alive", r, { count: 1 });
+        if (r.name === "sq_cloud_minions") continue;
+        tell("squad_tally", r, { tally: [1] });
+        tell("squad_alive", r, { count: 0 });
+      }
+      for (let i = 0; i < session.tickHz; i++) take(session.handle({ now: session.ticks + 1, type: "tick" }));
+    }
+    assert.ok(placed.has("sq_cloud_minions"), "the cloud comes with the second wave");
+    assert.ok(placed.has("sq_minions_a_harpy_a"), "the third wave doesn't wait for it");
   });
 });

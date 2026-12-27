@@ -7,8 +7,8 @@
 # The hub's and ledge's dregs, the bridge anchor (with its knight), the neck's knight and
 # troopers, the slope's dregs and the reactor's anchor, knight and troopers. Authored from the row
 # names; the order is ours. The capture serves the slope's squads only during the stretch from
-# Wisdom to the reactor, so the slope and the reactor squads are placed after the exit. Opened,
-# stand-in (ours): the door (o_door), as the phase's objective starts; the squads are pointed at
+# Wisdom to the reactor, so the slope and the reactor squads are placed after the exit. The door
+# (o_door) stands shut until the exit objective, as in one recording; the squads are pointed at
 # the encounter's AI objective (obj_wisdom_m6). Not written: the kill volumes, the squad groups
 # (the rows list no children) and the pt_wisdom trigger (no volume row).
 
@@ -83,9 +83,11 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-# stand-in (ours): opened when the area's objective starts; the trigger is not in the rows
-def open_doors():
+# the door stands shut from the start of the phase; one run of the live capture shows it opening as the exit objective is announced
+def shut_doors():
     o_door.create()
+
+def open_doors():
     o_door.set_device_position(1)
 
 def begin_way():

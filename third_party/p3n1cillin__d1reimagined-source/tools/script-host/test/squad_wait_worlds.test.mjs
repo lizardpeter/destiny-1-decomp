@@ -208,18 +208,20 @@ describe("squad waits on the content export, no counts from the client (offline,
     assert.ok(fell.complete !== undefined);
   });
 
-  it("The Archive/Vault (act_venus_m05_vault): sq_wave0_f1 is carried on; the last Eliminate Fallen wave (sq_follow_f1..6, before the final terminal) is never carried on", async () => {
+  it("The Archive/Vault (act_venus_m05_vault): sq_wave1_f1 is carried on; the last Eliminate Fallen wave (sq_follow_f1..6, before the final terminal) is never carried on by its age, only once the fight is idle", async () => {
     const last = Object.fromEntries([1, 2, 3, 4, 5, 6].map((i) => [`sq_follow_f${i}`, [1, [30, 0]]]));
-    const r = await replay("act_venus_m05_vault", 1700, { flowAny: ["sq_wave0_f1"], report: last, untilComplete: true });
-    carriedOk(r, "sq_wave0_f1");
+    const r = await replay("act_venus_m05_vault", 1700, { flowAny: ["sq_wave1_f1"], report: last, untilComplete: true });
+    carriedOk(r, "sq_wave1_f1");
     assert.ok(r.complete !== undefined);
-    const zero = await replay("act_venus_m05_vault", 1700, { flowAny: ["sq_wave0_f1"], report: { ...last, sq_wave0_f1: [0] }, untilComplete: true });
-    carriedOk(zero, "sq_wave0_f1"); // a first 0 is not a spawn and not a kill
+    const zero = await replay("act_venus_m05_vault", 1700, { flowAny: ["sq_wave1_f1"], report: { ...last, sq_wave1_f1: [0] }, untilComplete: true });
+    carriedOk(zero, "sq_wave1_f1"); // a first 0 is not a spawn and not a kill
     assert.ok(zero.complete !== undefined);
-    // the last wave unreported: held, never carried on, no completion
-    const held = await replay("act_venus_m05_vault", 1700, { flowAny: ["sq_wave0_f1"] });
+    // the last wave unreported: never carried on by its age, given up only once the whole fight has been idle for 180 s
+    const held = await replay("act_venus_m05_vault", 1700, { flowAny: ["sq_wave1_f1"] });
     assert.equal(held.carried("sq_follow_f1").length, 0);
-    assert.equal(held.complete, undefined);
+    const gaveUp = lines(held, /going on without sq_follow_f1$/);
+    assert.equal(gaveUp.length, 1);
+    assert.ok(gaveUp[0].t - held.placedAt.get("sq_follow_f1") >= 180);
     assert.ok(lines(held, /sq_follow_f1 has not been reported alive yet \(never carried on: in the last fight/).length >= 1);
   });
 

@@ -6,9 +6,25 @@
 //! A list may override the launch authority with `@authority MACHINE[,SEQ[,APPLIED]]`
 //! and lifetime phase with `@phase N` (-1 through 14, the four-bit bias-1 wire enum).
 //! All three callers must honour it: the local machine can change on a slice crossing.
+//!
+//! A row's value after `#xur` counts on Xûr's weekend alone: a list read as it is leaves it out as a
+//! comment (an older server too), and [`for_xur`] gives the list for his weekend.
 
 use anyhow::{bail, Context, Result};
 use d1_oracle::sensor::{SensorAuthority, SensorClientRef, SensorPhaseUpdate};
+
+/// The list as it stands on Xûr's weekend. `None`: it is the same all week.
+pub fn for_xur(list: &str) -> Option<String> {
+    list.contains(" #xur ").then(|| list.replace(" #xur ", " "))
+}
+
+/// Is it Xûr's weekend, Friday to Sunday 09:00 UTC? The same as d1-responder's `vendors::schedule`,
+/// which reads the Friday from the game's own tables.
+pub fn xur_present(unix_seconds: u64) -> bool {
+    const HOUR: u64 = 3600;
+    // 1 January 1970 was a Thursday: its Friday 09:00 is hour 33.
+    (unix_seconds + (7 * 24 - 33) * HOUR) % (7 * 24 * HOUR) < 48 * HOUR
+}
 
 /// Clone the launch parameters, replace the clients and apply list-local settings.
 /// The lifetime record is emitted separately by the sensor encoder, so exclude its
@@ -145,6 +161,20 @@ mod tests {
         let absolute = if cfg!(windows) { r"C:\lists\step1.txt" } else { "/lists/step1.txt" };
         assert_eq!(listed_path("fixtures/mission/steps.txt", absolute), std::path::Path::new(absolute));
         assert_eq!(listed_path("steps.txt", "step1.txt"), std::path::Path::new("step1.txt"));
+    }
+
+    #[test]
+    fn what_stands_after_xur_counts_on_his_weekend_alone() {
+        let list = "0x2 0x1 38 1 1 #xur 0x8080071e 00000000\n0x2 0x1 2 1 1 0x8080071e 00000000\n";
+        let placed = |list: &str| -> Vec<bool> {
+            params_for_list(&base(), 1, 0, list).unwrap().clients.iter().map(|c| c.a_value.is_some()).collect()
+        };
+        assert_eq!(placed(list), [false, true]);
+        assert_eq!(placed(&for_xur(list).expect("the weekend differs")), [true, true]);
+        assert_eq!(for_xur("0x2 0x1 2 1 1\n"), None);
+        // Friday 6 November 2026. The recordings have nobody there on the Thursday before, and him on the Saturday.
+        let at = |day: u64, hour: u64| xur_present(((20763 + day) * 24 + hour) * 3600);
+        assert_eq!([at(0, 8), at(0, 9), at(1, 13), at(2, 8), at(2, 9), at(6, 16)], [false, true, true, true, false, false]);
     }
 
     // Synthetic configuration, with no captured client data or executable needed.

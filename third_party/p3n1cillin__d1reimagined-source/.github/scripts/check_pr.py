@@ -129,7 +129,8 @@ def main():
             for pattern, what in SECRETS:
                 if pattern.search(line):
                     errors.append((current, f"Looks like {what}. Remove it, revoke it, and never commit credentials"))
-            personal = PERSONAL.search(line)
+            # upstream shadPS4's documents show example home directories
+            personal = None if current.startswith("emulator/documents/") else PERSONAL.search(line)
             if personal:
                 errors.append((current, f"Personal path {personal.group(0)!r}: use a placeholder such as <home>, or an environment variable"))
             lab = LAB_PATH.search(line)

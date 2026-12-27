@@ -6,6 +6,7 @@
 # Phase 4, phase03: to the blast furnace. One goto objective, done at its volume.
 
 strike_starfish_goto_nav obj_s1_phase03_m1
+encounter_handle enc_ship_starfish
 
 script init(): pass
 
@@ -13,5 +14,6 @@ script complete(): pass
 
 script main():
     obj_s1_phase03_m1.announce()
-    sleep_until(obj_s1_phase03_m1.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(obj_s1_phase03_m1.reached() or enc_ship_starfish.entered())
     obj_s1_phase03_m1.finish()

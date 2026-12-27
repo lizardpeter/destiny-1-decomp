@@ -76,8 +76,8 @@ sensor: `GROUP KIND INDEX has_a has_b [TAG HEX]`.
 **shadNet.** shadPS4's replacement for the PlayStation Network, based on RPCS3's RPCN. Our server
 for it is `shadnet-server`.
 
-**shadPS4.** The PS4 emulator the game runs on. The project's fork is
-[project-tiger-shadps4](https://github.com/p3n1cillin/project-tiger-shadps4) (branch `d1`).
+**shadPS4.** The PS4 emulator the game runs on. The project's fork is in
+[emulator/](../emulator/).
 
 **Slice set.** A loaded part of a world. The client reports which one it is in (udt 21); in A
 Guardian Rises, 24 is the Breach and 96 the Divide.

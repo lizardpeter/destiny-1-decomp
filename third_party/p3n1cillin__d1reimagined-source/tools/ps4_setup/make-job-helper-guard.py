@@ -84,7 +84,7 @@ def main(elf, out, *flags):
                 + b"\xe9" + rel(EMIT + 14, PRINTF))
         threshold = bytes.fromhex("83fe010f9dc0c3")
         diag_entry = f"""  <Metadata Name="D1 56578 diagnostics: retail_log sink to stdout, threshold T=1"
-            isEnabled="true" AppVer="01.00" AppElf="eboot.bin" Author="d1reimagined" PatchVer="1.0">
+            isEnabled="true" AppVer="01.00" AppElf="eboot.bin" Author="Project Tiger" PatchVer="1.0">
     <PatchList>
       <Line Type="bytes" Address="{EMIT + SHADPS4:X}" Value="{sink.hex().upper()}"/>
       <Line Type="bytes" Address="{CHECK + SHADPS4:X}" Value="{threshold.hex().upper()}"/>
@@ -94,7 +94,7 @@ def main(elf, out, *flags):
     if unsigned and data[SIGNED_FLAG_FILE] != 1:
         raise SystemExit("REFUSING: manifest-signature flag is not the shipped 0x01")
     manifest_entry = f"""  <Metadata Name="D1 56578 lab: accept UNSIGNED cdn content manifest (synthetic)"
-            isEnabled="true" AppVer="01.00" AppElf="eboot.bin" Author="d1reimagined" PatchVer="1.0">
+            isEnabled="true" AppVer="01.00" AppElf="eboot.bin" Author="Project Tiger" PatchVer="1.0">
     <PatchList>
       <Line Type="bytes" Address="{SIGNED_FLAG + SHADPS4:X}" Value="00"/>
     </PatchList>
@@ -103,7 +103,7 @@ def main(elf, out, *flags):
     # shadPS4 0.19 matches AppVer against param.sfo APP_VER (the repack's 01.00) and silently skips
     # an entry whose AppElf is not the loaded executable's name.
     entries = "".join(f"""  <Metadata Name="D1 56578: null job-worker guard (synthetic)"
-            isEnabled="true" AppVer="{ver}" AppElf="eboot.bin" Author="d1reimagined" PatchVer="1.0">
+            isEnabled="true" AppVer="{ver}" AppElf="eboot.bin" Author="Project Tiger" PatchVer="1.0">
     <PatchList>
       <Line Type="bytes" Address="{CAVE + SHADPS4:X}" Value="{cave.hex().upper()}"/>
       <Line Type="bytes" Address="{HOOK + SHADPS4:X}" Value="{hook.hex().upper()}"/>

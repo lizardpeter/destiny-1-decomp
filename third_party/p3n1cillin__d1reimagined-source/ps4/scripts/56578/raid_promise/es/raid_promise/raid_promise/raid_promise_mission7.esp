@@ -10,6 +10,7 @@
 raid_promise_objective po_horizon_trench
 trigger_volume tv_complete_phase
 player_trigger pt_complete_phase bind(tv_complete_phase)
+encounter_handle raid_promise_guard
 
 script init(): pass
 
@@ -18,5 +19,6 @@ script complete(): pass
 script main():
     po_horizon_trench.announce()
     pt_complete_phase.reset()
-    sleep_until(pt_complete_phase.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_complete_phase.is_triggered() or raid_promise_guard.entered())
     po_horizon_trench.finish()

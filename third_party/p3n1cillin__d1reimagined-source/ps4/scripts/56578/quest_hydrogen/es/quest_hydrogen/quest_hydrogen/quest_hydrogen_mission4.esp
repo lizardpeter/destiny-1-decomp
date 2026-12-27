@@ -8,6 +8,7 @@
 
 quest_hydrogen_objective hydrogen_boss_warbase_objective
 encounter_handle bundle_c16fc9ec
+encounter_handle bundle_2c728a67  # recorded sequences
 
 script init(): pass
 
@@ -21,3 +22,10 @@ script main():
     hydrogen_boss_warbase_objective.finish()
     sleep(3)  # ours, as in other quests
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(hydrogen_boss_warbase_objective.seq_is_done())
+    bundle_2c728a67.msm_hyd_020_030_seq.cue_start()
+# end of recorded sequences

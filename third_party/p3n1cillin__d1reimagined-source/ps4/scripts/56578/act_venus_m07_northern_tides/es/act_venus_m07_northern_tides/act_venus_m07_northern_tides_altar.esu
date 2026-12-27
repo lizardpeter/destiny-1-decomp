@@ -6,16 +6,24 @@
 # The boss pillar as the phase keeps it (rows pf_boss_pillar.o_altar, pf_boss_pillar._volume and
 # pf_boss_pillar.pm_volume; the pillar's AI objective and firing area are not written): the altar
 # object, the volume the party stands in and the monitor over it, as the Black Garden raid's
-# switch pillars keep theirs. The charge is 7 s of standing in the volume: the phase waits for
-# held() and then 7 s (shortcut: a player who steps out meanwhile does not reset the charge;
-# whether the original resets it is not known). Our name for the class.
+# switch pillars keep theirs. The charge is 7 s of standing in the volume, a value of ours (the
+# charge in the one recording of the original took about 9 s): the phase waits for held() and then
+# charge(), which shows it as that recording does, position 0.1 once a second and 0 when done
+# (shortcut: a player who steps out meanwhile does not reset the charge; whether the original
+# resets it is not known). Our name for the class.
 
 object o_altar
 trigger_volume _volume
 player_monitor pm_volume bind(_volume)
 
 def arm():
-    o_altar.create()
+    pass
 
 def held():
     return pm_volume.test_any_inside()
+
+def charge():
+    for i in range(0, 7):
+        o_altar.set_device_position(0.1)
+        sleep(1)
+    o_altar.set_device_position(0)

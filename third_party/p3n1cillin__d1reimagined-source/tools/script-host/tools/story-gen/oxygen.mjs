@@ -12,6 +12,7 @@ const note = "A New Den (256). Phase and wave order are ours, inferred from 5657
 // The last entry: the rows with no member in the export.
 const waves = [["00", 1, 3, ["primary_squads[0]"]], ["01", 5, 1, ["secondary_squads[0]"]], ["03", 2, 2, []]];
 export const spec = {
+  generic: true, // the door order below must not count as hand-tuned squads (build.mjs)
   extraClasses: waves.map(([id, primary, secondary, empty]) => questWave(world, "wave" + id,
     { primary_squads: primary, secondary_squads: secondary, anchor_squads: 1 }, [...empty, "anchor_squads[0]"])),
   world,
@@ -50,7 +51,9 @@ oxygen_main_gatehouse_outer_objective.finish()`,
       short: "oxygen_goto_gatehouse_objective",
       comment: "Ours, inferred from the objective and encounter rows. Fight the outer boss and then the gatehouse boss. The dropships and reinforcement prefabs are not scripted.",
       objectives: ["oxygen_goto_gatehouse_objective"],
-      body: `oxygen_goto_gatehouse_objective.announce()
+      handles: ["bundle_5b08155e"],
+      body: `bundle_5b08155e.open_gate()
+oxygen_goto_gatehouse_objective.announce()
 sleep_until(oxygen_goto_gatehouse_objective.reached())
 oxygen_goto_gatehouse_objective.finish()`,
     },
@@ -75,14 +78,19 @@ set_activity_complete()`,
       bundle: "bundle_5b08155e",
       id: 0x5b08155e,
       extraDecls: waves.map(([id]) => world + "_wave" + id + " quest_encounter_wave" + id),
-      header: note,
+      header: `${note} The outer door (gate_outer_prox_door, a device): one run of the live capture opens it as the goto to the gatehouse is announced, right after the second wave's last squad report (capture). Ours: it opens as the second wave is placed, so that nothing that follows is behind a shut door (inferred).`,
       body(e) {
+        e.decl("device", "gate_outer_prox_door");
         e.bools.push("attack_done = false");
         const steps = waves.map(([id]) => {
           const row = "quest_encounter_wave" + id;
-          return row + ".place_all()\n    sleep_until(" + row + ".dead())";
+          return row + ".place_all()\n    " + (id === "01" ? "open_gate()\n    " : "") + "sleep_until(" + row + ".dead())";
         });
-        return `def begin_attack():
+        return `def open_gate():
+    gate_outer_prox_door.set_device_position(1)
+
+def begin_attack():
+    gate_outer_prox_door.set_device_position(0)
     sc_attack.wake()
 
 script sc_attack():

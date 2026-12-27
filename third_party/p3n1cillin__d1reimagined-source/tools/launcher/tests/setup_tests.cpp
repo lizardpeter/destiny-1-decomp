@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Unit tests for the first-run setup logic (d1l/setup.h): dump-folder pick, paths.json merge, check lines.
@@ -72,7 +72,7 @@ int main() {
     EXPECT(!testerModeAt(fs::path()));
     const ReleasePaths rp = releasePaths("C:\\rel");
     EXPECT(rp.shadps4 == "C:/rel/bin/shadPS4" && rp.serverBin == "C:/rel/bin/servers");
-    EXPECT(defaultDataRoot("D:\\appdata\\local") == "D:/appdata/local/D1Reimagined" && defaultDataRoot("").empty());
+    EXPECT(defaultDataRoot("D:\\appdata\\local") == "D:/appdata/local/ProjectTiger" && defaultDataRoot("").empty());
 
     // Dump pick: the CUSA00219 folder itself, or a parent with exactly one such child.
     makeDump(tmp / "a" / "CUSA00219");
@@ -302,7 +302,7 @@ int main() {
     EXPECT(pickDumpFolder(pathFromUtf8(p.folder)).ok);  // and round-trips
     const ReleasePaths jose = releasePaths(pathFromUtf8("C:\\Jos\xC3\xA9"));
     EXPECT(jose.shadps4 == "C:/Jos\xC3\xA9/bin/shadPS4" && jose.serverBin == "C:/Jos\xC3\xA9/bin/servers");
-    EXPECT(defaultDataRoot("D:\\Jos\xC3\xA9") == "D:/Jos\xC3\xA9/D1Reimagined");
+    EXPECT(defaultDataRoot("D:\\Jos\xC3\xA9") == "D:/Jos\xC3\xA9/ProjectTiger");
     // Characters no ANSI code page here can hold (Japanese "nihon"): a dump inside, a sibling beside it, and an
     // incomplete dump must neither throw nor garble.
     const std::string nihon = "\xE6\x97\xA5\xE6\x9C\xAC";
@@ -645,12 +645,12 @@ int main() {
         // What a real install's paths.json holds (root, game, server_bin, shadps4; no workspace, no staging), moved or not.
         StagingInputs real;
         real.cfgRoot = "X:\\sample-data";
-        real.pathsJsonFolder = "X:\\sample-config\\d1reimagined";
+        real.pathsJsonFolder = "X:\\sample-config\\ProjectTiger";
         real.defaultRoot = "X:\\sample-default";
         real.tempFolder = "X:\\sample-temp";
         const V r = networkSetupLogFolders(real);
         EXPECT(has(r, "X:\\sample-data\\d1preservation-main\\cfw-staging"));  // what the script uses with a root set
-        EXPECT(has(r, "X:\\sample-config\\d1reimagined\\staging"));          // tester mode without a root
+        EXPECT(has(r, "X:\\sample-config\\ProjectTiger\\staging"));          // tester mode without a root
         EXPECT(has(r, "X:\\sample-default\\d1preservation-main\\cfw-staging") && r.back() == "X:\\sample-temp");
         // An explicit staging key and D1_STAGING.
         StagingInputs s = real;

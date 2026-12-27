@@ -60,7 +60,8 @@ def move_player_to(game, target, back=4.0):
     dx, dy = here[0] - target[0], here[1] - target[1]
     dist = math.hypot(dx, dy) or 1.0
     goal = (target[0] + dx / dist * back, target[1] + dy / dist * back, target[2] + 0.5)
-    d = tuple(goal[i] - here[i] for i in range(3))
+    feet = _vec(p, T + 0xE0)                 # (+0x1C0 is the middle of the body, a metre over the feet)
+    d = tuple(goal[i] - feet[i] for i in range(3))
     for a in (rb + 0x1C0, T + 0xC0, T + 0xE0):
         v = _vec(p, a)
         p.write(a, struct.pack('<3f', v[0] + d[0], v[1] + d[1], v[2] + d[2]))

@@ -20,6 +20,10 @@ int d1_mem_valid(u64 a, u64 n) {
 u64 d1_prof_now(void) { return 0; }
 int d1_vk_enabled(void) { return 1; }  // enter the real frontend, with a recording sink instead of Vulkan
 int d1_draw_flatten(void) { return 0; }
+int d1_draw_direct_vsharp(void) { return 0; }
+int d1vk_dual_src_blend(void) { return 0; }
+int d1vk_min_lod(void) { return 1; }
+int d1vk_vs_features(void) { return 0; }
 int d1_video_display_index(u64 a) { (void)a; return 0; }
 void d1_log(const char* fmt, ...) { (void)fmt; }
 void d1_draw_dma_read(u64 a, void* out, u64 n) { (void)a; (void)out; (void)n; abort(); }
@@ -57,7 +61,7 @@ static u64 measure(int phase) {
             StageKey k = d1_stage_key((uintptr_t)prog[1], 0, 0, 0, ctx + 0x191, ctx[0x1c5]);
             KEEP(k);
         } else if (phase == 3) {
-            ShaderEnt* x = translate((uintptr_t)prog[1], 0, GCN_STAGE_PS, sh + 12, 0, 0, ctx + 0x191, ctx[0x1c5], tex);
+            ShaderEnt* x = translate((uintptr_t)prog[1], 0, GCN_STAGE_PS, sh + 12, 0, 0, ctx + 0x191, ctx[0x1c5], 0, tex);
             KEEP(x);
         } else {
             DescCtx dc = {sh + 12};

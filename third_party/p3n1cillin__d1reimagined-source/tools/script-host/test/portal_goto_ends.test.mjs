@@ -25,8 +25,8 @@ const CASES = [
   ["venus_portal_2", 4, "pf_goto_technogod (back-of-dock fight beside it)"],
   ["venus_portal_2_redux", 1, "pf_goto_dock (den fight beside it)"],
   ["venus_portal_2_redux", 4, "pf_goto_technogod (back-of-dock fight beside it)"],
-  ["mars_portal_3_com01", 0, "pf_objective_gate (hypogeum entry fight beside it)"],
-  ["mars_portal_3_com01", 2, "pf_objective_gate (upper garden climb fight beside it)"],
+  ["mars_portal_3_com01", 3, "pf_objective_gate (hypogeum entry fight beside it)"],
+  ["mars_portal_3_com01", 1, "pf_objective_gate (upper garden climb fight beside it)"],
 ];
 
 const skip = !findBullshcript() ? "no built BullShcript checkout (set D1_BULLSHCRIPT_DIR)" : !bundlesPathFor("venus_portal_2", process.env) ? "no content export (set D1_BUNDLES_DIR)" : false;

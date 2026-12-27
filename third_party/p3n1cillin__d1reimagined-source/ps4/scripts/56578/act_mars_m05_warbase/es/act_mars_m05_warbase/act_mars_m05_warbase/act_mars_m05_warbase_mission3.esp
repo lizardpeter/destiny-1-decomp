@@ -10,6 +10,7 @@
 
 act_mars_m05_warbase_objective_nav pf_objective_button
 encounter_handle bundle_77e0c26a
+encounter_handle bundle_3d68033c  # recorded sequences
 
 script init(): pass
 
@@ -21,3 +22,11 @@ script main():
     sleep_until_timeout(bundle_77e0c26a.console_used(), 180)  # stand-in, ours: an unreported use never stops the mission
     bundle_77e0c26a.disarm_console()
     pf_objective_button.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_button.seq_is_done())
+    bundle_3d68033c.seq_d_o1_s06.cue_start()
+    bundle_3d68033c.seq_d_o1_s07.cue_start()
+# end of recorded sequences

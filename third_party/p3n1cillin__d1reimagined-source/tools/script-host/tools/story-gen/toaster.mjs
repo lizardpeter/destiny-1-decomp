@@ -7,6 +7,10 @@ export const W = "mission_toaster";
 // No name was found for the mission's two encounter bundles: each is a file named for its group id.
 const HOLD = "bundle_438dbb7b";
 const DECK = "bundle_14ea3af7";
+const LZ = "bundle_4e8d6ed0";
+const SHIP = "bundle_6c4aec54";
+const HOLD_DOORS = "bundle_02a9932b";
+const DECK_DOORS = "bundle_f5e6b957";
 
 // The squads of the hold in the four steps one run of the live capture shows them change on the entry to slice 96.
 const HOLD_STEPS = [
@@ -37,7 +41,8 @@ export const spec = {
   phaseBundle: W,
   start: ["breech", "infiltrate_breech_phase"],
   pad: 28,
-  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). Public-instance content that the same slices serve is not part of the mission script and is not written. The dialogue and trigger bundle (0x24360d4c) is not written.`,
+  generic: true, // the door devices are not a hand tuning of the squads: the other bundles keep their helpers
+  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). Public-instance content that the same slices serve is not part of the mission script and is not written, but for the landing zone device. Doors that are device rows (type 22) are sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1. The dialogue and trigger bundle (0x24360d4c) is not written.`,
   rootComment: `Outbound Signal (world ${W}; activity 270 and the activities that name the same world). The root starts nothing of its own: it declares the five phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the places of the breech phase (first) and the outro phase (last) are inferred; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its cinematics and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: breech is slice set 8, hold 96 and deck 88). One run of the live capture (Xbox 360, build 51539; label capture) shows the party start in slice 8 (the fixture's) and move 8, 96, 88. A phase's region here is the slice its first objective is served in: the first two phases in breech (8), the deck phase's goto in hold (96) and the last two in deck (88). The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
   sliceNote: "# slices: one run of the live capture (Xbox 360, build 51539); test targets, not constants",
@@ -48,7 +53,11 @@ export const spec = {
       short: "the breech (inferred first, the start)",
       comment: `the start, so once the party is ready the activity goes live here. The phase's one objective, breech_hold, never activates in one run of the live capture (Xbox 360, build 51539) and is not scripted (open); the phase is placed first and ends at once (inferred: it is the first type-60 row by its name and the capture shows the hold phase's objective first; trigger firing is never on the wire). The phase's three triggers (hold, stern door, door approach), its navigation and its stern door point are not written.`,
       objectives: [],
-      body: `${READY}`,
+      handles: [LZ, SHIP],
+      body: `${READY}
+# one run of the live capture creates both of these at position 1 as the party arrives
+${LZ}.open_landing_zone()
+${SHIP}.open_stern_door()`,
     },
     {
       name: "assassinate_hold_phase",
@@ -57,7 +66,10 @@ export const spec = {
       comment: `the hold. Two objectives in the order one run of the live capture shows them: goto_volume_hold (a volume with its own trigger; active in slice 8 and then in 96: done when the party is in the volume is inferred from the row names) and kill_ai (active in slice 96). The hold's bundle (${HOLD}, served on the entry to slice 96) places its squads in the four steps that run shows them change, each once the one before is dead (ours: that the steps are sequential is not observed), as the second objective starts; it is done once the last step is dead (ours: what counts is not observed). The phase's hold trigger and navigation and the hold location are not written.`,
       objectives: ["goto_volume_hold", "kill_ai"],
       encs: [HOLD],
+      handles: [HOLD_DOORS],
       body: `goto_volume_hold.announce()
+${HOLD_DOORS}.rest_deck_door()  # ours: at 0 before it is raised; the run shows it at 0 before
+${HOLD_DOORS}.open_hold()  # one run of the live capture creates these four at 1 as this objective changes
 sleep_until(goto_volume_hold.reached())
 goto_volume_hold.finish()
 kill_ai.announce()
@@ -71,7 +83,12 @@ kill_ai.finish()`,
       short: "go to the deck",
       comment: `the way to the deck. One objective, goto_volume_deck (a volume with its own trigger), active in slice 96 and then in 88: that it is done when the party is in the volume is inferred from the row names. The phase's deck trigger, navigation, deck location, console object and terminal ghost link are not written.`,
       objectives: ["goto_volume_deck"],
+      handles: [HOLD_DOORS, DECK_DOORS],
       body: `goto_volume_deck.announce()
+${HOLD_DOORS}.open_hold()  # again, for a start at this phase
+${HOLD_DOORS}.open_deck_door()  # one run of the live capture shows it as this objective starts
+# that run creates the command and hull doors at 1 about a minute into this walk, with nothing the party did; here they come with the objective (the moment is inferred)
+${DECK_DOORS}.open_deck()
 sleep_until(goto_volume_deck.reached())
 goto_volume_deck.finish()`,
     },
@@ -79,10 +96,14 @@ goto_volume_deck.finish()`,
       name: "defend_deck_phase",
       region: "deck",
       short: "defend the Ghost on the deck",
-      comment: `the deck. One objective, defend_ghost (no trigger of its own), active in slice 88. The deck's bundle (${DECK}, served on the entry to slice 88) places its squads in the eleven steps that run shows them change (the guards and intruders, the Taken ultra, then three waves of Fallen, Cabal and Hive), each once the one before is dead (ours: that the steps are sequential is not observed); the objective is done once the last is dead (ours: what counts as defending is not observed). The phase's navigation point is not written.`,
+      comment: `the deck. One objective, defend_ghost (no trigger of its own), active in slice 88. The deck's bundle (${DECK}, served on the entry to slice 88) places its squads in the eleven steps that run shows them change (the guards and intruders, the Taken ultra, then three waves of Fallen, Cabal and Hive), each once the one before is dead (ours: that the steps are sequential is not observed); the objective is done once the last is dead (ours: what counts as defending is not observed).`,
       objectives: ["defend_ghost"],
       encs: [DECK],
+      handles: [HOLD_DOORS, DECK_DOORS],
       body: `defend_ghost.announce()
+${DECK_DOORS}.open_deck()  # again, for a start at this phase
+${HOLD_DOORS}.open_deck_door()
+# One run of the live capture shuts the command door again as this objective starts; not written, so that nobody is shut out.
 ${DECK}.begin_defence()
 sleep_until(${DECK}.defence_cleared())
 defend_ghost.finish()`,
@@ -115,6 +136,61 @@ ${steps(e, HOLD_STEPS)}
 
 def hold_cleared():
     return hold_done`;
+      },
+    },
+    {
+      bundle: LZ,
+      id: 0x4e8d6ed0,
+      header: `The landing zone: the bundle 0x4e8d6ed0 (public content of the same slice). Written: its landing zone device alone, which one run of the live capture creates at position 1 as the party arrives.`,
+      body(e) {
+        e.decl("device", "lz_device");
+        return `def open_landing_zone():
+    lz_device.set_device_position(1)`;
+      },
+    },
+    {
+      bundle: SHIP,
+      id: 0x6c4aec54,
+      header: `The ship's stern door: the bundle 0x6c4aec54 (no name found for it). Written: its one device row, which that run creates at position 1 as the party arrives.`,
+      body(e) {
+        e.decl("device", "stern_door_device");
+        return `def open_stern_door():
+    stern_door_device.set_device_position(1)`;
+      },
+    },
+    {
+      bundle: HOLD_DOORS,
+      id: 0x02a9932b,
+      header: `The doors of the hold: the bundle 0x02a9932b (no name found for it). Written: the breech, bay, two hangar and deck door devices, as one run of the live capture orders them. Not written: the wall and explore door devices and the explore doors: that run does not show them change.`,
+      body(e) {
+        e.decl("device", "breech_door_device");
+        e.decl("device", "bay1_door_device");
+        e.decl("device", "hanger1_door_device");
+        e.decl("device", "hanger2_door_device");
+        e.decl("device", "deck_door_device");
+        return `def open_hold():
+    breech_door_device.set_device_position(1)
+    bay1_door_device.set_device_position(1)
+    hanger1_door_device.set_device_position(1)
+    hanger2_door_device.set_device_position(1)
+
+def rest_deck_door():
+    deck_door_device.set_device_position(0)
+
+def open_deck_door():
+    deck_door_device.set_device_position(1)`;
+      },
+    },
+    {
+      bundle: DECK_DOORS,
+      id: 0xf5e6b957,
+      header: `The doors of the deck: the bundle 0xf5e6b957 (no name found for it). Written: the command and hull door devices. Not written: the crux door device (that run does not show it change).`,
+      body(e) {
+        e.decl("device", "command_door_device");
+        e.decl("device", "hull_door_device");
+        return `def open_deck():
+    command_door_device.set_device_position(1)
+    hull_door_device.set_device_position(1)`;
       },
     },
     {

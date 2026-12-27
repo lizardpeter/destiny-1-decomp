@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_moon\ambient_moon_event_crews_preset.esu
+#
+# What is said and shown of the extraction crews (rows <event>.pf_preset.*): the objective, the
+# Ghost's lines and the music. Generated (tools/script-host/tools/story-gen/events.mjs). Row: the
+# names. The order of things is ours. Not Bungie's script.
+
+player_objective po_event_dropship_multipoint
+sequence seq_glimmer_announce
+sequence seq_glimmer_engage
+sequence seq_glimmer_update_wave_generic
+sequence seq_glimmer_ending_time_generic
+sequence seq_glimmer_complete_gold
+sequence seq_glimmer_complete_silver
+sequence seq_glimmer_complete_bronze
+sequence seq_glimmer_complete_failure
+sequence seq_glimmer_music1
+
+def announce():
+    po_event_dropship_multipoint.set_incoming()
+    seq_glimmer_announce.start()
+
+def clock(seconds):
+    po_event_dropship_multipoint.timer_activate(seconds)
+    po_event_dropship_multipoint.timer_start()
+
+# The original's tiers: all of it gold, less of it silver and bronze (0 none, 1 bronze, 2 silver, 3 gold; the split is ours).
+def result(crews):
+    seq_glimmer_music1.stop()
+    po_event_dropship_multipoint.set_public_event_tier(crews)
+    if crews == 0:
+        po_event_dropship_multipoint.set_failed()
+        seq_glimmer_complete_failure.start()
+    else:
+        po_event_dropship_multipoint.set_complete()
+        if crews == 3:
+            seq_glimmer_complete_gold.start()
+        elif crews == 2:
+            seq_glimmer_complete_silver.start()
+        else:
+            seq_glimmer_complete_bronze.start()

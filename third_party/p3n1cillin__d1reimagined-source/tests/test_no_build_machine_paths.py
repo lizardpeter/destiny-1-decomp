@@ -15,6 +15,8 @@ class BuildMachinePaths(unittest.TestCase):
     def test_the_servers_name_no_folder_of_the_build_machine(self):
         for crate in ("d1-activity-host", "d1-responder", "d1-relay"):
             for path in sorted((CRATES / crate / "src").rglob("*.rs")):
+                if path.name.endswith("_tests.rs"):  # a test module in a file of its own
+                    continue
                 code = re.split(r"^#\[cfg\(test\)\]\s*$", path.read_text(encoding="utf-8"), maxsplit=1, flags=re.M)[0]
                 name = path.relative_to(CRATES).as_posix()
                 with self.subTest(file=name):

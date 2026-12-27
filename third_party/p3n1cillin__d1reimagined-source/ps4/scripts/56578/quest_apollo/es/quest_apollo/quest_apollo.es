@@ -58,7 +58,14 @@ quest_apollo_mission5 catacombs_phase
 quest_apollo_mission6 uppergarden_phase
 quest_apollo_mission7 uppergarden_scan_phase
 
+# flags every player holds for the whole activity (recorded; no name found for them)
+activity_flag player1_activity_flag
+sequence dialog_20_10_sequence  # recorded sequences
+sequence dialog_40_10_sequence  # recorded sequences
+
 @startup()
 script ss_quest_apollo():
     print("script startup")
+    player1_activity_flag.import_only_bind("0x1364ECDD")
+    player1_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)

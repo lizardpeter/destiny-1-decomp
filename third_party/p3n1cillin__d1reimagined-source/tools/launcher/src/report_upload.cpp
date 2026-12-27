@@ -1,10 +1,11 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - "Send report" (see report_upload.h): the facts of this PC, the WinHTTP POST, the pending folder and the dialog.
 // The meta JSON, the multipart body, the size trimming, the outcomes and the retry rules are d1l/upload.h (unit tested); what is
 // here is the thin Windows side. TLS certificates are always validated (no security flag is ever turned off).
 #include "report_upload.h"
+#include "d1l/folders.h"
 
 #include <winhttp.h>
 #include <bcrypt.h>
@@ -63,7 +64,7 @@ std::string firstLine(const std::wstring& file) {
     return t;
 }
 
-// The install id: a random UUIDv4 made once and kept in %LOCALAPPDATA%\d1reimagined\install-id.txt (one line; the hosted-server
+// The install id: a random UUIDv4 made once and kept in %LOCALAPPDATA%\ProjectTiger\install-id.txt (one line; the hosted-server
 // mode reads the same file). Not derived from the hardware or an account. "" when it cannot be made or kept.
 std::string installId() {
     const std::wstring dir = d1_report::launcherLogFolder();
@@ -130,7 +131,7 @@ std::optional<std::string> lastActivity() {
     const std::wstring appdata = d1lw::envVar(L"APPDATA");
     if (appdata.empty()) return std::nullopt;
     d1l::Session s = d1l::Session::Orbit;
-    const std::string state = d1lw::readFile(appdata + L"\\d1reimagined\\launcher-state.txt");
+    const std::string state = d1lw::readFile(d1l::userFolder(appdata) + L"\\launcher-state.txt");
     if (!d1l::parseLastSession(state, s)) return std::nullopt;
     return std::string(d1l::sessionId(s));  // the bare session id: the report site may validate it (the activity index is in report.txt's session line)
 }
@@ -178,7 +179,7 @@ int httpPost(const std::wstring& url, const std::wstring& contentType, const std
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &u) || u.nScheme != INTERNET_SCHEME_HTTPS) return 0;  // https only
     const std::wstring host(u.lpszHostName, u.dwHostNameLength);
     const std::wstring path = std::wstring(u.lpszUrlPath, u.dwUrlPathLength) + std::wstring(u.lpszExtraInfo, u.dwExtraInfoLength);
-    const std::wstring agent = widen(std::string("D1ReimaginedLauncher/") + D1L_VERSION);
+    const std::wstring agent = widen(std::string("ProjectTigerLauncher/") + D1L_VERSION);
     Handle session(WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                                WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session.h) return 0;
@@ -956,7 +957,7 @@ bool draw(ImVec2 size) {
             drawTextCentre(dl, fonts.sg700, ds::heading, ImVec2(cx, cy + S(56)), colour::text, local ? "The report is saved on this PC." : "The report is saved.");
             drawParagraph(dl, fonts.inter400, ds::body, ImVec2(cx, cy + S(86)), colour::secondary,
                           local ? "It is not sent while you play on your own local servers, and Destiny never sends it later. It stays in "
-                                  "%LOCALAPPDATA%/d1reimagined/pending-reports/ for you to hand over yourself."
+                                  "%LOCALAPPDATA%/ProjectTiger/pending-reports/ for you to hand over yourself."
                                 : "Destiny tries to send it again the next time it starts (3 tries in all, counting this one), and then deletes it. Nothing is sent before that.",
                           wrap, Align::Centre, 1.5f);
         } else {  // Failed

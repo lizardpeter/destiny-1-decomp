@@ -24,6 +24,12 @@ updates:
       interval: monthly
     open-pull-requests-limit: 3
     labels: [dependencies]
+  - package-ecosystem: npm
+    directory: /website
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    labels: [dependencies]
   - package-ecosystem: cargo
     directory: /ps4/d1-server
     schedule:

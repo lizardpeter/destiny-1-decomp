@@ -1,9 +1,9 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - the first-run Setup screen (see setup_wizard.h and d1l/setup.h for the logic).
 //
-// Saving writes %APPDATA%\d1reimagined\paths.json (the other keys already there are kept), then runs
+// Saving writes %APPDATA%\ProjectTiger\paths.json (the other keys already there are kept), then runs
 //   pwsh -NoProfile -File <release>\tools\ps4_setup\d1-tester-setup.ps1 -Json
 // on a worker thread and shows one row per check. The one-time steps run on worker threads too: the
 // game-data manifest (the same script with -MakeManifest) and the lab network (d1-lab-net.cmd, started with
@@ -11,6 +11,7 @@
 // rights itself. The screen is drawn with Dear ImGui inside the main window (ui_draw.h); the workers and
 // every check of the former Win32 window are unchanged.
 #include "setup_wizard.h"
+#include "d1l/folders.h"
 
 #include <shellapi.h>
 #include <shlobj.h>
@@ -36,6 +37,7 @@
 #include "report_upload.h"
 #include "ui_controls.h"
 #include "d1l/json.h"
+#include "d1l/preflight.h"
 #include "d1l/setup.h"
 #include "ui_draw.h"
 #include "win_util.h"
@@ -171,12 +173,12 @@ std::wstring exeDir() {
 }
 
 // The same file tools/ps4_setup/D1Paths.ps1 reads: D1_PATHS_CONFIG when set (a developer who also tests keeps
-// their lab's own paths.json apart), else %APPDATA%\d1reimagined\paths.json.
+// their lab's own paths.json apart), else %APPDATA%\ProjectTiger\paths.json.
 std::wstring pathsJsonFile() {
     const std::wstring custom = d1lw::envVar(L"D1_PATHS_CONFIG");
     if (!custom.empty()) return custom;
     const std::wstring appdata = d1lw::envVar(L"APPDATA");
-    return appdata.empty() ? std::wstring() : appdata + L"\\d1reimagined\\paths.json";
+    return appdata.empty() ? std::wstring() : d1l::userFolder(appdata) + L"\\paths.json";
 }
 
 std::wstring boxText(const char* box) { return widen(box); }
@@ -1001,6 +1003,33 @@ std::vector<std::wstring> runFolderRoots() {
     return roots;
 }
 
+std::wstring dataFolder() { return runFolderRoots().front(); }
+
+std::vector<std::filesystem::path> cleanableStaging() {
+    if (!testerMode()) return {};
+    bool workspaceInEnv = false;
+    for (const wchar_t* name : {L"D1_STAGING", L"D1_WORKSPACE", L"D1_ROOT"}) workspaceInEnv = workspaceInEnv || !d1lw::envVar(name).empty();
+    const std::wstring file = pathsJsonFile();
+    std::string text;
+    bool present = false;
+    // A paths.json that is there but cannot be read (or is empty) may name a workspace: leave everything alone.
+    if (!file.empty() && (!readExisting(file, text, present) || (present && text.empty()))) return {};
+    return d1l::cleanableStaging(text, workspaceInEnv,
+                                 widen(d1l::defaultDataRoot(narrow(d1lw::envVar(L"LOCALAPPDATA")))),
+                                 file.empty() ? std::filesystem::path() : std::filesystem::path(file).parent_path());
+}
+
+std::filesystem::path sessionStaging() {
+    const std::wstring file = pathsJsonFile();
+    return d1l::sessionStaging(file.empty() ? std::string() : d1lw::readFile(file), d1lw::envVar(L"D1_STAGING"), d1lw::envVar(L"D1_WORKSPACE"),
+                               d1lw::envVar(L"D1_ROOT"), std::filesystem::path(file).parent_path());
+}
+
+std::filesystem::path emulatorFolder(const std::wstring& release) {
+    const std::wstring file = pathsJsonFile();
+    return d1l::emulatorFolder(d1lw::envVar(L"D1_SHADPS4"), release, file.empty() ? std::string() : d1lw::readFile(file));
+}
+
 namespace {
 // "Save bug report" gathers on a worker thread, so the window keeps drawing; the answer is shown when kMsgReportSaved arrives.
 struct SaveJob {
@@ -1571,9 +1600,11 @@ float keyBlock(ImDrawList* dl, float x, float y, float width) {
 void stepper(ImDrawList* dl, float x, float y, float width) {
     static const char* const kNames[4] = {"Find your game", "Prepare game data", "Set up the network", "Check everything"};
     static const d1l::GuidedStep kSteps[4] = {d1l::GuidedStep::FindGame, d1l::GuidedStep::PrepareData, d1l::GuidedStep::Network, d1l::GuidedStep::Verify};
-    // Local servers: the four steps. Hosted servers: the three of d1l::hostedSteps (the data and network jobs, when the script lists a check
-    // for them, count under "Check everything").
-    const int n = w.hosted ? 3 : 4;
+    // Local servers: the four steps, without the network one unless the script lists that check (an emulator with its own network needs
+    // none). Hosted servers: the three of d1l::hostedSteps (the data and network jobs, when the script lists a check for them, count under
+    // "Check everything").
+    const bool noNetwork = !w.hosted && !d1l::extraButtonsFor(w.checks).network;
+    const int n = w.hosted || noNetwork ? 3 : 4;
     const std::vector<d1l::StepMark> hostedMarks = w.hosted ? d1l::hostedSteps(w.checks, w.keySaved) : std::vector<d1l::StepMark>();
     const float col = width / static_cast<float>(n), r = S(14), cy = y + r;
     int running = w.busy ? stepOfJob(currentJob()) : -1;
@@ -1582,13 +1613,19 @@ void stepper(ImDrawList* dl, float x, float y, float width) {
         running = running < 0 ? -1 : running == 0 ? 0 : 2;
         need = need < 0 ? -1 : need == 0 ? 0 : need == 4 ? 1 : 2;
     }
+    // Without the network step, the check is the third mark.
+    const auto step = [noNetwork](int i) { return noNetwork && i == 2 ? 3 : i; };
+    if (noNetwork) {
+        running = running == 3 ? 2 : running;
+        need = need == 3 ? 2 : need;
+    }
     Badge badge[4];
     for (int i = 0; i < n; ++i) {
-        const bool done = i != running && (w.hosted ? hostedMarks[static_cast<size_t>(i)].done : d1l::guidedStepDone(w.checks, kSteps[i]));
+        const bool done = i != running && (w.hosted ? hostedMarks[static_cast<size_t>(i)].done : d1l::guidedStepDone(w.checks, kSteps[step(i)]));
         badge[i] = i == running ? Badge::Running : done ? Badge::Ok : need == i ? Badge::Warn : Badge::Pending;
     }
     for (int i = 0; i < n; ++i) {
-        const char* name = w.hosted ? hostedMarks[static_cast<size_t>(i)].name.c_str() : kNames[i];
+        const char* name = w.hosted ? hostedMarks[static_cast<size_t>(i)].name.c_str() : kNames[step(i)];
         const float cx = x + col * (static_cast<float>(i) + 0.5f);
         if (i + 1 < n) {  // the connector to the next mark: lit once this step is done
             const float nx = x + col * (static_cast<float>(i) + 1.5f);
@@ -1879,7 +1916,9 @@ bool draw(ImVec2 size) {
     y += S(56) + S(12);
     y += drawParagraph(dl, fonts.inter400, ds::caption, ImVec2(x0, y), colour::muted,
                        w.hosted ? "Finds your game and checks that everything is in place. You paste your key once."
-                                : "Finds your game, prepares its data and sets up the network. Windows asks for your permission once, for the network.",
+                                : d1l::extraButtonsFor(w.checks).network
+                                      ? "Finds your game, prepares its data and sets up the network. Windows asks for your permission once, for the network."
+                                      : "Finds your game and prepares its data. Nothing in Windows is changed.",
                        leftW, Align::Left, 1.45f) + S(16);
     stepper(dl, x0, y, leftW);
     y += S(14) * 2 + S(18) + S(14) + S(24);
@@ -1924,11 +1963,11 @@ bool draw(ImVec2 size) {
         float x = x0;
         const float ry = std::max(y + S(52), rowsTop);
         const char* labels[4] = {"Find my game", "Prepare data", "Set up network", "Check again"};
-        // Hosted servers: only the buttons for steps the script's list asks for (rule E); local: all four, as ever.
+        // Only the buttons for steps the script's list asks for (rule E); local servers always offer Prepare data.
         const d1l::ExtraButtons extra = d1l::extraButtonsFor(w.checks);
         int shownIdx[4], count = 0;
         for (int i = 0; i < 4; ++i) {
-            if (w.hosted && ((i == 1 && !extra.prepareData) || (i == 2 && !extra.network && !w.networkFailed))) continue;
+            if ((w.hosted && i == 1 && !extra.prepareData) || (i == 2 && !extra.network && !w.networkFailed)) continue;
             shownIdx[count++] = i;
         }
         const float gap = S(8), bw = (leftW - static_cast<float>(count - 1) * gap) / static_cast<float>(count);  // equal buttons across the column

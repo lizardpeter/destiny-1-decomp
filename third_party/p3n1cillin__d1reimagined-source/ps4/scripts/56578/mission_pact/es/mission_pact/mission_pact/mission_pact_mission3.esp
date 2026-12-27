@@ -25,5 +25,5 @@ script main():
     obj_m7_o3b.announce()
     bundle_66c01eb9.begin_rooms()
     sleep_until(bundle_66c01eb9.rooms_cleared())
-    sleep_until(obj_m7_o3b.reached())
+    sleep_until_timeout(obj_m7_o3b.reached(), 180)  # ours: the waypoint is outside this volume
     obj_m7_o3b.finish()

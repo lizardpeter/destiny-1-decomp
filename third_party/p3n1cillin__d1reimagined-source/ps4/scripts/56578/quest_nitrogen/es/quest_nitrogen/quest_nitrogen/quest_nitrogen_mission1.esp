@@ -11,6 +11,7 @@
 # fires). There is no squad or other evidence in this phase to wait on besides the trigger.
 
 quest_nitrogen_goto_nav nitrogen_goto_lower_garden_objective
+encounter_handle bundle_1e92ac86
 
 script init(): pass
 
@@ -20,5 +21,6 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     nitrogen_goto_lower_garden_objective.announce()
-    sleep_until(nitrogen_goto_lower_garden_objective.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(nitrogen_goto_lower_garden_objective.reached() or bundle_1e92ac86.entered())
     nitrogen_goto_lower_garden_objective.finish()

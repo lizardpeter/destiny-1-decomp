@@ -193,6 +193,13 @@ def script_start(world, repo=REPO):
     return sets[0] if len(sets) == 1 else None
 
 
+def base_world(world):
+    """The world a variant is made from: a reworked strike's (`_com01`) base, an event Tower's everyday Tower."""
+    if world.endswith('_com01'):
+        return world.removesuffix('_com01')
+    return 'city_tower_default1' if world.startswith('city_tower_') else world
+
+
 def script_slice(world, repo=REPO):
     """The slice set the repository's own script for `world` starts in (`@start_slice`: a region's name, its hash or
     the number), or None. Better than a stand-in: that is where the script's first phase is played."""
@@ -457,6 +464,9 @@ def bind(content, activities, manifest, legacy, hosts, captured=None):
             cap_start, cap_source = twin[1], f'capture of {twin[0]}'
         elif cap_start is None and w in seen_world and seen_world[w][0] != row['index']:
             cap_start, cap_source = seen_world[w][1], f'capture of {seen_world[w][0]} (same world)'
+        elif cap_start is None and w and seen_world.get(base_world(w), (None, None))[1] in content.valid_sets(w):
+            # Nobody recorded the variant: it starts where the live host started its base world.
+            cap_start, cap_source = seen_world[base_world(w)][1], f'capture of {seen_world[base_world(w)][0]} (base world)'
         if w:
             if cap_start is not None:
                 row['start_region'], row['start_source'] = cap_start, cap_source

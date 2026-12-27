@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -9,7 +9,7 @@ import type { InfoState } from "@/bridge/messages";
 
 afterEach(cleanup);
 
-const info: InfoState = { rotation: "", players: "", status: "", news: "Servers restart soon", teleport: false, language: 1, setup: "Setup 5 of 5", setupState: "Setup complete", setupNext: "", setupHint: "", activitiesWhy: "" };
+const info: InfoState = { rotation: "", players: "", status: "", news: "Servers restart soon", teleport: false, teleportKey: "F1", language: 1, setup: "Setup 5 of 5", setupState: "Setup complete", setupNext: "", setupHint: "", activitiesWhy: "" };
 const friends: FriendsView = {
   loaded: true,
   friends: [{ name: "Ada", online: true }],
@@ -36,13 +36,15 @@ describe("HomeScreen", () => {
     fireEvent.change(screen.getByLabelText("Activity number"), { target: { value: "168" } });
     fireEvent.click(screen.getByRole("button", { name: "Play: Test server" }));
     fireEvent.click(screen.getByRole("button", { name: "Play: Test server on This PC" }));
-    fireEvent.click(screen.getByLabelText("F10 test teleport"));
+    fireEvent.click(screen.getByLabelText("Test teleport (F1)"));
     fireEvent.click(screen.getByRole("button", { name: "Open item manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mission sandbox" }));
     expect(onAction.mock.calls.map(([a]) => a)).toEqual([
       { type: "home/play", payload: { mode: "test", session: "mission1", activity: 168 } },
       { type: "home/play", payload: { mode: "test-this-pc", session: "mission1", activity: 168 } },
       { type: "tools/teleport", payload: { enabled: true } },
       { type: "tools/open-items" },
+      { type: "tools/open-sandbox" },
     ]);
   });
 

@@ -10,6 +10,7 @@ cosmo_portal_2_objective obj_r1_s2_strike2_phase03_m1
 cosmo_portal_2_goto_area_nav obj_r1_s2_strike2_phase03_m2
 location array
 encounter_handle enc_dome_c_portal2
+encounter_handle enc_dome_hive_portal2
 
 script init(): pass
 
@@ -21,8 +22,10 @@ def user_import():
 script main():
     obj_r1_s2_strike2_phase03_m1.announce()
     enc_dome_c_portal2.begin_array()
-    sleep_until(enc_dome_c_portal2.array_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_dome_c_portal2.array_cleared() or enc_dome_hive_portal2.passed())
     obj_r1_s2_strike2_phase03_m1.finish()
     obj_r1_s2_strike2_phase03_m2.announce()
-    sleep_until(obj_r1_s2_strike2_phase03_m2.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(obj_r1_s2_strike2_phase03_m2.reached() or enc_dome_hive_portal2.entered())
     obj_r1_s2_strike2_phase03_m2.finish()

@@ -33,6 +33,7 @@ player_monitor pm_air_lock_3 bind(tv_air_lock_3)
 trigger_volume tv_spawn_ambient
 player_monitor pm_spawn_ambient bind(tv_spawn_ambient)
 static_array<player_monitor, 4> pm_puzzle_start
+encounter_handle raid_promise_guard
 
 script init(): pass
 
@@ -65,7 +66,8 @@ script main():
     po_guard_caves.announce()
     sc_ambient.wake()
     sc_puzzle.wake()
-    sleep_until(pm_air_lock_1.test_any_inside())
-    sleep_until(pm_air_lock_2.test_any_inside())
-    sleep_until(pm_air_lock_3.test_any_inside())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pm_air_lock_1.test_any_inside() or raid_promise_guard.entered())
+    sleep_until(pm_air_lock_2.test_any_inside() or raid_promise_guard.entered())
+    sleep_until(pm_air_lock_3.test_any_inside() or raid_promise_guard.entered())
     po_guard_caves.finish()

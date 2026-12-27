@@ -36,6 +36,7 @@
 //! | `D1_AH_CRUCIBLE_IS_FFA=1` | A free-for-all launch's activity state sets the client's `is_ffa` option (off by default) |
 //! | `D1_AH_CRUCIBLE_PLAYER_TEAM` | One spawn team (player bundle A `+0x38`) for every player; unset: each player's match team |
 //! | `D1_AH_PLAYLIST_ACTIVITIES` | Comma-separated activity indices (Private Match game types: Control = 401, ...). When the launched activity is one, the global activity state also names it at `+0x682` (entry 0 at `+0x684`), where the client takes the match mode from ([`crate::messages::GlobalActivityState::set_playlist`]). Unset: those bytes stay as they were |
+//! | `D1_AH_OWN_RULES=1` | Any activity not on that list names no playlist (`0xFFFF` at `+0x682`), so the client takes its own mode, not activity 0's (the Tower's) |
 //! | `D1_AH_WORLD_PERIOD_MS` | (main.rs) Also the rate of the match clock and the timer row; unset: 30 world ticks a second |
 
 use std::collections::{HashMap, VecDeque};

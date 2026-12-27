@@ -154,6 +154,114 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_mars_m03_penthouse: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending():
+            if idle_after([sq_room1_support4, sq_room3_wave1_support1, sq_room3_wave1_support2, sq_room3_wave2_support1, sq_room3_wave2_support2, sq_room3_wave2_support3, sq_room3_wave3_major1, sq_room3_wave3_support1, sq_room3_wave3_support2, sq_room3_wave3_support3, sq_room2_support1, sq_room2_support2], []) > 0:
+                cw_0.give_up("sq_room1_support4", sq_room1_support4, true)
+                cw_1.give_up("sq_room3_wave1_support1", sq_room3_wave1_support1, true)
+                cw_2.give_up("sq_room3_wave1_support2", sq_room3_wave1_support2, true)
+                cw_3.give_up("sq_room3_wave2_support1", sq_room3_wave2_support1, true)
+                cw_4.give_up("sq_room3_wave2_support2", sq_room3_wave2_support2, true)
+                cw_5.give_up("sq_room3_wave2_support3", sq_room3_wave2_support3, true)
+                cw_6.give_up("sq_room3_wave3_major1", sq_room3_wave3_major1, true)
+                cw_7.give_up("sq_room3_wave3_support1", sq_room3_wave3_support1, true)
+                cw_8.give_up("sq_room3_wave3_support2", sq_room3_wave3_support2, true)
+                cw_9.give_up("sq_room3_wave3_support3", sq_room3_wave3_support3, true)
+                cw_10.give_up("sq_room2_support1", sq_room2_support1, true)
+                cw_11.give_up("sq_room2_support2", sq_room2_support2, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_room1_support4:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room3_wave1_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room3_wave1_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room3_wave2_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room3_wave2_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room3_wave2_support3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room3_wave3_major1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room3_wave3_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room3_wave3_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room3_wave3_support3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room2_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_room2_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_room1_support4:
+        return cw_0.still_for()
+    if sq == sq_room3_wave1_support1:
+        return cw_1.still_for()
+    if sq == sq_room3_wave1_support2:
+        return cw_2.still_for()
+    if sq == sq_room3_wave2_support1:
+        return cw_3.still_for()
+    if sq == sq_room3_wave2_support2:
+        return cw_4.still_for()
+    if sq == sq_room3_wave2_support3:
+        return cw_5.still_for()
+    if sq == sq_room3_wave3_major1:
+        return cw_6.still_for()
+    if sq == sq_room3_wave3_support1:
+        return cw_7.still_for()
+    if sq == sq_room3_wave3_support2:
+        return cw_8.still_for()
+    if sq == sq_room3_wave3_support3:
+        return cw_9.still_for()
+    if sq == sq_room2_support1:
+        return cw_10.still_for()
+    if sq == sq_room2_support2:
+        return cw_11.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -208,7 +316,7 @@ def thinned(sq, size, n):
 # The penthouse as lanes of beats (see beats.mjs), with the values, tasks and gaps of the reference notes of the 2014 build (v41375, not 56578: that build's folder holds
 # only its header; the task hashes are rows of this build's objectives). The courtyard door stands shut until the second wave of the last room is down.
 def begin_rooms():
-    for sq in [sq_room0_support1, sq_room1_anchor1, sq_room1_support1, sq_room1_support2, sq_room1_support3, sq_room1_support4, sq_room1_support5, sq_room1_support6]:
+    for sq in [sq_room0_support1, sq_room1_anchor1, sq_room1_support1, sq_room1_support2, sq_room1_support3, sq_room1_support4]:
         sq.set_objective(obj_penthouse_m03_room0and1)
     o_courtyard_door_dummy.create()
     o_courtyard_door_dummy.set_device_position(0)
@@ -264,9 +372,9 @@ script lane_room_b_front():
     sq_room1_support2.set_task("0xC2985A47")
 
 def begin_far_rooms():
-    for sq in [sq_room2_support1, sq_room2_support2, sq_room3_wave1_support1, sq_room3_wave1_support2, sq_room3_wave1_support3, sq_room3_wave2_support1, sq_room3_wave2_support2, sq_room3_wave2_support3, sq_room3_wave3_major1, sq_room3_wave3_support1, sq_room3_wave3_support2, sq_room3_wave3_support3]:
+    for sq in [sq_room2_support1, sq_room2_support2, sq_room3_wave1_support1, sq_room3_wave1_support2, sq_room3_wave2_support1, sq_room3_wave2_support2, sq_room3_wave2_support3, sq_room3_wave3_major1, sq_room3_wave3_support1, sq_room3_wave3_support2, sq_room3_wave3_support3]:
         sq.set_objective(obj_penthouse_m03_room2)
-    for sq in [sq_room3_wave1_support1, sq_room3_wave1_support2, sq_room3_wave1_support3, sq_room3_wave2_support1, sq_room3_wave2_support2, sq_room3_wave2_support3, sq_room3_wave3_major1, sq_room3_wave3_support1, sq_room3_wave3_support2, sq_room3_wave3_support3]:
+    for sq in [sq_room3_wave1_support1, sq_room3_wave1_support2, sq_room3_wave2_support1, sq_room3_wave2_support2, sq_room3_wave2_support3, sq_room3_wave3_major1, sq_room3_wave3_support1, sq_room3_wave3_support2, sq_room3_wave3_support3]:
         sq.set_objective(obj_penthouse_m03_room3)
     lane_far.wake()
 
@@ -362,3 +470,7 @@ script lane_third():
 
 def rooms_cleared():
     return rooms_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_room0_support1.area_entered()

@@ -39,6 +39,8 @@ cp -a "$SRC/ps4/fixtures" "$SRC/ps4/capture-rig" "$tmp/repo/ps4/"
 # node_modules: it imports the built BullShcript from D1H_TIGER). The post-game watcher is the repo's own tool.
 [[ -d $SRC/ps4/profiles ]] && cp -a "$SRC/ps4/profiles" "$tmp/repo/ps4/"
 [[ -d $SRC/tools/script-host ]] && { mkdir -p "$tmp/repo/tools"; cp -a "$SRC/tools/script-host" "$tmp/repo/tools/"; }
+# The patrols' missions (D1_AH_PUBLIC_AMBIENT) run on the project's own runner, which the activity host starts from this copy.
+[[ -d $SRC/lab/script-runner ]] && { mkdir -p "$tmp/repo/lab"; cp -a "$SRC/lab/script-runner" "$tmp/repo/lab/"; }
 install -m 644 "$SRC/tools/ps4_setup/d1-postgame-watch.py" "$tmp/repo/tools/ps4_setup/"
 # The item and talent tools the responder runs (D1_TALENT_NODE_TOOL: a talent node chosen in game is applied and
 # pushed) and what they read, at the same relative paths as in the repo.

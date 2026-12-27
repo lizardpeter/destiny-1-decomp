@@ -15,7 +15,10 @@ strike_overlord_objective_nav pf_interact_boss_objective
 strike_overlord_placement pf_interact_boss_placement
 strike_overlord_objective pf_kill_bosses
 strike_overlord_objective pf_disable_turrets
+nav_point _nav_point
 encounter_handle enc_crux_overlord
+encounter_handle enc_arena_overlord
+encounter_handle enc_hull_overlord
 trigger_volume tv_open_arena
 player_trigger pt_open_arena bind(tv_open_arena)
 
@@ -24,6 +27,9 @@ script init(): pass
 script complete(): pass
 
 script main():
+    enc_crux_overlord.make_recorded_6()
+    enc_hull_overlord.open_crux()
+    enc_arena_overlord.open_arena()
     pf_interact_boss_objective.announce()
     pf_interact_boss_placement.arm()
     sleep_until(pf_interact_boss_placement.used())
@@ -31,10 +37,13 @@ script main():
     pt_open_arena.reset()
     sleep_until(pt_open_arena.is_triggered())
     pf_disable_turrets.announce()
+    pf_disable_turrets._player_objective.nav_point_activate(_nav_point)  # waypoint: the live capture's
     enc_crux_overlord.arm_controls()
     enc_crux_overlord.begin_bosses()
     sleep_until(enc_crux_overlord.controls_used())
+    pf_disable_turrets._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_disable_turrets.finish()
+    enc_crux_overlord.open_recorded_6()
     pf_kill_bosses.announce()
     sleep_until(enc_crux_overlord.bosses_dead())
     pf_kill_bosses.finish()

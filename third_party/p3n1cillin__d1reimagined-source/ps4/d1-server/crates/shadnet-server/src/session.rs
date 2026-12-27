@@ -17,12 +17,14 @@
 
 use std::sync::Arc;
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use prost::Message;
 use shadnet_wire::{
     encode_notification, encode_reply, read_packet_timed, write_all_timed, Command, ErrorType, Notification,
-    Packet, PacketType, ReadError,
+    Packet, PacketType, ReadError, MOD_MESSAGE_COMMAND, MOD_REQUEST_MAX,
 };
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
 
@@ -40,10 +42,66 @@ pub struct Session {
     authenticated: bool,
     /// The npid this connection claimed at `Login`. Empty until then.
     npid: String,
+    /// Who the relay says this is (`--seat-bind`): the only name it may log in as.
+    seat: Option<Seat>,
+    /// Mod messages left in this connection's bucket, and when it was last filled.
+    mod_budget: (f64, Instant),
+    /// A mod message was passed on, so the responder is told when the connection goes.
+    used_mods: bool,
+}
+
+/// The relay's first line on a `--seat-bind` connection: `{"name":…,"tester":…}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seat {
+    pub name: String,
+    pub tester: String,
+}
+
+const SEAT_LINE_MAX: usize = 512;
+/// Mod messages a connection may send at once, and how fast that refills. The responder limits each player again.
+const MOD_BURST: f64 = 10.0;
+const MOD_PER_SECOND: f64 = 2.0;
+
+/// Read the seat line byte by byte, so nothing of the client's own stream is taken with it. `Some(None)`: a line
+/// without the set's `secret`, whose connection is served as anyone's.
+async fn read_seat(stream: &mut TcpStream, secret: Option<&str>) -> Option<Option<Seat>> {
+    let mut line = Vec::new();
+    loop {
+        let b = stream.read_u8().await.ok()?;
+        if b == b'\n' {
+            break;
+        }
+        if line.len() == SEAT_LINE_MAX {
+            return None;
+        }
+        line.push(b);
+    }
+    let v: serde_json::Value = serde_json::from_slice(&line).ok()?;
+    let field = |k: &str| v.get(k)?.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let seat = Seat { name: field("name")?, tester: field("tester")? };
+    Some((secret.is_some() && field("secret").as_deref() == secret).then_some(seat))
+}
+
+/// One datagram for the responder: `[u32 LE length][{"npid","tester","conn"}][the client's JSON]`.
+fn mod_datagram(npid: &str, tester: Option<&str>, conn: u64, secret: Option<&str>, json: &[u8]) -> Vec<u8> {
+    let head = serde_json::json!({ "npid": npid, "tester": tester, "conn": conn, "secret": secret }).to_string();
+    [&(head.len() as u32).to_le_bytes()[..], head.as_bytes(), json].concat()
 }
 
 impl Session {
     pub async fn run(stream: TcpStream, peer: SocketAddr, state: Arc<ServerState>) {
+        Self::serve(stream, peer, state, None).await
+    }
+
+    /// A connection on `--seat-bind`, which opens with the relay's seat line.
+    pub async fn run_vouched(mut stream: TcpStream, peer: SocketAddr, state: Arc<ServerState>) {
+        match tokio::time::timeout(state.limits.io_timeout, read_seat(&mut stream, state.seat_secret.as_deref())).await {
+            Ok(Some(seat)) => Self::serve(stream, peer, state, seat).await,
+            _ => warn!(peer = %peer, "no seat line on the seat port - closing"),
+        }
+    }
+
+    async fn serve(stream: TcpStream, peer: SocketAddr, state: Arc<ServerState>, seat: Option<Seat>) {
         // Destiny's traffic is small and latency-sensitive; Nagle only muddies the trace timing.
         if let Err(e) = stream.set_nodelay(true) {
             warn!(peer = %peer, "set_nodelay failed: {e}");
@@ -95,6 +153,9 @@ impl Session {
             ledger: GateLedger::new(),
             authenticated: false,
             npid: String::new(),
+            seat,
+            mod_budget: (MOD_BURST, Instant::now()),
+            used_mods: false,
         };
 
         // The server speaks first. shadPS4 blocks on this immediately after connect() and drops the
@@ -159,6 +220,9 @@ impl Session {
             );
             deliver(&state, &outcome);
         }
+        if session.used_mods {
+            session.forward_mod(br#"{"mod":"chat","op":"bye"}"#);
+        }
         drop(session.outbox);
         if !writer_done {
             let _ = writer_task.await;
@@ -210,6 +274,9 @@ impl Session {
             }
         }
 
+        if packet.command == MOD_MESSAGE_COMMAND {
+            return self.handle_mod(&packet);
+        }
         let cmd = Command::from_u16(packet.command);
         match cmd {
             Some(Command::Login) => self.handle_login(&packet),
@@ -254,6 +321,11 @@ impl Session {
             }
         };
 
+        // Another name than the relay's costs the vouching (and with it the chat), never the sign-on.
+        if let Some(seat) = self.seat.take_if(|s| s.name != reported) {
+            warn!(peer = %self.peer, seated = %seat.name, asked = %reported.escape_debug(), tester = %seat.tester, "login under another name than the relay's - not vouched");
+        }
+
         let (npid, identity) = match self.state.login(self.conn_id, &reported) {
             Ok(v) => v,
             Err(LoginRefusal::ConnectionGone) => return self.reply(packet, ErrorType::Invalid, &[]),
@@ -290,6 +362,41 @@ impl Session {
             "<-- LoginReply - NP identity granted (gate A satisfied)"
         );
         self.reply(packet, ErrorType::NoError, &reply.encode_to_vec())
+    }
+
+    fn forward_mod(&self, json: &[u8]) -> bool {
+        let Some(socket) = &self.state.mods else { return false };
+        let tester = self.seat.as_ref().map(|s| s.tester.as_str());
+        let secret = self.state.seat_secret.as_deref();
+        socket.send(&mod_datagram(&self.npid, tester, self.conn_id, secret, json)).is_ok()
+    }
+
+    /// `ModMessage`: passed to the responder as it is, under this connection's identity. Answers come back as pushes.
+    fn handle_mod(&mut self, packet: &Packet) -> Result<(), ()> {
+        if !self.authenticated {
+            return self.reply(packet, ErrorType::Unauthorized, &[]);
+        }
+        if self.state.mods.is_none() {
+            return self.reply(packet, ErrorType::Unsupported, &[]);
+        }
+        let now = Instant::now();
+        let (left, at) = &mut self.mod_budget;
+        *left = (*left + now.duration_since(*at).as_secs_f64() * MOD_PER_SECOND).min(MOD_BURST);
+        *at = now;
+        if *left < 1.0 {
+            return self.reply(packet, ErrorType::TooSoon, &[]);
+        }
+        *left -= 1.0;
+        let json = packet.request_blob();
+        if json.len() > MOD_REQUEST_MAX {
+            return self.reply(packet, ErrorType::TooLarge, &[]);
+        }
+        if std::str::from_utf8(json).is_err() || json.first() != Some(&b'{') {
+            return self.reply(packet, ErrorType::Malformed, &[]);
+        }
+        self.used_mods = true;
+        let error = if self.forward_mod(json) { ErrorType::NoError } else { ErrorType::Unsupported };
+        self.reply(packet, error, &[])
     }
 
     fn handle_get_token(&mut self, packet: &Packet) -> Result<(), ()> {

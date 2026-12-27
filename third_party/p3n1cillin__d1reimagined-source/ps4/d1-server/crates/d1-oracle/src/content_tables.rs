@@ -565,7 +565,7 @@ mod tests {
             eprintln!("SKIP: set D1_REPO to the repository root");
             return;
         };
-        if !crate::oodle::default_pkgdir().is_dir() {
+        if !crate::oodle::default_pkgdirs().iter().all(|d| d.is_dir()) {
             eprintln!("SKIP: owned packages absent; set D1_PKGDIR");
             return;
         }

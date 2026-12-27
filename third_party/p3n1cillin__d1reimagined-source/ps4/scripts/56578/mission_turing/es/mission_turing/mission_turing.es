@@ -49,7 +49,22 @@ mission_turing_mission4 chase_echo_checkpoint_mind_a_phase
 mission_turing_mission5 clear_taken_mind_a_phase
 mission_turing_mission6 open_door_mind_a_phase
 
+# flags every player holds for the whole activity (recorded; no name found for them)
+activity_flag player1_activity_flag
+encounter_handle bundle_0e629db4  # recorded sequences
+
 @startup()
 script ss_mission_turing():
     print("script startup")
+    player1_activity_flag.import_only_bind("0x68AFFAE7")
+    player1_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_0e629db4.cdm_tur_010_030_dialogue_sequence.cue_start()
+    bundle_0e629db4.cdm_tur_010_040_dialogue_sequence.cue_start()
+    bundle_0e629db4.cdm_tur_010_050_dialogue_sequence.cue_start()
+# end of recorded sequences

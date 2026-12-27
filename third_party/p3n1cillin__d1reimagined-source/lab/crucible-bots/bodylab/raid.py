@@ -36,21 +36,49 @@ import os
 import time
 
 import eyes as eyes_
+import hands as hands_
+import sightmap
 
-WORLDS = ('venus_raid_1',)
+WORLDS = ('venus_raid_1', 'moon_raid_1', 'raid_epiphany')
 POLL_S = 0.25
 STALE_S = 15.0           # the sidecar writes at least every 2 s while the raid runs
+UNDER_M, UNDER_S = 5.0, 4.0     # m a bot is under its place (or over it) and s it stays there before it is put there
+SUNK_M, SUNK_S = 40.0, 3.0      # m under the lowest floor round about, and s it lives down there: out of the place it is in
 NOTES = ('do', 're', 'mi', 'fa', 'so', 'la', 'ti')
 GORGON_SEES_M = 24.0     # (without the walking map:) a Gorgon nearer than this with nothing between counts as able to see
 SIDES = ('past', 'future')
-BIG = ('hydra', 'harpy_patrol', 'ultra_minotaur')      # never walked into: the Hydras, a Gorgon, Atheon
+BIG = ('hydra', 'harpy_patrol', 'ultra_minotaur', 'ultra_knight', 'red_knight', 'knights_red', 'blue_knight', 'ogre', 'boss')
+#                                                        never walked into: the Hydras, a Gorgon, Atheon; Crota, his Swordbearers and Gatekeepers, Ogres, Ir Yut
 COVER = os.environ.get('CB_RAID_COVER', '0') == '1'      # (take_cover: OFF, it costs lives; its comment says why)
+SHELTER = os.environ.get('CB_RAID_SHELTER', '1') == '1'  # (shelter: on in the parts of SHELTERED)
+STILL = ('boomer', 'ultra_knight', 'shrieker', 'turret', 'ogre', 'boss_left', 'boss_right')        # enemies that keep their place: from where they are seen is worth remembering
+BLIND_N = 3                     # so many looks that met a wall, and none that did not: one does not see it from there
+SHELTERED = set()        # the parts where a bot that is being shot down steps behind a rock (filled below)
+HURT_HP, HURT_S, QUIET_S = 80.0, 3.0, 4.5      # so much in so many seconds and it steps back; so long without a hit and it is out again
+CLAWS = ('thrall', 'exploder', 'dredge', 'cleaver')      # who runs at one: no rock helps against them
 CHEST_M, SHORT_M = 1.3, 4.0      # a ray goes from a bot's chest to this far before the Templar's middle (his own body is no wall)
 SORE_HP, SORE_S = 60.0, 5.0      # (ours; five seconds without a hit bring a Guardian's health back)
 
 
 def d2(a, b):
     return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def squad_places(file):
+    """From <world>.squadmap.json (lab/script-runner/tools/squadmap.py, your own content): where each squad comes from, and where each objective has its
+    squads stand. {'spawns': {'group/squad': place}, 'stands': {'group/objective': [place, ...]}}; empty without the file."""
+    try:
+        groups = json.load(open(file, encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    spawns, stands = {}, {}
+    for group, v in groups.items():
+        k = f'{int(group) & 0xFFFFFFFF:08x}/'
+        spawns.update({k + q['name']: q['spawn'] for q in v.get('squads', ()) if q.get('spawn')})
+        for o in v.get('objectives', ()):
+            at = [a['centre'] for t in o.get('tasks', ()) for a in t.get('areas', ()) if a.get('centre')]
+            stands[k + o['name']] = [p for n, p in enumerate(at) if p not in at[:n]]
+    return {'spawns': spawns, 'stands': stands}
 
 
 class Raid:
@@ -65,7 +93,23 @@ class Raid:
                 places = json.load(open(os.path.join(gen, 'bundles-export', world + '.places.json'), encoding='utf-8'))
             except (OSError, ValueError):
                 places = {'objects': {}, 'volumes': {}}
-        self.obj, self.vol = places['objects'], places['volumes']
+            places['extra'] = {**squad_places(os.path.join(gen, 'bundles-export', world + '.squadmap.json')), **(places.get('extra') or {})}
+        self.obj, self.vol, self.places_ = places['objects'], places['volumes'], places
+        if world == crota_.WORLD and self.obj:
+            none = crota_.learn(self.obj, self.vol)
+            if none:
+                say(f"raid: the places file has no {', '.join(none)}: make it again (raid/raid_places.py)")
+        elif world == oryx_.WORLD and self.obj:
+            none = oryx_.learn(self)
+            if none:
+                say(f"raid: the places file has no {', '.join(none)}: make it again (raid/raid_places.py)")
+                self.obj = {}    # (as with no places file at all: they stay with you)
+        self.hands = hands_.Hands(self)          # what the bots pick up, carry and hit with
+        self.leaps = world == oryx_.WORLD        # (its ways go up steps that nobody walks: hands.hop)
+        self.keep = {}           # (what is known for longer than one part)
+        self.brains, self.game, self.live = [], None, []
+        self.picture = None      # (the walking map as a picture: sightmap.py)
+        self.shun = ()           # boxes of this part nobody is sent into (spots())
         if names is None:
             names = {}
             try:
@@ -90,7 +134,7 @@ class Raid:
         self.you, self.last = None, None         # where you are; where you were last (you are down)
         self.now = 0.0
         self.said = {}
-        self.rooms, self.floors, self.ways = {}, {}, {}
+        self.rooms, self.floors, self.ways, self.lows = {}, {}, {}, {}
         self.no_floor = []       # places where the walking map has floor and the game has none (fell_through)
         self.pose, self.lasts = {}, {}           # where the bots are; where each was last (it fell)
         self.watch, self.sight, self.asked, self.asking, self.places = None, None, {}, [], {}      # (take_cover)
@@ -240,8 +284,11 @@ class Raid:
         if part != self.part:
             if self.part is None or self.part[0] != phase:
                 self.say(f'raid: {phase}: {fn.__doc__.strip().splitlines()[0]}')
-            self.part, self.mem = part, {'t0': now}
+            self.part, self.mem, self.shun = part, {'t0': now}, ()
+            for x in (self.hands.jobs, self.hands.has, self.hands.done, self.hands.air):
+                x.clear()
         self.on = True
+        self.brains, self.game = brains, (brains[0].g if brains else None)
         self.crew = len(brains)
         self.live = [b for b in brains if poses.get(b.i)]
         self.pose = {b.i: poses[b.i] for b in self.live}
@@ -249,8 +296,15 @@ class Raid:
         self.new = {}
         self.targets_up = {}
         self.open_eyes(phase)
+        self.say_names(now)
+        if phase in CARRIED:
+            self.hands.look(now)
         fn(self)
         self.take_cover()
+        if phase in SHELTERED:
+            self.look_back()
+            if SHELTER:
+                self.shelter()
         self.drop_targets(self.targets_up)
         for name, p in self.targets_up.items():
             old = self.B.ENEMIES.get(('o', name)) or {}
@@ -261,6 +315,22 @@ class Raid:
             if was is None or (was['job'], was.get('why')) != (o['job'], o.get('why')):
                 self.tell(i, o, now)
         self.orders = self.new
+        if getattr(self.B, 'TRACK', None):
+            self.track(now)
+
+    def track(self, now):
+        """Where everybody is, once a second, with what he is about: for the reading of a raid afterwards (teacher/bots-*.csv)."""
+        if now - getattr(self, 'track_t', -9.0) < 1.0:
+            return
+        self.track_t = now
+        try:
+            with open(self.B.TRACK, 'a', encoding='utf-8') as f:
+                for i, p in [(0, self.you)] * (self.you is not None) + sorted(self.pose.items()):
+                    o = self.orders.get(i) or {}
+                    s = (self.mem.get('fetch') or {}).get(i) or {} if isinstance(self.mem.get('fetch'), dict) else {}
+                    f.write(f"{time.strftime('%H:%M:%S')},{i},{p[0]:.1f},{p[1]:.1f},{p[2]:.1f},{o.get('job', '')},{str(o.get('why', '')).replace(',', ';')[:48]},{s.get('step', '') if isinstance(s, dict) else ''}\n")
+        except OSError:
+            self.B.TRACK = None
 
     def drop_targets(self, keep):
         for k in [k for k in self.B.ENEMIES if k[0] == 'o' and k[1] not in keep]:
@@ -284,6 +354,46 @@ class Raid:
 
     def order(self, i, job, **more):
         self.new[i] = {'job': job, **more}
+
+    def say_names(self, now):
+        """Once a run, for the log: whom the game knows by name (phantom.names; only looked at). What the raid puts on one player goes by it.
+
+        With CB_BOT_KEYS=1 every bot has a name of his own (phantom.own_names). The host is asked for a player bundle for each, and the game's own
+        table says whether it has tied them together. keep['named']: True, then what the raid puts on one player (the Brands, Golgoroth's Gaze, being torn out, the auras) goes
+        to the bot that earned it; False, then it goes to you, as it did before (the raid's way in reads it from bot-poses.json)."""
+        k = self.keep.setdefault('names', {'since': now})
+        if not self.live or now - k['since'] < 25.0:
+            return
+        try:
+            import phantom
+            if 'said' not in k:
+                k['said'] = True
+                self.say('raid: names in the game: ' + phantom.names(self.game))
+            if not k.setdefault('own', phantom.own_names()):
+                return
+            if 'asked' not in k:
+                k['asked'], k['next'] = now, now + 4.0
+                self.B.match_join([b.i for b in self.brains], self.say, True)
+                return
+            if now < k['next']:
+                return
+            ties = phantom.ties(self.game)
+            lost = [b.i for b in self.live if None in ties.get(b.i, (None, None))]
+            k['next'] = now + (4.0 if lost else 15.0)
+            k['bad'] = k.get('bad', 0) + 1 if lost else 0
+            if lost and now - k.setdefault('again', k['asked']) > 20.0:       # (the raid was started anew, or its scripts did not run yet when they were named: once more)
+                k['again'] = now
+                self.B.match_join([b.i for b in self.brains], self.say, True)
+            if not lost and self.keep.get('named') is not True:
+                self.keep['named'] = True
+                self.say('raid: the game knows every bot by his own name now: what the raid puts on one of them stays on him. ' + phantom.names(self.game))
+            elif k['bad'] >= 4 and self.keep.get('named') is not False:
+                self.keep['named'] = False
+                self.say(f'raid: the game does not know bots {lost} by their own names: what the raid puts on them goes to you, as before. ' + phantom.names(self.game))
+        except Exception as e:  # noqa: BLE001
+            if 'failed' not in k:
+                k['failed'] = True
+                self.say(f'raid: names in the game: not read ({type(e).__name__}: {e})')
 
     def free(self):
         """The bots with no job yet that are not standing somewhere for the script nor picking somebody up."""
@@ -412,7 +522,7 @@ class Raid:
             del book[:-12]
         return near
 
-    def spots(self, at, reach):
+    def spots(self, at, reach, shun=True):
         """Every second metre of the floor around a place, on the same piece of floor: [(cell, (x, y, z))]."""
         nm, rooms = self.ground(at)
         if not rooms:
@@ -431,6 +541,8 @@ class Raid:
             if len(self.places) > 300:
                 self.places.clear()
             self.places[key] = got
+        if self.shun and shun:
+            return [q for q in got if not any(v[0][0] <= q[1][0] <= v[1][0] and v[0][1] <= q[1][1] <= v[1][1] for v in self.shun)]
         return got
 
     @staticmethod
@@ -482,6 +594,119 @@ class Raid:
             if p is not None and i in sore:
                 o['cover'] = p
                 taken.append(p)
+
+    # ---- behind a rock -----------------------------------------------------------------------------------------------------
+    def sees(self, a, b):
+        """Is nothing of a rock's size between two places? From the holes of the walking map; without one: yes."""
+        nm = getattr(self.B.NAV, 'nm', None)
+        if nm is None:
+            return True
+        if self.picture is None or self.picture[0] is not nm:
+            self.picture = (nm, sightmap.Sight(nm.polys))
+        return self.picture[1].clear(a, b)
+
+    # (Crota's Boomers on their towers:) the walking map only guesses who sees whom over a wall. What the game itself said of a place (a
+    # bot stood there, and its enemy was in sight or was not) counts for more, and is kept with the bots' habits: the next raid begins with it.
+    def seen_from(self, foe, make=False):
+        c = getattr(self.B, 'COACH', None)
+        book = (c.memory if c is not None and isinstance(getattr(c, 'memory', None), dict) else self.__dict__.setdefault('own', {})) \
+            .setdefault('_views', {}).setdefault(self.world, [])
+        near = min(book, key=lambda s: math.dist(s['at'], foe), default=None)
+        if near is None or math.dist(near['at'], foe) > 4.0:
+            if not make:
+                return None
+            near = {'at': [round(v, 1) for v in foe[:3]], 'cells': {}}
+            book.append(near)
+            del book[:-40]
+        return near
+
+    def taught(self, foe, name):
+        """You hit an enemy that keeps its place: it is seen from where you stand, and you chose that place. The book keeps it, and the bots
+        go to places like that first (you are the teacher here)."""
+        if self.you is None or not any(x in name for x in STILL):
+            return
+        page, p = self.seen_from(foe, True), self.you
+        c = page['cells'].setdefault(f'{2 * round(p[0] / 2)},{2 * round(p[1] / 2)},{round(p[2])}', [0, 0])
+        c[1] = min(9, c[1] + 1)
+        mine = page.setdefault('you', [])
+        q = next((q for q in mine if d2(q, p) < 2.0 and abs(q[2] - p[2]) < 1.5), None)
+        if q is not None:
+            q[3] = min(99, q[3] + 1)
+        else:
+            mine.append([round(v, 1) for v in p[:3]] + [1])
+        mine.sort(key=lambda q: -q[3])
+        del mine[8:]
+
+    def yours(self, foe):
+        """Places you shot this enemy from, three hits or more."""
+        page = self.seen_from(foe)
+        return [tuple(q[:3]) for q in (page or {}).get('you', ()) if q[3] >= 3]
+
+    def seen(self, foe, p):
+        """Is this enemy seen from this place? The game's word if there is one, else the walking map's, for its head and for its feet."""
+        got = self.seen_from(foe)
+        c = got['cells'].get(f'{2 * round(p[0] / 2)},{2 * round(p[1] / 2)},{round(p[2])}') if got else None
+        if c and (c[1] or c[0] >= BLIND_N):
+            return c[1] > 0
+        return self.sees(foe, p) and self.sees((foe[0], foe[1], foe[2] - 1.0), p)
+
+    def look_back(self):
+        """Once a second: where the bots stand, and whether they see those who stay where they are."""
+        if self.now - self.mem.get('looked', -9.0) < 1.0:
+            return
+        self.mem['looked'] = self.now
+        was, self.mem['were'] = self.mem.get('were', {}), {k: tuple(e['pos']) for k, e, _ in self.enemies(lambda n: any(x in n for x in STILL))}
+        for b in self.live:
+            me = self.pose[b.i]
+            cells, o = {f'{2 * round(me[0] / 2)},{2 * round(me[1] / 2)},{round(me[2])}'}, self.orders.get(b.i) or {}
+            if o.get('at') and d2(me, o['at']) < 1.6 and abs(me[2] - o['at'][2]) < 1.5:      # (and the place it was given, which may be the next cell's)
+                cells.add(f"{2 * round(o['at'][0] / 2)},{2 * round(o['at'][1] / 2)},{round(o['at'][2])}")
+            for k, at in self.mem['were'].items():
+                v = b.los_seen.get(k)
+                if v and self.now - v[1] < 0.3 and k in was and math.dist(was[k], at) < 1.0:
+                    for cell in cells:
+                        c = self.seen_from(at, True)['cells'].setdefault(cell, [0, 0])
+                        c[1 if v[0] else 0] = min(9, c[1 if v[0] else 0] + 1)
+
+    def hurts(self, b):
+        """It is being shot down: so much in the last seconds, or that a moment ago and not left alone since."""
+        hits = [(t, d) for t, d in getattr(b, 'dmg_taken', ()) if self.now - t < QUIET_S and d > 0]
+        was = self.mem.setdefault('hurts', {})
+        if sum(d for t, d in hits if self.now - t < HURT_S) >= HURT_HP:
+            was.setdefault(b.i, self.now)
+        if b.i in was and (not hits or self.now - was[b.i] > 9.0):
+            del was[b.i]
+        return b.i in was
+
+    def shelter(self):
+        """Who is being shot down gets the nearest place that those who see it now do not see: near its place, or inside its box if it holds one.
+        With claws at its throat it fights."""
+        kept = self.mem.setdefault('rock', {})
+        for b in self.live:
+            o = self.new.get(b.i)
+            if o is None or o.get('cover') or o['job'] not in ('stand', 'guard', 'with you') or o.get('rush') or not self.hurts(b):
+                kept.pop(b.i, None)
+                continue
+            me = self.pose[b.i]
+            foes = sorted((math.dist(e['pos'], me[:3]), e['pos'], any(x in n for x in CLAWS)) for _, e, n in self.enemies())
+            if any(d < 9.0 and claw for d, _, claw in foes):
+                kept.pop(b.i, None)
+                continue
+            k = kept.get(b.i)
+            if k is None or self.now - k[1] > 1.2:
+                eyes = [p for d, p, claw in foes if d < 70.0 and not claw and self.sees(p, me)][:6]
+                best, box = None, o.get('box')
+                if eyes:
+                    for _, p in self.spots(me, 9.0, not box):
+                        if box and not (box[0][0] + 0.7 < p[0] < box[1][0] - 0.7 and box[0][1] + 0.7 < p[1] < box[1][1] - 0.7):
+                            continue
+                        far = 8.0 * sum(self.sees(q, p) for q in eyes) + d2(me, p) + (4.0 if any(d2(p, q) < 1.5 for i, q in self.pose.items() if i != b.i) else 0.0)
+                        if best is None or far < best[0]:
+                            best = (far, p)
+                    best = best if best and best[0] < 8.0 * len(eyes) - 3.0 else None
+                kept[b.i] = k = (best[1] if best else None, self.now)
+            if k[0]:
+                o['cover'] = k[0]
 
     def sight_asks(self, n):
         """At most n rays the brain should have the game look along: [(question, from, to)]."""
@@ -555,11 +780,15 @@ class Raid:
     def must(self, i):
         """An Oracle is up and it is this bot's: nothing else counts (no cover, no other enemy, no way back)."""
         o = self.orders.get(i) or {}
-        return self.on and (o.get('job') == 'shoot' or bool(o.get('full')))
+        return self.on and (o.get('job') == 'shoot' or bool(o.get('full') or o.get('must')))
 
     def full(self, i):
         """Ten seconds to kill a Gorgon: no reload in them (the bots' own cheat, only here)."""
         return self.on and bool((self.orders.get(i) or {}).get('full'))
+
+    def far(self, i):
+        """Metres a bot with this job shoots over (0: as far as anywhere)."""
+        return (self.orders.get(i) or {}).get('far', 0.0) if self.on else 0.0
 
     def soon(self, i):
         """It is put where it has to be at once, and as often as it takes."""
@@ -618,6 +847,9 @@ class Raid:
         elif o.get('job') == 'guard':
             if d2(e['pos'], o['thing']) > o.get('reach', 55.0) and not (SNIPER in name and d < SNIPER_M):
                 return None
+        elif o.get('own'):                                # (it has a place of its own, away from you: what comes near that place)
+            if d > o.get('reach', 65.0) and d2(e['pos'], o['at']) > 40.0 and bias > -30.0:
+                return None
         elif bias > -30.0 and self.you is not None and d2(e['pos'], self.you) > self.habit(b.i, 'chase_m', 40.0) and d > 12.0:
             return None
         return d + bias
@@ -634,13 +866,15 @@ class Raid:
             if self.you is None:
                 return None
             return self.to_you() if d2(me, self.you) > max(5.0, o.get('r', 9.0) * 0.7) else None
-        if o['job'] == 'hold':
-            return False                                     # (its place is a hold: the brain takes it there)
+        if o['job'] in ('hold', 'sword', 'line', 'carry'):
+            return False                                     # (its place is a hold: the brain takes it there; or steer() has it)
         if o['job'] == 'still':
             return None
         if o['job'] == 'shoot':
             if o.get('at'):
                 return o['at'] if d2(me, o['at']) > 0.6 else None
+            if o.get('here'):
+                return None                                  # (from where it stands: the thing hangs in the sky, nobody walks there)
             return self.floor(self.obj.get(o['key'][1]))
         return o['at'] if d2(me, o['at']) > min(1.0, o.get('r', 1.0)) else None
 
@@ -651,6 +885,11 @@ class Raid:
 
     def quiet(self, i):
         return self.on and bool((self.orders.get(i) or {}).get('quiet'))
+
+    def post(self, i):
+        """(middle, box) of the plate or totem this bot was told to stay in, for the coach; None: it has none."""
+        box = (self.orders.get(i) or {}).get('box') if self.on else None
+        return None if box is None else (tuple(round((box[0][k] + box[1][k]) / 2, 1) for k in range(3)), box)
 
     def still(self, i, me):
         """True when the bot should stand where it is (no wandering, no hops)."""
@@ -693,6 +932,10 @@ class Raid:
 
     def job_move(self, b, me, o, tgt, dist, hidden, fwd, strafe, toward):
         job = o['job']
+        if job in ('sword', 'line'):
+            return None
+        if job == 'carry':
+            return 0.0, 0.0                                  # (its hands have it: steer())
         if job == 'still':
             return 0.0, 0.0
         if o.get('cover'):                                 # out of the Templar's sight: there, and no further than two metres from it
@@ -756,7 +999,7 @@ class Raid:
     def hurry(self, i, me):
         """It has a way to go: it runs (the brain's own rule keeps it from running while it shoots)."""
         g = self.goal(i, me)
-        if self.on and (self.orders.get(i) or {}).get('job') in ('trail', 'steps', 'shoot'):
+        if self.on and ((self.orders.get(i) or {}).get('job') in ('trail', 'steps', 'shoot') or (self.orders.get(i) or {}).get('run')):
             return bool(g) and d2(me, g) > 2.5
         return bool(g) and d2(me, g) > 6.0 and not self.quiet(i)
 
@@ -768,14 +1011,26 @@ class Raid:
         if s is not None:
             return s in self.B.HOLD_BOXES and self.B.HOLD_WAIT.get(s, 20.0) < 5.0 and d2(me, s) > 3.0 and self.part[0] == 'bridge_phase03'
         o = self.orders.get(i) or {}
-        return bool(o.get('rush')) and d2(me, o['at']) > 3.0
+        return bool(o.get('rush')) and 'at' in o and d2(me, o['at']) > 3.0
+
+    def steer(self, b, me, now):
+        """The whole step of a bot that has work for its hands (hands.py), or None: then the brain does what it does."""
+        if not self.on:
+            return None
+        if b.gets_you_up():                                    # (you may lie where only a leap leads)
+            to = self.hands.bound(b, me) if getattr(self.B.NAV, 'leaps', None) else None
+            return self.hands.over(b, me, to, now) if to is not None and (b.i in self.hands.air or math.dist(me[:3], to) > 3.0) else None
+        if b.i not in self.orders or b.revive_job():
+            return None
+        fn = STEER.get(self.part[0])
+        return fn(self, b, me, now) if fn else self.hands.work(b, me, now)
 
     def way(self, a, b):
         """Metres to walk from a to b over the map; far when there is no way."""
         nav = self.B.NAV
         if getattr(nav, 'nm', None) is None:
             return d2(a, b)
-        key = (round(a[0]), round(a[1]), round(b[0]), round(b[1]))
+        key = (round(a[0]), round(a[1]), round(a[2] / 3.0), round(b[0]), round(b[1]), round(b[2] / 3.0))      # (there are floors above floors)
         got = self.ways.get(key)
         if got is None:
             pth = nav.path(a, b)
@@ -784,6 +1039,18 @@ class Raid:
                 self.ways.clear()
             self.ways[key] = got
         return got
+
+    def level(self, a, b):
+        """Is there floor all the way on the straight line from a to b, at about its height?"""
+        nm = getattr(self.B.NAV, 'nm', None)
+        if nm is None:
+            return True
+        n = max(1, int(d2(a, b) / 0.6))
+        return all(nm.locate_all(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n, a[2] + (b[2] - a[2]) * k / n, 0.35, 1) for k in range(1, n))
+
+    def needed(self, i):
+        """It must not leave its place, not even to get you up (whoever holds a Totem)."""
+        return self.on and bool((self.orders.get(i) or {}).get('keep'))
 
     def burst(self, i):
         """Everything it has, now: heavy and super."""
@@ -797,7 +1064,7 @@ class Raid:
         """Is there a way for a bot to walk to where you fell? Not into another time, and not into the abyss."""
         if not self.on:
             return True
-        if self.side(a) != self.side(b) or d2(a, b) > 160.0:
+        if self.side(a) != self.side(b) or d2(a, b) > 160.0 or raid_of(self).apart(self, a, b):
             return False
         return self.part[0] != 'throne_phase00' or abs(a[2] - b[2]) < 8.0
 
@@ -807,6 +1074,8 @@ class Raid:
         you in the past nobody could open the gate again)."""
         if not self.on:
             return you
+        if self.part[0] in crota_.PARTS or self.part[0] in oryx_.PARTS:
+            return raid_of(self).comes_back(self, i, you)
         # Atheon's Oracles still sing in the time it was sent to: back there (one bot alone does not get them all)
         cast, away = self.st.get('cast') or {}, self.mem.get('sent') or []
         s = cast.get('what')
@@ -820,11 +1089,40 @@ class Raid:
         out = any(self.side(p) == 'present' for p in self.pose.values())
         return self.floor(gate) if gate and ((fell and self.side(fell) == 'present') or not out) else you
 
+    def may_be(self, p):
+        """May somebody be put there now? Not behind a door that is shut, nor before a wall of it that stands (the walking map knows neither)."""
+        fn = getattr(raid_of(self), 'may_be', None) if self.on and (self.part[0] in crota_.PARTS or self.part[0] in oryx_.PARTS) else None
+        return fn(self, p) if fn else True
+
+    def sunk(self, p):
+        """Is this far under every floor round about? Some places have ground far below on which a dropped bot
+        lives on, and nobody finds a way back from there."""
+        nm = getattr(self.B.NAV, 'nm', None)
+        if nm is None or p is None:
+            return False
+        cell = (int(p[0] // 16), int(p[1] // 16))
+        got = self.lows.get(cell)
+        if got is None or got[0] is not nm:
+            z = [c[2] for c in nm.cent if abs(c[0] - p[0]) < 60.0 and abs(c[1] - p[1]) < 60.0]
+            got = self.lows[cell] = (nm, min(z) if z else None)
+        return got[1] is not None and p[2] < got[1] - SUNK_M
+
     def catchup(self, i, me, now):
         """None: the brain's own catch-up; False: leave it where it is; a place: put it beside that now."""
         if not self.on:
             return None
+        deep = self.mem.setdefault('sunk', {})
+        if self.sunk(me):
+            if now - deep.setdefault(i, now) < SUNK_S:               # (whoever falls to his death is dead by then)
+                return False
+            deep.pop(i)
+            to = self.comes_back(i, self.you if not self.sunk(self.you) else None)
+            self.say(f'raid: bot {i} is alive {-me[2]:.0f} m under it all: back up')
+            return self.floor(to) if to is not None else False
+        deep.pop(i, None)
         o = self.orders.get(i) or {}
+        if o.get('job') in ('sword', 'line', 'carry'):
+            return False
         if 'put' in o or o.get('job') not in ('guard', 'stand', 'shoot'):
             return o.get('put')
         # It has a place of its own to be: it is not pulled back to you, but one that finds no way there for 15 s is put there
@@ -832,8 +1130,22 @@ class Raid:
         way = self.mem.setdefault('way', {})
         w = way.get(i)
         d = d2(me, at) if at else 0.0
-        if d > 90.0:                                      # another room: nobody walks that
+        if d > (150.0 if o.get('own') else 90.0):         # another room: nobody walks that
             return at
+        to = o.get('at')
+        tries = self.mem.setdefault('under', {})
+        spot = (i, round(to[0]), round(to[1])) if to else None
+        if to and d2(me, to) < 5.0 and abs(me[2] - to[2]) > UNDER_M and tries.get(spot, 0) < 2:      # (twice: should the game have no floor at that height, it stays where it is)
+            # right under its place, or over it: it thinks it is there and does not move
+            if w is None or w[0] != 'under' or now - w[3] > 2.0:
+                way[i] = ['under', d, now, now]
+                return False
+            w[3] = now
+            if now - w[2] < UNDER_S:
+                return False
+            way.pop(i)
+            tries[spot] = tries.get(spot, 0) + 1
+            return to
         if d >= 14.0:                                     # (a way round leads away from the place at first)
             d = self.way(me, at)
         key = (o['job'], o.get('why'))
@@ -1840,10 +2152,103 @@ def block_lit(r):
     return bool(o) and (o.get('dev') or 0.0) >= 0.05
 
 
+RELIC_WAIT_S = 6.0       # s an open gate is left to you while you stand out here, and as many again when you are right at it
+GATE_M = 5.5             # m from a gate's middle that counts as in it (the walking map ends 4 m short of it)
+
+
+def relic_runs(r, y):
+    """What needs two people, like the two gates with the shield relics: the relic you do not go
+    for is ours. Two of us go through that gate, clear what guards it, one takes it, and both bring it home. You come first: an open gate is left to
+    you for a moment, and the one you went through is yours."""
+    runs, opened = r.mem.setdefault('runs', {}), r.mem.setdefault('opened', {})
+    held, seen, home = r.st.get('held') or {}, r.mem.setdefault('relic seen', set()), r.mem.setdefault('relics home', set())
+    for s in SIDES:
+        rel, gate = f'{s}_relic.o_relic', THRONE[s]
+        src, there = r.obj.get(gate + '._source_a'), r.obj.get(gate[:-1] + 'b._destination_a')
+        back, out = r.obj.get(gate[:-1] + 'b._source_a'), r.obj.get(gate + '._destination_a')
+        if not (src and there and back and out and r.obj.get(rel)):
+            continue
+        if gate_open(r, s):
+            opened.setdefault(s, r.now)
+        if r.up(rel) is not None:
+            seen.add(s)
+        if s in seen and (not gate_open(r, s) or ((r.st.get('zone') or {}).get(f'{s}_relic.relic_monitor') or 0) > 0):
+            home.add(s)                                             # it is home (its room's own count says so), or its way is shut
+        k = runs.get(s)
+        if s in home:
+            for i in (k or {}).get('team', ()):
+                r.hands.drop(i)
+                r.hands.leave(i)
+            runs.pop(s, None)
+            continue
+        if k is None:
+            if not gate_open(r, s) or y == s or rel in held:
+                continue
+            wait = RELIC_WAIT_S if y == 'present' else 0.0
+            if r.you is not None and y == 'present' and d2(r.you, src) < 15.0:
+                wait *= 2.0
+            can = [b.i for b in r.free() if r.side(r.pose[b.i]) == 'present' and not any(b.i in q['team'] for q in runs.values())]
+            n = min(2, len(can) - 2)                                # (two at least stay for the pillar and the Conflux)
+            if r.now - opened[s] < wait or n < 1:
+                continue
+            team = sorted(can, key=lambda i: r.way(r.pose[i], src))[:n]
+            k = runs[s] = {'team': team, 't0': r.now}
+            r.say(f'raid: the relic of the {s} is ours: bots {team} go for it')
+        for i in list(k['team']):
+            if i not in r.pose:                                     # who falls lets go of it, and somebody else takes his place
+                r.hands.drop(i)
+                r.hands.leave(i)
+                k['team'].remove(i)
+        if not k['team']:
+            runs.pop(s)
+            continue
+        lies = r.up(rel) is not None and rel not in held
+        bearer = next((i for i in k['team'] if (r.hands.holds(i, r.now) or {}).get('what') == 'relic'), None)
+        if bearer is not None and lies and r.now - r.hands.has[bearer]['t'] > 3.0:
+            r.hands.drop(bearer)                                    # (the game says that it lies there: he has let it go)
+            bearer = None
+        cannot = r.hands.fails.get('relic', 0) >= 3                 # (three tries and no hand on it: then it is yours, and they keep the place clear for you)
+        if cannot and lies and not k.get('told'):
+            k['told'] = True
+            r.say(f'raid: a bot cannot pick up a relic: the one of the {s} lies there for you, bots {k["team"]} keep the place clear')
+        taker = min((i for i in k['team'] if r.side(r.pose[i]) == s), key=lambda i: d2(r.pose[i], r.obj[rel]), default=None) if lies and bearer is None and not cannot else None
+        for n, i in enumerate(k['team']):
+            if i in r.new:
+                continue
+            me = r.pose[i]
+            if r.side(me) == 'present':
+                if bearer is not None and (i == bearer or r.side(r.pose[bearer]) == 'present'):
+                    r.order(i, 'stand', at=r.floor(out), r=6.0, why='brought the relic home')
+                elif gate_open(r, s):
+                    if d2(me, src) < GATE_M:
+                        r.order(i, 'stand', at=r.floor(there), r=2.0, put=r.floor(there), why=f'through the gate to the {s}')
+                    else:
+                        r.order(i, 'stand', at=r.floor(src), r=1.5, rush=True, why=f'to the {s} for the relic')
+                continue
+            if i == taker:
+                r.hands.take(i, 'relic', r.obj[rel], r.now, None)
+                r.order(i, 'sword', why='takes the relic')
+            elif bearer is not None and (i == bearer or r.side(r.pose[bearer]) == 'present' or d2(me, back) < 25.0 or d2(me, r.pose[bearer]) > 12.0):
+                if d2(me, back) < GATE_M and gate_open(r, s) and (i == bearer or r.side(r.pose[bearer]) == 'present'):
+                    r.order(i, 'stand', at=r.floor(out), r=3.0, put=r.floor(out), why='through the gate, home')
+                else:
+                    r.order(i, 'stand', at=r.floor(back), r=1.5, rush=i == bearer, why='brings the relic home' if i == bearer else 'covers the relic')
+            else:
+                # until it is up: at what still stands between us and it (the Hydra, its guards, the Minotaurs the storm lets out at the gate), both at one
+                left = [] if r.up(rel) is not None else [e['pos'] for _, e, m in r.enemies(lambda m: m.startswith(f'sq_{s}_')) if any(x in m for x in ('hydra', 'guards', 'minotaur'))
+                                                         and r.side(e['pos']) == s]
+                first = next((r.pose[j] for j in k['team'] if j in r.pose and r.side(r.pose[j]) == s), me)
+                at = min(left, key=lambda p: d2(p, first) + (0.0 if k.get('foe') and d2(p, k['foe']) < 6.0 else 8.0), default=r.obj[rel])
+                k['foe'] = at if left else None
+                spot = left and (crota_.sight_spot(r, i, at, me, 24.0, 9.0, 40.0, avoid=[r.pose[j] for j in k['team'] if j != i and j in r.pose]) or crota_.approach(r, i, at))
+                r.order(i, 'guard', at=r.floor(spot or r.around(at, n, 2, 7.0)), thing=at, r=4.0 if spot else 9.0, reach=80.0, burst=True, put=False, why=f'clears the {s}')
+
+
 def gatekeepers(r):
-    """the Hydra, a bot on each lit pillar, two at the past's while it is open, the rest with you"""
+    """the Hydra, a bot on each lit pillar, two at the past's while it is open, two for the relic you do not go for, the rest with you"""
     y, settled = follow_times(r)
     opener(r, y)
+    relic_runs(r, y)
     foes = r.enemies()
     here = [b for b in r.free() if r.side(r.pose[b.i]) == 'present']
     past = r.obj.get('past_pillar.o_altar') or mid(r.vol.get('past_pillar._volume'))
@@ -2011,3 +2416,28 @@ PARTS = {'landing_phase01': plates, 'bridge_phase00': way_in, 'bridge_phase01': 
 BIAS = {'landing_phase01': plates_bias, 'bridge_phase01': confluxes_bias, 'bridge_phase02': oracles_bias, 'bridge_phase03': templar_bias, 'pit_phase01': walk_bias,
         'pit_phase00': gorgons_bias, 'throne_phase01': gatekeepers_bias, 'throne_phase02': atheon_bias}
 HOLDS = {'landing_phase01': plates_holds, 'bridge_phase03': templar_holds, 'throne_phase01': gatekeepers_holds, 'throne_phase02': atheon_holds}
+
+
+# ---- Crota's End (crota.py) -----------------------------------------------------------------------------------------------
+import crota as crota_  # noqa: E402  (it needs nothing of this file but the Raid it is given)
+
+PARTS.update(crota_.PARTS)
+BIAS.update(crota_.BIAS)
+SHELTERED.update(crota_.PARTS)
+STEER = dict(crota_.STEER)       # who has a bot's hands in a part; the others: hands.py's plain pick-up
+CARRIED = {'throne_phase02', crota_.L, crota_.F}       # the parts where something is picked up and carried (hands.look reads it from the game there)
+
+
+# ---- King's Fall (oryx.py) ------------------------------------------------------------------------------------------------
+import oryx as oryx_  # noqa: E402
+
+PARTS.update(oryx_.PARTS)
+BIAS.update(oryx_.BIAS)
+SHELTERED.update(oryx_.PARTS)
+STEER.update(oryx_.STEER)
+CARRIED |= oryx_.CARRIED
+
+
+def raid_of(r):
+    """The file that knows the raid this part belongs to."""
+    return oryx_ if r.part and r.part[0] in oryx_.PARTS else crota_

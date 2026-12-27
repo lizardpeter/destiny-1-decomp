@@ -6,9 +6,14 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { loadBullshcript } from "../src/bullshcript.mjs";
 import { DefaultTask, KNOWN_ORDERS_TABLE, knownOrdersEnv, parseOrders, readOrders } from "../src/default_task.mjs";
+import { IncidentTable } from "../src/incidents.mjs";
+import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
+import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
 import { Sidecar } from "../src/sidecar.mjs";
 
 const TYPES = { Objective: 3, Squad: 1 };
@@ -56,6 +61,13 @@ describe("known orders", () => {
     assert.deepEqual(sent(all(table(7, -1)), squad()), { objective: ref(7), task: undefined, taskInfluencer: undefined });
     const change = squad({ objective: ref(7) });
     assert.equal(all(table(7, -1)).apply(change), change);
+  });
+
+  it("keeps the nearest table away from a squad placed with none, also on the script's objective", () => {
+    const nearest = (known) => new DefaultTask({ bundles: BUNDLES, fnv1: hash, types: TYPES, tasks: false, first: false, orders: parseOrders("0x9\t5\t6\t0\n"), known });
+    const change = squad({ objective: ref(6) });
+    assert.deepEqual(sent(nearest(undefined), change), { objective: ref(6), task: 0, taskInfluencer: 10 });
+    assert.equal(nearest(table(-1, -1)).apply(change), change);
   });
 
   it("never changes a script's own orders", () => {
@@ -110,5 +122,35 @@ describe("the committed known-orders table against an export", () => {
       }
     }
     assert.equal(seen.size, table.size, "a line names a squad no export has");
+  });
+});
+
+const WORLD = "act_venus_m05_vault";
+const noWorld = bundlesPathFor(WORLD, process.env) ? false : "no content export (set D1_BUNDLES_DIR)";
+describe("a replay with the committed known-orders table", { skip: noWorld }, () => {
+  it("logs a listed squad's order as it is placed", async () => {
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(bundlesPathFor(WORLD, process.env));
+    const folder = join(resolve(dirname(fileURLToPath(import.meta.url)), "../../../ps4/scripts/56578"), WORLD);
+    const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, folder), bundles);
+    const session = await ActivitySession.create({
+      activity: WORLD,
+      assist: { kinds: new Set(["squad", "trigger", "interactable", "cinematic", "ready"]), seconds: 20 }, // ours
+      bs,
+      bundles,
+      emit: () => undefined,
+      incidents: IncidentTable.load(),
+      phaseIndex: 0,
+      scripts: synth.scripts,
+      knownOrders: readOrders(KNOWN_ORDERS_TABLE),
+    });
+    session.handle({ type: "start" });
+    session.handle({ key: "0", type: "player_spawned" });
+    const want = /^default-task: sq_wave1_f1 -> task 6 "0x[0-9A-F]{8}" \(known\)$/;
+    let found;
+    for (let tick = 1; tick <= 600 * session.tickHz && !found; tick++) {
+      found = session.handle({ now: tick, type: "tick" }).find((m) => m.type === "log" && want.test(m.text));
+    }
+    assert.ok(found, "the order was logged");
   });
 });

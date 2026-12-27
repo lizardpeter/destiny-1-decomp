@@ -6,6 +6,12 @@
 // Scourge of Winter (act_venus_m06_ketch), The Devils' Lair strike (cosmo_portal_1) and The Buried City (act_mars_m03_penthouse), with the strike generator's
 // builder (tools/strike-gen/build.mjs); and of the ambient worlds (ambient.mjs).
 //   D1_BUNDLES_DIR=<export> node tools/story-gen/gen.mjs     (or the export folder as the first argument)
+import { applyArrival } from "../strike-gen/arrival.mjs";
+import { applyPositions, applyRecorded } from "../strike-gen/recorded.mjs";
+import { applyObjects } from "../strike-gen/objects.mjs";
+import { applyWaves } from "../strike-gen/waves.mjs";
+import { applySequences } from "../strike-gen/sequences.mjs";
+import { applyIdle } from "../strike-gen/carry.mjs";
 import { build } from "../strike-gen/build.mjs";
 import { spec as archive } from "./archive.mjs";
 import { spec as buried } from "./buried.mjs";
@@ -36,4 +42,11 @@ readmes();
 stats[devilsLair.world] = build(devilsLair);
 devilsReadme();
 Object.assign(stats, batch2(), batch3(), batch4(), batch5(), batch6(), batch7(), batch8(), batch9(), batch10(), batch11(), batch12(), batch13(), batch14(), ambient());
+applyArrival();
+applyRecorded();
+applyObjects();
+applyWaves();
+applySequences();
+applyPositions();
+applyIdle();
 console.log(JSON.stringify(stats));

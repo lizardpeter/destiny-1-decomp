@@ -72,7 +72,8 @@ fn side_key() -> u64 {
 }
 
 /// The served character: `D1_CHARACTER_SOID`, class `D1_CHARACTER_CLASS` (default 0, the served
-/// Titan; [`wire_store`] takes the profile's own class) and level `D1_CHARACTER_LEVEL` (default 40, the geared Guardian's).
+/// Titan) and level `D1_CHARACTER_LEVEL` (default 40, the geared Guardian's). [`wire_store`] takes the
+/// profile's own class and, with the player store, its own level.
 pub fn served_character() -> Character {
     Character {
         id: crate::env_soid("D1_CHARACTER_SOID", 0xD100_0000_0000_0101),
@@ -88,6 +89,13 @@ pub fn wire_store(account: BTreeMap<u16, (u16, u32)>, account_instances: BTreeMa
     // The class is the Guardian's own (its equipped subclass): the default made every Guardian a Titan.
     let mut character = served_character();
     character.class = crate::player_store::guardian_class(Some(&profile)).unwrap_or(character.class);
+    // The level too: the knob's 40 let every Guardian buy what it was too low for (#1229).
+    // A profile with no level entry says nothing about the level (it would read as 1).
+    let level = crate::player_store::current_store().and_then(|m| {
+        let s = m.lock().ok()?;
+        s.chr().summary.as_ref().filter(|m| m.progressions.contains_key(&crate::progression::CHARACTER_LEVEL_INDEX)).map(|m| m.level)
+    });
+    character.level = level.unwrap_or(character.level);
     WireStore { character, account, account_instances, profile, next_soid, side }
 }
 
@@ -138,9 +146,29 @@ pub fn placeholder_yields(content: u16) -> Option<Vec<(u16, u32, u8)>> {
     if !enabled() || !std::env::var("D1_DISMANTLE_PLACEHOLDER").is_ok_and(|v| v == "1") {
         return None;
     }
-    let set = crate::tables::tables().items.get(&content)?.reward_set;
-    let y = crate::inventory_ops::placeholder_yields(set);
-    (!y.is_empty()).then(|| y.to_vec())
+    let y = yields_of(content);
+    (!y.is_empty()).then_some(y)
+}
+
+/// What an item gives back: `(content, quantity, bucket)`. Nothing for an engram, which is decrypted. Gear and Silver Dust items by
+/// [`crate::rewards::currencies::dismantle_yield`], which goes by the item's tier when its own reward set
+/// has no row (most Year 1 and event gear); anything else by its set's row alone.
+fn yields_of(content: u16) -> Vec<(u16, u32, u8)> {
+    let items = &crate::tables::tables().items;
+    if items.get(&content).is_some_and(|r| r.action == crate::tables::ItemAction::Decrypt) {
+        return Vec::new();
+    }
+    let def = crate::content::item_hash(content).and_then(|h| crate::rewards::tables::tables().items.get(&h));
+    let by_tier: Vec<_> = def.map(crate::rewards::currencies::dismantle_yield).unwrap_or_default().into_iter()
+        .filter_map(|(hash, n, _)| {
+            let ci = crate::content::item_index(hash)?;
+            Some((ci, n, items.get(&ci)?.bucket))
+        })
+        .collect();
+    if !by_tier.is_empty() {
+        return by_tier;
+    }
+    items.get(&content).map(|r| crate::inventory_ops::placeholder_yields(r.reward_set).to_vec()).unwrap_or_default()
 }
 
 /// A decoded request.
@@ -239,6 +267,7 @@ pub fn bridge_progressions() {
     let t = crate::tables::tables();
     let mut kept = Vec::new();
     let mut earned = Vec::new();
+    let level = crate::player_store::level_now();
     // XP edits the profile: not while another change works on a copy of it. The callers are ops, which may wait.
     let turn = crate::vendor::wait_save_turn();
     for ((chr, hash), amount) in pending {
@@ -259,6 +288,11 @@ pub fn bridge_progressions() {
         tracing::warn!("      ⭐ SOCIAL rewards -> player store: {amount} of {hash}: {r:?}");
     }
     drop(turn); // the subclass XP pushes, which waits for the client
+    if !earned.is_empty() {
+        if let Err(e) = crate::player_store::cards_follow_level(level) {
+            tracing::warn!("      the cards' level not changed: {e:#}");
+        }
+    }
     for amount in earned {
         crate::player_store::earn_subclass_xp(amount);
     }
@@ -283,6 +317,73 @@ pub fn bridge_progressions() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every weapon and piece of armour the game offers to dismantle gives something back, unless the
+    /// client names no reward set for it (the Gunsmith's free test weapons).
+    #[test]
+    fn all_gear_gives_its_materials_back() {
+        let items = &crate::tables::tables().items;
+        let gear = |b: u8| matches!(b, 0x02..=0x04 | 0x07..=0x0b);
+        let (mut with_row, mut by_tier, mut without) = (0, 0, Vec::new());
+        for (&ci, r) in items.iter().filter(|(_, r)| gear(r.bucket) && r.action == crate::tables::ItemAction::Shard && r.reward_set >= 0) {
+            match (crate::inventory_ops::placeholder_yields(r.reward_set).is_empty(), yields_of(ci).is_empty()) {
+                (_, true) => without.push((ci, r.tier, r.reward_set)),
+                (true, false) => by_tier += 1,
+                (false, false) => with_row += 1,
+            }
+        }
+        assert!(without.len() < 10, "nothing back: {without:?}");
+        assert!(with_row > 1500 && by_tier > 1500, "{with_row} by their own set, {by_tier} by their tier");
+        let test_weapon = items.iter().find(|(_, r)| r.bucket == 0x02 && r.tier == 2 && r.reward_set == -1).unwrap();
+        assert!(yields_of(*test_weapon.0).is_empty());
+        let paid: Vec<_> = items.iter().filter(|(ci, r)| r.action == crate::tables::ItemAction::Decrypt && !yields_of(**ci).is_empty()).collect();
+        assert!(paid.is_empty(), "engrams are decrypted, not dismantled: {paid:?}");
+    }
+
+    /// The served store's level is the player store's: a low Guardian is refused, a level 40 gets as
+    /// far as the price.
+    #[test]
+    fn a_sale_is_refused_by_the_guardians_own_level() {
+        use crate::player_store::{Identity, Store, Summary, TEST_STORE};
+        use crate::vendors::Status;
+        let sales = crate::vendors::testing::market().sales.clone();
+        let m = market(&sales);
+        let t = crate::tables::tables();
+        let &(vendor, sale) = t.rules.iter()
+            .filter(|(k, r)| r.required_level <= 40 && sales.get(k).is_some_and(|s| !s.costs.is_empty() && crate::vendors::purchase::short_of_level(t, k.0, k.1, s, 5).is_some()))
+            .min_by_key(|(k, _)| **k).unwrap().0;
+        let id = Identity { account: 0xD100_0000_0000_0001, character: 0xD100_0000_0000_0101, profile: 0xD100_0000_0000_0201 };
+        let store: &'static _ = Box::leak(Box::new(Mutex::new(Store::in_memory(id, &Default::default()))));
+        TEST_STORE.with(|s| s.set(Some(store)));
+        let entry = BTreeMap::from([(crate::progression::CHARACTER_LEVEL_INDEX, 0)]);
+        // With no level entry the summary's 1 is not the Guardian's level.
+        let none = (1, BTreeMap::new(), 40, Status::NoFunds);
+        for (stored, progressions, level, status) in [(5, entry.clone(), 5, Status::NoProgression), (40, entry, 40, Status::NoFunds), none] {
+            store.lock().unwrap().chr_mut().summary = Some(Summary { level: stored, progressions, ..Default::default() });
+            let mut w = wire_store(Default::default(), Default::default(), vec![0; 0x10000], 1);
+            assert_eq!(w.character.level, level);
+            let chr = w.character.id;
+            let opts = BuyOptions { check_stock: false, refund_window: None };
+            let e = crate::vendors::purchase::buy(&mut w, &m, chr, vendor, sale, clock(1), opts).unwrap_err();
+            assert_eq!(e.status, status, "{}", e.why);
+        }
+        TEST_STORE.with(|s| s.set(None));
+    }
+
+    /// A Year 1 rare weapon and Legendary helmet name sets with no row of their own: Weapon Parts for the
+    /// one, Armor Materials and no Marks for the other.
+    #[test]
+    fn gear_without_a_row_of_its_own_gives_its_tiers() {
+        let items = &crate::tables::tables().items;
+        let of = |bucket: u8, tier: u8, set: i32| {
+            let ci = items.iter().filter(|(_, r)| (r.bucket, r.tier, r.reward_set) == (bucket, tier, set)).map(|(c, _)| *c).min().unwrap();
+            yields_of(ci)
+        };
+        assert_eq!(of(0x02, 4, 186), [(1604, 1, 0x05)]);
+        assert_eq!(of(0x07, 5, 174), [(4556, 3, 0x05)]);
+        assert_eq!(of(0x07, 5, 730), [(4548, 3, 0x23), (4556, 3, 0x05)]);
+        assert_eq!(of(0x24, 5, 732), [], "Legendary artifacts: no amount is known");
+    }
 
     #[test]
     fn rewards_xp_waits_for_the_save_in_progress() {

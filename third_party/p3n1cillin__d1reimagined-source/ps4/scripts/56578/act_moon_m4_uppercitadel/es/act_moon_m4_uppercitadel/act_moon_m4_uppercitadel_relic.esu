@@ -14,3 +14,6 @@ object_filter of_relic_waypoint
 
 def arm():
     o_sword.create()
+
+def held():
+    return o_sword.is_held()

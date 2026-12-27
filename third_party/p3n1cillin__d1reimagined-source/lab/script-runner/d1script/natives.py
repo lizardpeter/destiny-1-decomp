@@ -13,7 +13,7 @@ import re
 from .interp import Native, Wait, fnv1
 
 KIND_OF_TYPE = {1: 'squad', 2: 'actor', 4: 'object', 5: 'sequence', 6: 'cinematic', 16: 'lifetime',
-                29: 'playerTrigger', 32: 'playerObjective', 33: 'objectFilter', 37: 'passenger'}
+                29: 'playerTrigger', 32: 'playerObjective', 33: 'objectFilter', 35: 'loot', 37: 'passenger'}
 LIFETIME = {'pregame': 0, 'countdown': 1, 'active': 2, 'cinematic': 3, 'cinematic_hold': 3, 'results': 5, 'ended': 6}
 LIFETIME_WIRE = {0: 1, 1: 2, 2: 3, 3: 4, 5: 6, 6: 8}
 
@@ -61,6 +61,9 @@ class TriggerVolume(RefOnly):
         return False
 
 
+TEMPERAMENTS = 4        # so many at a time (tools/script-host's squads: the client's own list)
+
+
 class NavPoint(RefOnly):
     pass
 
@@ -70,6 +73,10 @@ class Squad(Row):
         super().__init__(*a)
         self.wave, self.placed_at, self.count, self.reported, self.zero_since, self.placed = 0, None, 0, False, None, False
         self.place_tick = 0
+        self.bodies = 0     # what the script asked for, 0: the stand-in's
+        self.spawn_mode = 0     # how it comes: 0 placed by itself, CARRIED, LET_GO (Actor.m_drop_squad)
+        self.taken_at = None    # its last placement, once remove() took it away
+        self.temperaments = []  # names (hashes) its members are told (_temperament)
 
     def _send(self):
         st = {'wave': self.wave, 'placedAt': self.placed_at}
@@ -83,14 +90,25 @@ class Squad(Row):
             st['task'], st['taskInfluencer'] = self.task, self.task_influencer
         elif getattr(self, 'd_task', None) is not None and not getattr(self, 'objective', None):
             st['task'], st['taskInfluencer'] = self.d_task
+        elif self.row is not None and self.placed_at is not None and getattr(self, 'objective', None):
+            # an objective without a task leaves the squad standing where it was placed
+            known = self.rt.table_task(self.bundle, self.row[1], self.objective['typeIndex'], bool(self.spawn_mode)) if self.objective['bundle'] == self.bundle else None
+            if known:
+                st['task'], st['taskInfluencer'] = known[:2]
+            if not getattr(self, 't_logged', False):
+                self.t_logged = True
+                self.rt.log(f"{self.name}: " + (f"task {known[0]} ({known[2]})" if known else "no task in the order tables: stands where it is placed"))
         # a placement with no cell counts spawns no one (row_encoders.rs F46). The squad's CELLS come from content (tools/squadcells.py);
         # bodies per cell are not in content, so a STAND-IN: D1_SCRIPTHOST_BODIES (default 3) shared over the cells, at
         # least 1 each ([1, 1] for 2 cells, [3] for 1).
-        n = int(os.environ.get('D1_SCRIPTHOST_BODIES', '3'))
+        n = self.bodies or int(os.environ.get('D1_SCRIPTHOST_BODIES', '3'))
+        if self.spawn_mode and self.placed_at is not None:
+            st['spawnMode'] = self.spawn_mode
         if knob('D1S_LAB_NO_SPAWN') == '1':
             n = 0          # LAB ONLY (lab.json): placed with no one, to walk a strike's phases without enemies
         if self.placed_at is not None and n > 0:
-            cells = int(getattr(self.rt, 'squad_cells', {}).get(self.name, 0) or 0)
+            sc = getattr(self.rt, 'squad_cells', {})
+            cells = int(sc.get(f'{self.bundle:#010x}:{self.name}', sc.get(self.name, 0)) or 0)
             # A squad with as many
             # NAMED members (its `<squad>__<member>` actor rows: sq_tank__tank, sq_dropship_tank__dropship) as cells is
             # placed with ONE body per cell, its named members; the stand-in's 3 per cell made 2-3 Walkers. With
@@ -112,12 +130,25 @@ class Squad(Row):
                 st['roster'] = [max(1, n // cells)] * cells
             else:
                 st['bodies'] = n
+        if self.temperaments:
+            st['temperaments'] = self.temperaments
+        if self.placed_at is None and self.taken_at is not None:
+            # Taken away: still the placement it was, of no one, as tools/script-host says it. As a row that was never placed it
+            # would be the client's own default, and once a squad has been out that makes the content's own bodies (seen in the
+            # game: a beaten event's waves filled up again).
+            st['placedAt'], st['bodies'] = self.taken_at, 0
         self.emit(st)
 
-    def m_place(self, *_):
+    def m_place(self, bodies=0, *_):
+        # Ours: a script may say how many bodies its squad has (over its cells, at least one each); content does not (see _send).
+        self.bodies, self.spawn_mode = int(bodies), 0
+        self._place()
+
+    def _place(self):
         if self.placed:
             self.wave += 1
         self.placed, self.placed_at, self.reported, self.zero_since, self.count = True, self.rt.now, False, None, 0
+        self.taken_at = None
         self.lab_fallen = False
         self.state_up = self.state_down = False   # squad_state for squads with no count (runtime.py)
         self.place_tick = self.rt.tick
@@ -134,11 +165,19 @@ class Squad(Row):
         return None
 
     def m_clear(self, *_):
-        self.placed, self.placed_at = False, None
+        self.placed, self.placed_at, self.taken_at = False, None, None
         self.emit({'wave': 0, 'placedAt': None})
 
     m_erase = m_clear
     m_delete = m_clear
+
+    def m_remove(self, *_):
+        """Its enemies are gone at once, and none come until it is placed again. One that is not out has nothing to take away."""
+        if self.placed_at is None:
+            return
+        self.placed, self.placed_at, self.taken_at = False, None, self.placed_at
+        self.reported, self.zero_since, self.count = False, None, 0
+        self._send()
 
     def sense(self, count):
         """The host's live count (udt 6)."""
@@ -175,7 +214,8 @@ class Squad(Row):
         return self.reported or self.absent() or self.assumed_dead()
 
     def m_held_down(self, seconds=0):
-        if self.absent() or self.assumed_dead():
+        # One the script itself took away is down at once (tools/script-host, comeAndGo): no count of it comes any more.
+        if self.absent() or self.assumed_dead() or self.taken_at is not None:
             return True
         return self.zero_since is not None and self.rt.tick - self.zero_since >= float(seconds) * self.rt.tick_hz
 
@@ -184,6 +224,10 @@ class Squad(Row):
 
     def m_is_placed(self):
         return self.placed
+
+    def m_is_away(self):
+        """It was reported alive and its area is no longer loaded: what it reads as then says nothing about a death."""
+        return self.reported and self.rt.active is not None and self.bundle not in self.rt.active
 
     def default_orders(self):
         """Default orders, so enemies do not sit in their invincible spawn rooms. A placed squad
@@ -259,8 +303,14 @@ class Squad(Row):
     def m_set_task(self, task=None, influencer=None, *_):
         # the client moves a squad to its firing areas only with the objective AND a top-level task index with
         # that task's influencer (tools/script-host/src/default_task.mjs). An int here is the task index; its influencer is
-        # the task record's +0x0C (objective definition, class-0x8080050B list). A hash string (the restored scripts'
-        # set_task("0x...")) is not mapped to an index yet and is ignored.
+        # the task record's +0x0C (objective definition, class-0x8080050B list). A name (or its hash, "0x...") is looked up
+        # among the objective's tasks on an ambient world; a mission's (a script's set_task("0x...")) is not
+        # mapped to an index yet and is ignored.
+        if isinstance(task, str) and self.rt.ambient:
+            name = int(task, 16) if task.startswith('0x') else fnv1(task)
+            tasks = next((o.get('tasks') or [] for o in self.rt.orders.get(str(self.bundle)) or []
+                          if self.objective and o['typeIndex'] == self.objective['typeIndex']), [])
+            task, influencer = next(((k, t['influencer']) for k, t in enumerate(tasks) if t.get('name') == name), (None, None))
         if isinstance(task, (int, float)) and not isinstance(task, bool):
             self.task = int(task)
             self.task_influencer = int(influencer) if isinstance(influencer, (int, float)) else -1
@@ -268,8 +318,32 @@ class Squad(Row):
                 self._send()
         return None
 
-    def m_activate_temperament(self, *_):
+    # What its members are told of how to behave, by name: "temper_despawn" has them fade away (56578: it is in every enemy's own
+    # list). The client reads the names from the squad's row while it is out. A mission's are not sent yet, as its tasks above.
+    def _temperament(self, name, on):
+        if not self.rt.ambient or not isinstance(name, str):
+            return None
+        name = int(name, 16) if name.startswith('0x') else fnv1(name)
+        if on == (name in self.temperaments):
+            return None
+        if on and len(self.temperaments) >= TEMPERAMENTS:
+            self.rt.log(f'{self.name}: more than {TEMPERAMENTS} temperaments: {name:#x} is left out')
+            return None
+        self.temperaments = self.temperaments + [name] if on else [n for n in self.temperaments if n != name]
+        if self.placed_at is not None:
+            self.rt.log(f'{self.name}: temperament {name:#x} ' + ('on' if on else 'off'))
+            self._send()
         return None
+
+    def m_activate_temperament(self, name=None, *_):
+        return self._temperament(name, True)
+
+    def m_deactivate_temperament(self, name=None, *_):
+        return self._temperament(name, False)
+
+
+CARRIED, LET_GO = 3, 2
+DROP_PATIENCE = 12      # s: a drop the client never finishes lets its squads go, and it makes the bodies itself
 
 
 class Actor(Row):
@@ -283,7 +357,11 @@ class Actor(Row):
     - a command script (orders: snap_to / move_to a path marker, sleep, set_channel, ...), which the client loads when its
       cookie is new and runs order by order, reporting the current order back (actor_state `pc`, the order count once the
       script ended);
-    - enabled: off, the client removes the unit (0x1bcd60 -> 0x1bcae0): how a dropship leaves after its flight."""
+    - enabled: off, the client removes the unit (0x1bcd60 -> 0x1bcae0): how a dropship leaves after its flight.
+
+    What it brings (drop_squad) goes as in tools/script-host/src/carriers.mjs, D1_AH_SCRIPTS_CARRIERS: the squad is placed as
+    a carried one, which the client makes no body of by itself, and the member's row names it with the drop's number. The client
+    says when the drop is done; the squad is then on its own."""
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -294,6 +372,8 @@ class Actor(Row):
         self.script = None
         self.cookie = 0
         self.state = None          # the client's last report: (incarnation, cookie, pc, failed)
+        self.drop, self.drop_tick = None, 0     # what it was told to put down: {'id', 'squads': [Squad]}, open until the client is done
+        self.dropping = False
 
     def _squad(self):
         if self.squad is None:
@@ -313,10 +393,71 @@ class Actor(Row):
         return s.m_was_reported_alive() if s else False
 
     def m_place(self, *_):
-        self.emit({'placed': True, 'incarnation': 1})
+        """Its unit: a new one each time."""
+        self.incarnation += 1
+        self.enabled, self.state, self.script, self.drop, self.dropping = True, None, None, None, False
+        self._send()
+
+    def m_remove(self, *_):
+        """Take its unit away."""
+        if self.enabled:
+            self.let_go()
+            self.enabled = False
+            self.emit({'placed': False, 'incarnation': self.incarnation})
+
+    def m_get_command_script_state(self, *_):
+        st, n = self.state, len((self.script or {}).get('atoms', []))
+        # A ship that flies off is taken away by the client before its last order is over: "failed", as for a unit that died.
+        done = not self.script or (st is not None and st[1] == self.cookie and (st[2] >= n or st[3]))
+        return 'done' if done or not self.enabled else 'executing'
+
+    def m_drop_squad(self, squad=None, bodies=0, *_):
+        """Put `squad` down where the unit is, as many as place(bodies) would. Several in one tick are one drop: the client takes
+        a drop by its number."""
+        if not isinstance(squad, Squad) or squad.row is None:
+            self.rt.log(f'{self.name}: drop_squad({squad!r}): not a squad with a row')
+            return
+        if self.drop is None or self.drop_tick != self.rt.tick:
+            self.let_go()
+            self.drop = {'id': (self.drop or {'id': 0})['id'] + 1, 'squads': []}
+        self.drop['squads'].append(squad)
+        self.drop_tick, self.dropping = self.rt.tick, True
+        squad.bodies, squad.spawn_mode = int(bodies), CARRIED
+        squad._place()
+        self.rt.log(f'{self.name}: drop {self.drop["id"]}: {squad.name}')
+        # only the whole list goes out
+        part = lambda c: c['item'] == self.ref() and (c['state'].get('drop') or {}).get('id') == self.drop['id']
+        self.rt.changes = [c for c in self.rt.changes if not part(c)]
+        self._send()
+        self.rt.carriers.add(self)
+
+    def m_is_dropping(self, *_):
+        return self.dropping
+
+    def drop_ack(self, number, in_progress):
+        if self.dropping and self.drop['id'] == number and not in_progress:
+            self.rt.log(f'{self.name}: drop {number} is done')
+            self.let_go()
+
+    def drop_overdue(self):
+        if self.dropping and self.rt.tick - self.drop_tick > DROP_PATIENCE * self.rt.tick_hz:
+            self.rt.log(f'{self.name}: drop {self.drop["id"]} not finished in {DROP_PATIENCE} s: its squads come by themselves')
+            self.let_go()
+
+    def let_go(self):
+        if not self.dropping:
+            return
+        self.dropping = False
+        self.rt.carriers.discard(self)
+        for s in self.drop['squads']:
+            if s.spawn_mode == CARRIED:
+                s.spawn_mode = LET_GO
+                s._send()
 
     def _send(self):
         st = {'placed': True, 'incarnation': self.incarnation, 'enabled': self.enabled}
+        if self.drop is not None:
+            st['drop'] = {'id': self.drop['id'], 'squads': [s.ref() for s in self.drop['squads']]}
         if self.placement is not None:
             st['placement'] = self.placement
         if self.script is not None:
@@ -437,7 +578,8 @@ class CommandScript(Native):
     """A command script under construction (`cs = command_script()`, or a call of a declared `command_script`), BullShcript's command_script orders as the 56578
     atoms (#1152): `cs.snap_to(path, marker)`, `cs.move_to(path, marker)`,
     `cs.follow_path(path)` (move_to every marker after the first, from content), `cs.sleep(seconds)`,
-    `cs.scripted_sequence(name)`, `cs.set_channel_scalar(channel, value...)`, `cs.face(target, marker)`.
+    `cs.scripted_sequence(name)`, `cs.set_channel_scalar(channel, value...)`, `cs.face(target, marker)`,
+    `cs.ability(name, argument)`.
     A member runs it with `member.execute(cs)`; `member.script_done(cs)` is the client's report of its end."""
 
     def __init__(self, rt):
@@ -486,6 +628,15 @@ class CommandScript(Native):
     def m_sleep(self, seconds=0, *_):
         self.atoms.append({'atom': 'sleep', 'seconds': float(seconds)})
 
+    def m_terminate_delay(self, seconds=0, *_):
+        """The order before it ends after that long, done or not."""
+        if self.atoms:
+            self.atoms[-1]['end'] = {'kind': 2, 'seconds': float(seconds)}
+
+    def m_ability(self, name=None, argument=None, *_):
+        number = lambda v: v if isinstance(v, int) else int(v, 16) if str(v).lower().startswith('0x') else fnv1(str(v))
+        self.atoms.append({'atom': 'ability', 'name': number(name), 'argument': number(argument), 'slot': -1, '_name': f'{name}, {argument}'})
+
     def m_scripted_sequence(self, name=None, *_):
         h = name if isinstance(name, int) else fnv1(str(name))
         self.atoms.append({'atom': 'scripted_sequence', 'name': h & 0xFFFFFFFF, '_name': str(name)})
@@ -513,22 +664,90 @@ class CommandScript(Native):
 class PlayerObjective(Row):
     def __init__(self, *a):
         super().__init__(*a)
-        self.stage, self.nav, self.progress = 0, [], None
+        self.stage, self.nav, self.progress, self.banner = 0, [], None, False
+        self.counts = None                          # a public event's: the object whose own count it shows
+        self.tier, self.countdown = None, None      # a public event's; {'at', 'duration', 'remaining', 'running'}, seconds from tick `at`
 
     def _send(self):
         st = {'state': self.stage, 'navPoints': self.nav}
+        if self.banner:
+            st['banner'] = True
         # the objective's progress counter (current of total). Sent only with D1S_OBJECTIVE_PROGRESS=1 (this
         # sidecar.mjs beside this package; the host needs #1151).
-        if self.progress is not None and knob('D1S_OBJECTIVE_PROGRESS', '0') == '1':
+        if self.progress is not None and (self.rt.ambient or knob('D1S_OBJECTIVE_PROGRESS', '0') == '1'):
             st['progress'] = {'current': self.progress[0], 'total': self.progress[1]}
             #  (still no counter on screen; the sidecar log cuts row lines at 400 chars, so whether the
             # counter went out could not be read): one short line per counter sent
             self.rt.log(f'{self.name}: objective counter {self.progress[0]}/{self.progress[1]} sent (state {st.get("state")})')
+        if getattr(self, 'patrol', None) is not None:
+            st['patrol'] = self.patrol
+        if getattr(self, 'directive', None) is not None:
+            st['directive'] = self.directive
+        if self.tier is not None:
+            st['tier'] = self.tier
+        if self.countdown is not None:
+            st['countdown'] = dict(self.countdown)
+        if self.counts is not None:
+            st['progressItem'] = self.counts.ref()
         self.emit(st)
+
+    # A public event's own (PROTOCOL.md): the host sends them in a public area's run only.
+    def m_set_public_event_tier(self, tier=0, *_):
+        """0 none, 1 bronze, 2 silver, 3 gold: what it paid, in the notice of its end."""
+        self.tier = int(tier)
+        self._send()
+
+    def left(self):
+        """Seconds left on its countdown (None: it has none)."""
+        c = self.countdown
+        if c is None:
+            return None
+        return max(0.0, c['remaining'] - ((self.rt.now - c['at']) / self.rt.tick_hz if c['running'] else 0))
+
+    def _clock(self, seconds, running):
+        if self.countdown is not None:
+            self.countdown.update(at=self.rt.now, remaining=seconds, running=running)
+            self._send()
+
+    def m_timer_activate(self, seconds=0, *_):
+        """A countdown, standing until timer_start()."""
+        self.countdown = {'at': self.rt.now, 'duration': float(seconds), 'remaining': float(seconds), 'running': False}
+        self._send()
+
+    def m_timer_start(self, *_):
+        self._clock(self.left(), True)
+
+    def m_timer_pause(self, *_):
+        self._clock(self.left(), False)
+
+    def m_timer_clear(self, *_):
+        self.countdown = None
+        self._send()
+
+    def m_timer_get_current(self, *_):
+        return self.left() or 0
+
+    def m_timer_is_complete(self, *_):
+        return self.left() == 0
+
+    def m_set_patrol(self, kind=0, *_):
+        """The kind of patrol mission it is, for its picture (a number of the game's; row_encoders.rs TAG_MARKER_COMMAND). It goes
+        out with what the objective is told next."""
+        self.patrol = int(kind)
+
+    def m_set_directive(self, number=0, *_):
+        """Which of its texts it shows, by their order in its content (0 the first). It goes out with what the objective is told next."""
+        self.directive = int(number)
 
     def m_progress_activate(self, start=0, total=0, *_):
         self.progress = [int(start), int(total)]
         self._send()
+
+    def m_progress_bind(self, target=None, *_):
+        """What it shows is an object's own count (a public event's only: PROTOCOL.md)."""
+        if self.rt.ambient and isinstance(target, Object):
+            self.counts = target
+            self._send()
 
     def m_progress_update(self, n=0, *_):
         if self.progress is None:
@@ -539,8 +758,8 @@ class PlayerObjective(Row):
     def m_progress_is_complete(self):
         return self.progress is not None and self.progress[1] > 0 and self.progress[0] >= self.progress[1]
 
-    def _set(self, s):
-        self.stage = s
+    def _set(self, s, banner=False):
+        self.stage, self.banner = s, banner
         self._send()
 
     def m_set_incoming(self):
@@ -552,16 +771,24 @@ class PlayerObjective(Row):
     def m_set_complete(self):
         self._set(3)
 
+    def m_show_complete(self):
+        """Complete, and shown as such until it is cleared; `set_complete` takes it off the screen."""
+        self._set(3, True)
+
     def m_set_failed(self):
         self._set(4)
 
     def m_clear(self):
-        self.nav = []
+        self.nav, self.tier, self.countdown = [], None, None
+        if self.rt.ambient:
+            self.progress = self.counts = None
         self._set(0)
 
     def m_nav_point_activate(self, np=None, *_):
         r = np.ref() if hasattr(np, 'ref') else None
-        self.nav = [{'ref': r}] if r else []
+        # Its place goes with it: the client has it from the reference only while the nav point's area is loaded.
+        at = self.rt.nav_places.get((r['bundle'], r['typeIndex'])) if r else None
+        self.nav = [{'ref': r, **dict(zip('xyz', at or ()))}] if r else []
         self._send()
 
     def m_nav_point_clear(self, *_):
@@ -573,6 +800,42 @@ class PlayerObjective(Row):
 
     def m_is_complete(self):
         return self.stage == 3
+
+
+class Loot(Row):
+    """What enemies of a kind drop for one task: while it is enabled the client itself lets some of those its player kills drop
+    one (which enemies, how often: the row's content), and says so when he takes one up, by the row's identifier
+    (tools/objectids.py). Needs D1_AH_SCRIPTS_LOOT_ROWS=1 on the host."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.enabled, self.epoch, self.count = False, 0, 0
+
+    def material(self):
+        return self.rt.loot_ids.get((self.bundle, self.row[1])) if self.row else None
+
+    def _send(self):
+        m = self.material()
+        self.rt.change(self, 'loot', {'enabled': self.enabled, 'epoch': self.epoch}, None if m is None else {'material': m})
+
+    def m_enable(self, *_):
+        self.enabled, self.count = True, 0
+        if self.material() is None:
+            self.rt.log(f'{self.name}: no identifier in the content export: a pickup of it cannot be told')
+        self._send()
+
+    def m_disable(self, *_):
+        # with a higher epoch the client takes away the ones that still lie about (56578 0x406320)
+        self.enabled, self.epoch = False, self.epoch + 1
+        self._send()
+
+    def m_get_count(self):
+        return self.count
+
+    def gathered(self, materials):
+        if self.enabled and self.material() in materials:
+            self.count += 1
+            self.rt.log(f'{self.name}: picked up, {self.count}')
 
 
 class PlayerTrigger(Row):
@@ -594,6 +857,10 @@ class PlayerTrigger(Row):
 
     m_arm = m_reset
     m_enable = m_reset
+
+    def m_forget(self):
+        """Whoever went through before counts no more, not even for the next `reset()`."""
+        self.fired = self.early = False
 
     def m_disable(self):
         self.enabled = False
@@ -642,7 +909,10 @@ class Sequence(Row):
     def m_skip(self):
         self.done_at = self.rt.tick
 
-    m_stop = m_skip
+    def m_stop(self, *_):
+        self.m_skip()
+        if self.rt.ambient and self.id:     # a public area's only: a mission's runs as before
+            self.emit({})
 
 
 class Cinematic(Row):
@@ -668,6 +938,7 @@ class Object(Row):
     def __init__(self, *a):
         super().__init__(*a)
         self.present, self.incarnation, self.revision, self.position, self.used = False, 1, 0, 0.0, False
+        self.resets, self.captured, self.locks, self.locked = 0, False, 0, False       # as a zone to capture (Capturable)
 
     def _send(self):
         st = {'present': self.present, 'incarnation': self.incarnation}
@@ -675,7 +946,30 @@ class Object(Row):
             st['interactable'] = self.interactable
         if self.revision:
             st['device'] = {'position': self.position, 'revision': self.revision}
+        if self.resets or self.locks:
+            st['capturable'] = {'icon': 0, 'locked': self.locked, 'lockStamp': self.locks, 'resetStamp': self.resets}
+        if getattr(self, 'icon', None) is not None:
+            st['icon'] = self.icon
+        if getattr(self, 'marker', None) is not None:
+            st['marker'] = self.marker
+        for k in ('markerFaction', 'markerNumber'):
+            if getattr(self, k, None) is not None:
+                st[k] = getattr(self, k)
         self.emit(st)
+
+    def m_set_icon(self, kind=0, number=None, faction=None, *_):
+        """The kind of the marker over it, a number of the game's (0 to 31): its icon. With it the marker's own number, and the
+        faction (its name's hash) whose emblem kind 18 has. The host sends them with an interactable placement only."""
+        self.icon = int(kind)
+        self.markerNumber = None if number is None else int(number)
+        self.markerFaction = None if faction is None else int(faction) & 0xFFFFFFFF
+        if self.present:
+            self._send()
+
+    def m_show_marker(self, shown=True, *_):
+        """Whether the marker over it is on the screen, for everybody. With an interactable placement only. It goes out with what
+        the script tells the interactable next."""
+        self.marker = bool(shown)
 
     def m_create(self, *_):
         if self.present or getattr(self, 'destroyed', False):
@@ -690,7 +984,7 @@ class Object(Row):
         # The original host is read to destroy an object as a NEW incarnation with present 0 (1 -> 2). With the same incarnation the client
         # kept the object (Devil's Lair webs). D1S_DELETE_NEW_INCARNATION=1 (set by this mod's sidecar.mjs;
         # off by default so VOG's runner is unchanged) does it the live way.
-        if self.present and knob('D1S_DELETE_NEW_INCARNATION', '0') == '1':
+        if self.present and (self.rt.ambient or knob('D1S_DELETE_NEW_INCARNATION', '0') == '1'):
             self.incarnation += 1
             self.destroyed = True
         self.present = False
@@ -841,7 +1135,7 @@ class Interactable(Row):
     """`interactable _use` bound to its object (_use.import_only_bind(_object)): the use goes to that object."""
     def __init__(self, *a):
         super().__init__(*a)
-        self.target = None
+        self.target, self.stamp = None, -1
 
     def m_import_only_bind(self, x=None, *_):
         if isinstance(x, Object):
@@ -854,6 +1148,25 @@ class Interactable(Row):
         o = self._obj()
         if o is not None:
             o.m_set_interactable_for(filt)
+
+    def m_enable_all_players(self, *_):
+        # Usable by everyone: the host's row for `enabled` with no filter (mode 2). `stamp` counts the armings.
+        o = (self.rt.patrol or self.rt.ambient) and self._obj()      # patrols and public areas only: a mission's runs as before them
+        if o:
+            self.stamp += 1
+            o.interactable = {'enabled': True, 'filter': None, 'used': {'stamp': self.stamp, 'value': False}}
+            o.armed, o.used = True, False
+            o.present = True
+            o._send()
+
+    def m_disable_all_players(self, *_):
+        # Usable by nobody: the placement stays, switched off (mode 1 with no filter), under the next stamp, as recorded.
+        o = (self.rt.patrol or self.rt.ambient) and self._obj()
+        if o:
+            self.stamp += 1
+            o.interactable = {'enabled': False, 'filter': None, 'used': {'stamp': self.stamp, 'value': False}}
+            o.armed = False
+            o._send()
 
     def m_set_disabled_player_filter(self, filt=None, *_):
         # The host's exclude form (row_encoders.rs "object"): enabled true with a filter = mode 2, disabled for the
@@ -869,12 +1182,45 @@ class Interactable(Row):
         o = self._obj()
         return bool(o and o.used)
 
+class Capturable(Row):
+    """`capturable _zone` bound to its object (_zone.import_only_bind(object)): a zone players fill by standing in it. It runs by
+    itself in the game, which says when it is captured (PROTOCOL.md `capturable`)."""
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.target = None
+
+    def m_import_only_bind(self, x=None, *_):
+        if isinstance(x, Object):
+            self.target = x
+
+    def m_reset(self, *_):
+        if self.target:
+            self.target.resets += 1
+            self.target.captured = False
+            self.target._send()
+
+    def _lock(self, locked):
+        if self.target:
+            self.target.locked = locked
+            self.target.locks += 1
+            self.target._send()
+
+    def m_lock(self, *_):
+        """Nobody can fill it, and the game shows nothing of it."""
+        self._lock(True)
+
+    def m_unlock(self, *_):
+        self._lock(False)
+
+    def m_is_captured(self):
+        return bool(self.target and self.target.captured)
+
 TYPES = {
     'squad': Squad, 'squad_member': Actor, 'actor': Actor, 'player_objective': PlayerObjective,
     'player_trigger': PlayerTrigger, 'trigger_volume': TriggerVolume, 'sequence': Sequence,
-    'dialog_sequence': Sequence, 'cinematic': Cinematic, 'object': Object, 'interactable': Interactable,
+    'dialog_sequence': Sequence, 'cinematic': Cinematic, 'object': Object, 'interactable': Interactable, 'capturable': Capturable,
     'device': Object, 'player_monitor': PlayerMonitor, 'nav_point': NavPoint, 'location': NavPoint,
     'object_filter': ObjectFilter, 'action_point': RefOnly, 'firing_area': RefOnly, 'squad_group': RefOnly,
     'trigger_group': RefOnly, 'activity_flag': ActivityFlag, 'encounter': RefOnly, 'scoreboard': RefOnly,
-    'passenger': Passenger, 'control_path': ControlPath,
+    'passenger': Passenger, 'control_path': ControlPath, 'control_point_set': ControlPath, 'loot': Loot,
 }

@@ -12,6 +12,7 @@
 #undef far
 
 #include "d1.h"
+#include "d1_ticks.h"
 #include "sys/mman.h"
 #include "dlfcn.h"
 
@@ -185,7 +186,11 @@ long d1w_sysconf(int name) {
     return name == _SC_NPROCESSORS_ONLN ? (long)si.dwNumberOfProcessors : 100;
 }
 unsigned long long d1w_ram(void) { MEMORYSTATUSEX m = {.dwLength = sizeof m}; return GlobalMemoryStatusEx(&m) ? m.ullTotalPhys : ~0ull; }
-void d1w_error_box(const char* text) { MessageBoxA(NULL, text, "Destiny", MB_ICONERROR | MB_SETFOREGROUND); }
+void d1w_error_box(const char* text) {
+    const char* quiet = getenv("D1_NO_ERROR_BOX");  // unattended runs: nobody to close it
+    if (quiet && !strcmp(quiet, "1")) return;
+    MessageBoxA(NULL, text, "Destiny", MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);  // over fullscreen
+}
 
 // ------------------------------------------------------------------------------------------
 // dlopen: "libSDL3.so.0" -> SDL3.dll, "libvulkan.so.1" -> vulkan-1.dll, "libssl.so.3" -> libssl-3.dll or libssl-3-x64.dll
@@ -230,12 +235,11 @@ static void ft_to_ts(FILETIME ft, struct timespec* ts) {
 }
 int d1w_clock_gettime(int clk, struct timespec* ts) {
     switch (clk) {
-    case CLOCK_MONOTONIC_RAW: {
+    case CLOCK_MONOTONIC: case CLOCK_MONOTONIC_RAW: {
         LARGE_INTEGER c, f;
         if (!qpc_freq) { QueryPerformanceFrequency(&f); qpc_freq = (u64)f.QuadPart; }
         QueryPerformanceCounter(&c);
-        ts->tv_sec = (time_t)((u64)c.QuadPart / qpc_freq);
-        ts->tv_nsec = (long)((u64)c.QuadPart % qpc_freq * 1000000000ull / qpc_freq);
+        d1_ticks_to_ts((u64)c.QuadPart, qpc_freq, ts);
         return 0;
     }
     case CLOCK_PROCESS_CPUTIME_ID: case CLOCK_THREAD_CPUTIME_ID: {
@@ -247,7 +251,7 @@ int d1w_clock_gettime(int clk, struct timespec* ts) {
         ft_to_ts(sum, ts);
         return 0;
     }
-    default: filetime_to_ts(ts); return 0;   // CLOCK_REALTIME and CLOCK_MONOTONIC (see d1_win.h)
+    default: filetime_to_ts(ts); return 0;   // CLOCK_REALTIME
     }
 }
 // Locks (d1_win.h): an SRW lock and the owning thread. Releasing an SRW lock that is not held breaks it for good, so
@@ -288,7 +292,7 @@ int d1w_cond_wait(d1w_cond_t* c, d1w_mutex_t* m, const struct timespec* deadline
     if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) != me) return EPERM;
     if (deadline) {
         struct timespec now;
-        filetime_to_ts(&now);
+        d1w_clock_gettime(c->clock, &now);  // the deadline is on the condition's clock, as on Linux
         if (deadline->tv_sec - now.tv_sec > 2000000) deadline = NULL;  // over 23 days: wait without end
         s64 ns = !deadline ? 0 : ((s64)deadline->tv_sec - now.tv_sec) * 1000000000ll + deadline->tv_nsec - now.tv_nsec;
         if (deadline && ns <= 0) return ETIMEDOUT;
@@ -311,10 +315,9 @@ int d1w_cond_wake(d1w_cond_t* c, int all) {
 // CPU time per thread of this process (the [cpu] line): tid, user+kernel in 100 ns units, thread name. Returns the count.
 #include <tlhelp32.h>
 #include <psapi.h>
+typedef HRESULT(WINAPI * GetDesc)(HANDLE, PWSTR*);
+static GetDesc get_desc;  // looked up when the crash handler is installed: the handler asks the loader nothing
 int d1w_thread_times(int max, int* tid, size_t stride, unsigned long* ticks, char* name) {
-    typedef HRESULT(WINAPI * GetDesc)(HANDLE, PWSTR*);
-    static GetDesc gd;
-    if (!gd) gd = (GetDesc)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return 0;
     THREADENTRY32 te = {.dwSize = sizeof te};
@@ -332,7 +335,7 @@ int d1w_thread_times(int max, int* tid, size_t stride, unsigned long* ticks, cha
             char* nm = (char*)name + (size_t)n * stride;
             PWSTR w = NULL;
             snprintf(nm, 20, "tid%lu", (unsigned long)te.th32ThreadID);
-            if (gd && gd(h, &w) >= 0 && w) { if (*w) WideCharToMultiByte(CP_UTF8, 0, w, -1, nm, 20, NULL, NULL); LocalFree(w); }
+            if (get_desc && get_desc(h, &w) >= 0 && w) { if (*w) WideCharToMultiByte(CP_UTF8, 0, w, -1, nm, 20, NULL, NULL); LocalFree(w); }
             n++;
         }
         CloseHandle(h);
@@ -607,7 +610,7 @@ int d1w_clock_nanosleep(int clk, int flags, const struct timespec* rq, struct ti
 // threads
 int d1w_gettid(void) { return (int)GetCurrentThreadId(); }
 int d1w_thread_setname(pthread_t t, const char* name) {
-    // SetThreadDescription only for the calling thread (the only one the sources name by handle)
+    // SetThreadDescription only for the calling thread: a new thread names itself
     if (!pthread_equal(t, pthread_self())) return 0;
     WCHAR w[64];
     if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 64)) return 0;
@@ -639,7 +642,7 @@ Tcb* d1w_tcb_get(void) { return (Tcb*)TlsGetValue(tcb_slot); }
 // A jump to a wild address is a return or call through a bad slot, and the normal report only lists
 // module addresses. Also show the raw stack words and registers, and follow each nearby caller's call
 // (and the first import that callee calls) through the import table to the code that really ran.
-static int peek(u64 a, void* out, size_t n) {
+int d1w_peek(u64 a, void* out, size_t n) {
     SIZE_T got = 0;
     return ReadProcessMemory(GetCurrentProcess(), (const void*)a, out, n, &got) && got == n;
 }
@@ -648,16 +651,16 @@ static u64 call_target(const u8* call, u64 at) {   // `at`: the address of an E8
     memcpy(&rel, call + 1, 4);
     u64 t = at + 5 + rel;
     u8 b[6];
-    if (peek(t, b, 6) && b[0] == 0xFF && b[1] == 0x25) {   // jmp [rip+d]: an import's PLT entry
+    if (d1w_peek(t, b, 6) && b[0] == 0xFF && b[1] == 0x25) {   // jmp [rip+d]: an import's PLT entry
         memcpy(&rel, b + 2, 4);
-        if (!peek(t + 6 + rel, &t, 8)) t = 0;
+        if (!d1w_peek(t + 6 + rel, &t, 8)) t = 0;
         d1_log("      import at 0x%llx -> 0x%llx", (unsigned long long)at, (unsigned long long)t);
     }
     return t;
 }
 static int dump_code(u64 a, u8 b[32]) {
     char hex[65];
-    if (!peek(a, b, 32)) {
+    if (!d1w_peek(a, b, 32)) {
         d1_log("      goes to 0x%llx, which can't be read", (unsigned long long)a);
         return 0;
     }
@@ -671,9 +674,9 @@ static void wild_jump_report(const CONTEXT* c) {
     for (int i = 0; i < 4; i++) {
         u64 v;
         u8 call[5], code[32];
-        if (!peek(c->Rsp + i * 8, &v, 8)) break;
+        if (!d1w_peek(c->Rsp + i * 8, &v, 8)) break;
         d1_log("    raw stack[%d]: 0x%llx", i, (unsigned long long)v);
-        if (!d1_module_by_addr(v) || !peek(v - 5, call, 5) || call[0] != 0xE8) continue;
+        if (!d1_module_by_addr(v) || !d1w_peek(v - 5, call, 5) || call[0] != 0xE8) continue;
         u64 t = call_target(call, v - 5);
         if (!dump_code(t, code)) continue;
         for (int j = 0; j + 5 <= 32; j++)
@@ -729,6 +732,7 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS* ep) {
         code = 5;
     }
     }
+    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && d1_guard_fault(c->Rip, (u64*)&c->Rax)) return EXCEPTION_CONTINUE_EXECUTION;
     u64 fault = (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION || er->ExceptionCode == EXCEPTION_IN_PAGE_ERROR) &&
                         er->NumberParameters >= 2 ? (u64)er->ExceptionInformation[1] : 0;
     if (c->Rip < 0x10000) wild_jump_report(c);
@@ -742,7 +746,28 @@ static LONG CALLBACK crash_veh(EXCEPTION_POINTERS* ep) {
     d1_crash_report(what, c->Rip, fault, c->Rsp, c->Rax, c->Rdi, c->Rsi, code);
     return EXCEPTION_CONTINUE_SEARCH;  // not reached: d1_crash_report exits
 }
-void d1w_install_crash_handler(void) { AddVectoredExceptionHandler(1, crash_veh); }
+void d1w_end_process(int code) { TerminateProcess(GetCurrentProcess(), (UINT)code); }
+
+// The calling thread's name, for the crash block. Windows allocates the string; it is left: the process is ending.
+int d1w_thread_desc(char* buf, int n) {
+    PWSTR w = NULL;
+    if (!get_desc || get_desc(GetCurrentThread(), &w) < 0 || !w) return 0;
+    int i = 0;
+    for (; i < n - 1 && w[i]; i++) buf[i] = w[i] < 128 ? (char)w[i] : '?';
+    buf[i] = 0;
+    return i > 0;
+}
+
+static u64 own_lo, own_hi;  // d1native.exe, noted at install
+int d1w_own(u64 addr) { return addr >= own_lo && addr < own_hi; }
+
+void d1w_install_crash_handler(void) {
+    u8* exe = (u8*)GetModuleHandleA(NULL);
+    own_lo = (u64)(uintptr_t)exe;
+    own_hi = own_lo + ((IMAGE_NT_HEADERS*)(exe + ((IMAGE_DOS_HEADER*)exe)->e_lfanew))->OptionalHeader.SizeOfImage;
+    get_desc = (GetDesc)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
+    AddVectoredExceptionHandler(1, crash_veh);
+}
 
 #endif
 

@@ -15,6 +15,7 @@ raid_promise_jump_scare jump_scare_pre_boss
 static_array<raid_promise_jump_scare, 2> jump_scare_sniper
 trigger_volume tv_complete_phase
 player_monitor pm_complete_phase bind(tv_complete_phase)
+encounter_handle raid_promise_horizon
 
 script init(): pass
 
@@ -42,5 +43,6 @@ script main():
     sc_scare_pre_boss.wake()
     sc_scare_sniper_a.wake()
     sc_scare_sniper_b.wake()
-    sleep_until(pm_complete_phase.test_any_inside())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pm_complete_phase.test_any_inside() or raid_promise_horizon.entered())
     po_nest.finish()

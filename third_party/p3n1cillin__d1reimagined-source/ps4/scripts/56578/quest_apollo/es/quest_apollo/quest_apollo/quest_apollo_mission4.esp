@@ -16,6 +16,7 @@ player_trigger catacombs_trigger
 trigger_volume catacombs_entrance_volume
 player_trigger catacombs_entrance_trigger bind(catacombs_entrance_volume)
 encounter_handle bundle_d2857cbb
+encounter_handle bundle_19c643d9
 
 script init(): pass
 
@@ -28,4 +29,5 @@ script main():
     bundle_d2857cbb.begin_subway()
     catacombs_trigger.reset()
     catacombs_entrance_trigger.reset()
-    sleep_until(catacombs_trigger.is_triggered() or catacombs_entrance_trigger.is_triggered() or bundle_d2857cbb.subway_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(catacombs_trigger.is_triggered() or catacombs_entrance_trigger.is_triggered() or bundle_d2857cbb.subway_cleared() or bundle_19c643d9.passed())

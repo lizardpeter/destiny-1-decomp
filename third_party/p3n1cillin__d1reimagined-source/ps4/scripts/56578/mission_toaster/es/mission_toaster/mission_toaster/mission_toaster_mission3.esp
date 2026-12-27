@@ -9,6 +9,9 @@
 # console object and terminal ghost link are not written.
 
 mission_toaster_goto_nav goto_volume_deck
+encounter_handle bundle_02a9932b
+encounter_handle bundle_f5e6b957
+encounter_handle bundle_24360d4c  # recorded sequences
 
 script init(): pass
 
@@ -16,5 +19,16 @@ script complete(): pass
 
 script main():
     goto_volume_deck.announce()
+    bundle_02a9932b.open_hold()  # again, for a start at this phase
+    bundle_02a9932b.open_deck_door()  # one run of the live capture shows it as this objective starts
+    # that run creates the command and hull doors at 1 about a minute into this walk, with nothing the party did; here they come with the objective (the moment is inferred)
+    bundle_f5e6b957.open_deck()
     sleep_until(goto_volume_deck.reached())
     goto_volume_deck.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(goto_volume_deck.seq_is_up())
+    bundle_24360d4c.tos0085_dialogue.cue_start()
+# end of recorded sequences

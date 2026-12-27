@@ -16,6 +16,7 @@ script init(): pass
 script complete(): pass
 
 script main():
+    bundle_9cf102d4.place_area_6()
     obj_kill_hive.announce()
     bundle_9cf102d4.begin_hive()
     sleep_until(bundle_9cf102d4.hive_cleared())

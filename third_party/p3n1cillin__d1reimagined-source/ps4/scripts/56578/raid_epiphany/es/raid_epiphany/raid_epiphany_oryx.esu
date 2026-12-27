@@ -3,18 +3,172 @@
 #
 # es\raid_epiphany\raid_epiphany_oryx.esu
 #
-# Oryx himself (rows oryx.*): the squad he stands as, its named member, the
-# spot he spawns at and the pocket dimension inside him. Our name for it.
+# Oryx himself (rows oryx.*): where he is, what he does there, and when he can be hurt. His own
+# behaviour moves him; the script only sets four channels of it and waits for its events. Our name
+# for the class.
+#
+# The channels (their names are not known): 0xA5656860 is his spot, 1 to 5 from one end of the
+# arena to the other with 3 in the middle, 0 when he loses his hold and falls, -1 before he is
+# there; 0x8F5DEA89 is what he does (the numbers below), 0 nothing; 0x4878E518 is 1 while his chest
+# is open; 0x0AE22DDA is 1 to bring to an end what he goes on with until he is told.
+#
+# The events: "action_complete" when he is where he was sent, or stands still again after something;
+# "attack_complete" when what he does is over; "interrupt_complete" when he was broken off in it,
+# lies below, or is dead; "control_portal" when the way into his other world is open.
+#
+# From one run of the original (one run is an example).
 
 squad sq_dead_king
 squad_member sq_dead_king__dead_king
 raid_epiphany_oryx_pocket pocket_dimension
+object_filter of_oryx
+object_filter of_oryx_vulnerable
+object_filter of_oryx_undamaged
+object_filter of_dead_king_target
+hop_on ho_oryx_invulnerability
+hop_on ho_oryx_damaged
+hop_on ho_oryx_heal
+hop_on ho_oryx_nameplate
+incident_listener feed
+int spot = -1
+int blasts = 1                 # what he does: he throws at who is torn, or at the party
+int calls = 2                  # he calls upon the Darkness
+int strikes = 3                # his fist comes down on a plate
+int rains = 4                  # there is no standing still for anybody
+int opens_the_way = 5          # into his other world
+int last_call = 6
+bool told = false
+# A lost report of one of his events must not hang the fight, so every wait on one ends by itself. The maximum is
+# ours and only a safety net, well over twice the longest thing he did in the run seen (11 s).
+int report_at_most = 30
+raid_epiphany_patience patience
 
-def stand():
+def begin():
+    of_oryx.add(sq_dead_king)
+    of_dead_king_target.add_status("0x4E640E15")
+    ho_oryx_invulnerability.set_filter(of_oryx)
+    sq_dead_king.activate_temperament("0xE35AC9E2")
+    sq_dead_king__dead_king.set_control_flag(16, false)
+    spot = -1
+    sq_dead_king__dead_king.set_channel_scalar("0xA5656860", spot)
+    for name in ["action_complete", "attack_complete", "interrupt_complete", "control_portal"]:
+        sq_dead_king__dead_king.listen_for_event(name)
     sq_dead_king.place()
+    sq_dead_king__dead_king.place()            # (his channels went out before he was there, so he waits for his own)
+
+# --- Where he is ---
+
+def tell_place():
+    sq_dead_king__dead_king.set_channel_scalar("0xA5656860", spot)
+    sq_dead_king__dead_king.listen_for_event("action_complete")
+    sq_dead_king__dead_king.listen_for_event("interrupt_complete")
+
+# He is there with is_idle().
+def goes_to(there):
+    spot = there
+    tell_place()
+
+def is_at():
+    return spot
+
+def next_step(there):
+    if there > spot:
+        return spot + 1
+    if there < spot:
+        return spot - 1
+    return spot
+
+def holds_on(on):
+    sq_dead_king__dead_king.set_control_flag(8, on)
+
+def stands_fast():
+    sq_dead_king__dead_king.set_control_flag(8, true)
+    sq_dead_king__dead_king.set_control_flag(16, true)
+
+# --- What he does ---
+
+def does(what):
+    sq_dead_king__dead_king.set_channel_scalar("0x8F5DEA89", what)
+    for name in ["action_complete", "attack_complete", "interrupt_complete", "control_portal"]:
+        sq_dead_king__dead_king.listen_for_event(name)
+
+def rests():
+    sq_dead_king__dead_king.set_channel_scalar("0x8F5DEA89", 0)
+    if told:
+        sq_dead_king__dead_king.set_channel_scalar("0x0AE22DDA", 0)
+        told = false
+    sq_dead_king__dead_king.listen_for_event("attack_complete")
+    sq_dead_king__dead_king.listen_for_event("interrupt_complete")
+
+def is_told_to_end():
+    told = true
+    sq_dead_king__dead_king.set_channel_scalar("0x0AE22DDA", 1)
+
+def is_idle():
+    return sq_dead_king__dead_king.event_has_come("action_complete")
+
+def is_done():
+    return sq_dead_king__dead_king.event_has_come("attack_complete")
+
+def is_broken_off():
+    return sq_dead_king__dead_king.event_has_come("interrupt_complete")
+
+def way_is_open():
+    return sq_dead_king__dead_king.event_has_come("control_portal")
+
+# Each waits for that event of his, or for the maximum.
+def until_idle():
+    patience.allow(report_at_most)
+    sleep_until(is_idle() or patience.is_up(), 0.25)
+
+def until_done():
+    patience.allow(report_at_most)
+    sleep_until(is_done() or patience.is_up(), 0.25)
+
+def until_broken_off():
+    patience.allow(report_at_most)
+    sleep_until(is_broken_off() or patience.is_up(), 0.25)
+
+def until_called():
+    patience.allow(report_at_most)
+    sleep_until(is_done() or is_broken_off() or patience.is_up(), 0.25)
+
+def until_the_way_is_open():
+    patience.allow(report_at_most)
+    sleep_until(way_is_open() or patience.is_up(), 0.25)
+
+# --- His chest ---
+
+def opens_his_chest():
+    ho_oryx_invulnerability.set_filter(of_oryx_vulnerable)
+    sq_dead_king__dead_king.set_channel_scalar("0x4878E518", 1)
+
+def closes_his_chest():
+    sq_dead_king__dead_king.set_channel_scalar("0x4878E518", 0)
+    ho_oryx_invulnerability.set_filter(of_oryx)
+
+# What is left of it, 0 to 1: it is whole again a moment after nobody shoots at it any more.
+def chest():
+    return sq_dead_king__dead_king.get_shield_fraction()
 
 def health():
     return sq_dead_king__dead_king.get_health_fraction()
 
-def is_dead():
-    return not sq_dead_king__dead_king.is_alive()
+def is_hurt():
+    ho_oryx_damaged.set_filter(of_oryx)
+
+def recovers():
+    sc_recovers.restart()
+
+script sc_recovers():
+    ho_oryx_damaged.set_filter(of_oryx_undamaged)
+    ho_oryx_heal.set_filter(of_oryx)
+    sleep(1.3)                 # open value
+    ho_oryx_heal.set_filter(of_oryx_undamaged)
+
+# --- The end ---
+
+def dies():
+    sq_dead_king__dead_king.set_control_flag(8, false)
+    sq_dead_king__dead_king.set_control_flag(16, false)
+    ho_oryx_nameplate.set_filter(of_oryx)

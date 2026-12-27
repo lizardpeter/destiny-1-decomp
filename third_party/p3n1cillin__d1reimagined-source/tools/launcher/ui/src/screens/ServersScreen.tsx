@@ -1,8 +1,8 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { guardianNameOk, type ClientAction, type ServersState } from "@/bridge/messages";
+import { guardianNameOk, type ClientAction, type GuardianServer, type ServersState } from "@/bridge/messages";
 import { Choices, SettingsFrame, type Option, type SettingsNav } from "./settingsParts";
 
 interface ServersScreenProps {
@@ -10,6 +10,12 @@ interface ServersScreenProps {
   onAction: (action: ClientAction) => void;
   nav: SettingsNav;
 }
+
+const GUARDIANS: (Option<GuardianServer> & { where: string })[] = [
+  { value: "this-pc", label: "My Guardian on This PC", where: "This PC" },
+  { value: "ours", label: "My Guardian on Our servers", where: "Our servers" },
+  { value: "test", label: "My Guardian on the Test server", where: "the Test server" },
+];
 
 const SERVERS: Option<ServersState["servers"]>[] = [
   { value: "hosted", label: "Our servers (recommended)" },
@@ -23,6 +29,11 @@ export function ServersScreen({ state, onAction, nav }: ServersScreenProps) {
   const [key, setKey] = useState("");           // the typed or pasted tester key, until it is sent
   const [changeKey, setChangeKey] = useState(false);  // "Change key" was pressed: the box is there although a key is saved
   const saved = state?.guardian ?? "";
+  // Which Guardian "Start over" is about: the one picked, else the one of the servers Setup prepares.
+  const [chosen, setChosen] = useState<GuardianServer | null>(null);
+  const picked = chosen ?? (state?.servers === "local" ? "this-pc" : "ours");
+  const guardian: GuardianServer = (picked === "this-pc" && state?.thisPcWhy) || (picked === "test" && !state?.keySaved) ? "ours" : picked;
+  const where = GUARDIANS.find((g) => g.value === guardian)!.where;
   // Every answer ends the wait. Only a new name on the host replaces the box: a refused one stays, to correct it, and so does one half typed
   // while the servers are switched.
   useEffect(() => { setAsking(false); setSure(false); }, [state]);
@@ -57,7 +68,7 @@ export function ServersScreen({ state, onAction, nav }: ServersScreenProps) {
             onChange={(servers) => onAction({ type: "settings/set-servers", payload: { servers } })}
           />
           <p className="-mt-3 mb-5 text-xs text-muted">
-            {state.thisPcWhy || "\"This PC\" needs the one-time network setup and prepared game data."} Setup prepares what is chosen here. Each Play button on the home
+            {state.thisPcWhy || "\"This PC\" needs prepared game data. Nothing in Windows is changed."} Setup prepares what is chosen here. Each Play button on the home
             screen chooses its own servers.
           </p>
           <div className="mb-5">
@@ -122,25 +133,35 @@ export function ServersScreen({ state, onAction, nav }: ServersScreenProps) {
               </>
             )}
           </div>
-          {state.servers === "local" ? (
-            <section aria-labelledby="new-guardian" className="mb-5">
-              <h2 id="new-guardian" className="mb-2 text-sm font-semibold">New Guardian on This PC</h2>
-              {sure ? (
-                <div role="alertdialog" aria-labelledby="sure" aria-describedby="sure-text" className="rounded-md border border-accent p-4">
-                  <h3 id="sure" className="text-sm font-semibold">Start over on This PC?</h3>
-                  <p id="sure-text" className="mb-3 mt-1 text-sm text-muted">
-                    Your This PC Guardian (gear and progress) is set aside, and the next Play on This PC opens character creation. Nothing is deleted, and your Guardian on our servers stays as it is.
-                  </p>
-                  <div className="flex flex-wrap gap-3">
-                    <Button autoFocus onClick={() => setSure(false)}>Keep my Guardian</Button>
-                    <Button variant="outline" onClick={() => { setSure(false); onAction({ type: "settings/start-over", payload: { confirmed: true } }); }}>Start over</Button>
-                  </div>
+          <section aria-label="New Guardian" className="mb-5">
+            <Choices
+              title="New Guardian"
+              options={GUARDIANS.filter((g) => (g.value !== "this-pc" || state.thisPcWhy === "") && (g.value !== "test" || state.keySaved))}
+              value={guardian}
+              onChange={(g) => { setSure(false); setChosen(g); }}
+            />
+            {sure ? (
+              <div role="alertdialog" aria-labelledby="sure" aria-describedby="sure-text" className="rounded-md border border-accent p-4">
+                <h3 id="sure" className="text-sm font-semibold">Start over on {where}?</h3>
+                <p id="sure-text" className="mb-3 mt-1 text-sm text-muted">
+                  {guardian === "this-pc" ? (
+                    <>Your This PC Guardian (gear and progress) is set aside, and the next Play on This PC opens character creation. Nothing is deleted, and your Guardian on our servers stays as it is.</>
+                  ) : (
+                    <>Your Guardian's level, gear and progress on {where} start again, and the next Play there opens character creation. Your name and friends stay. An operator can undo this.</>
+                  )}
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  <Button autoFocus onClick={() => setSure(false)}>Keep my Guardian</Button>
+                  <Button variant="outline" onClick={() => { setSure(false); onAction({ type: "settings/start-over", payload: { confirmed: true, server: guardian } }); }}>Start over</Button>
                 </div>
-              ) : (
-                <Button variant="outline" onClick={() => setSure(true)}>Start over on This PC...</Button>
-              )}
-            </section>
-          ) : null}
+              </div>
+            ) : (
+              <Button variant="outline" disabled={state.resetWhy !== ""} aria-describedby={state.resetWhy ? "reset-why" : undefined} onClick={() => setSure(true)}>
+                Start over on {where}...
+              </Button>
+            )}
+            {state.resetWhy ? <p id="reset-why" className="mt-1 text-xs text-muted">{state.resetWhy}</p> : null}
+          </section>
           <div className="flex flex-wrap items-center gap-3">
             <Button variant="outline" onClick={nav.onBack}>Back</Button>
             <p role="status" className="text-sm">{asking ? "Asking the servers..." : state.error || (dirty ? "" : state.notice)}</p>

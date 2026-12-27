@@ -23,6 +23,7 @@ squad sq_second_floor_cover
 squad sq_countdown_1_a
 squad sq_countdown_1_b
 squad sq_countdown_1_c
+act_mars_m05_warbase_rec_sp_shared_rubicon sp_shared_rubicon
 
 def place_group(squads):
     for sq in squads:
@@ -73,3 +74,34 @@ script sc_rubicon():
     pt_countdown.reset()
     sleep_until(pt_countdown.is_triggered())
     place_squads([sq_countdown_1_a, sq_countdown_1_b, sq_countdown_1_c], [])
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_second_floor_rear.area_entered()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    sp_shared_rubicon.dynamics[0].create()
+    sp_shared_rubicon.dynamics[10].create()
+    sp_shared_rubicon.dynamics[11].create()
+    sp_shared_rubicon.dynamics[12].create()
+    sp_shared_rubicon.dynamics[13].create()
+    sp_shared_rubicon.dynamics[14].create()
+    sp_shared_rubicon.dynamics[15].create()
+    sp_shared_rubicon.dynamics[16].create()
+    sp_shared_rubicon.dynamics[17].create()
+    sp_shared_rubicon.dynamics[18].create()
+    sp_shared_rubicon.dynamics[19].create()
+    sp_shared_rubicon.dynamics[1].create()
+    sp_shared_rubicon.dynamics[2].create()
+    sp_shared_rubicon.dynamics[3].create()
+    sp_shared_rubicon.dynamics[4].create()
+    sp_shared_rubicon.dynamics[5].create()
+    sp_shared_rubicon.dynamics[6].create()
+    sp_shared_rubicon.dynamics[7].create()
+    sp_shared_rubicon.dynamics[8].create()
+    sp_shared_rubicon.dynamics[9].create()
+
+@startup()
+script sc_area():
+    make_area()

@@ -3,30 +3,26 @@
 #
 # es\mission_souvenir\mission_souvenir\mission_souvenir_mission1.esp
 #
-# Phase 1, lens_bridge_phase: the start, so once the party is ready the activity goes live here.
-# Three objectives in the order one run of the live capture shows them: goto_lens_objective (shown
-# active), lens_get_key_objective and lens_summon_bridge_objective (each announced in that run,
-# never shown active; scripted as reached, labelled so). Their rows carry no phase prefix, so they
-# belong to no phase by name: placing them here is ours. The sentry group (the bundle
-# bundle_b6cb0732, served on the entry to slice 32) places its ten squads in the order that run
-# shows them change, as the first objective starts (ours: which objective they belong to is not
-# observed). That the first objective is done when the party reaches the phase's interior trigger,
-# the second when the carry prefab's interact object has been used (the key) and the third when
-# its bridge trigger has fired is inferred from the row names; trigger firing is never on the
-# wire. The phase then ends when its end trigger has fired (inferred). The bridge and door
-# devices, the door trigger and the bundle's AI objective are not written.
+# Phase 1, abyss_phase: the start, so once the party is ready the activity goes live here. One
+# objective, goto_lens_objective, which one run of the live capture shows active while the client
+# is in slice set 0 (capture); it stays active into the lens and is finished there. The bridge and
+# door devices of the slice set 0 bundle (bundle_23064a8e) are created at position 0; one run of
+# the live capture opens the door about 30 seconds later and raises the bridge about 16 seconds
+# after that, with nothing the player did just before (capture; that it is a plain wait is
+# inferred). Both are device rows (type 22), sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1; without
+# it the bridge is drawn but carries nobody (seen in our lab). Its sixteen checkpoint triggers are
+# armed (ours). The phase ends when its exit trigger has fired (inferred from the row name;
+# trigger firing is never on the wire), and the next phase runs in the lens. Not written:
+# eris_squad (no script here places a standing squad that is not fought), the invisibility hop-on,
+# the state machine, the player filter, the kill and Eris volumes, the abyss maze, abyss Eris and
+# go-to-the-abyss objectives (never active in that run).
 
-trigger_volume interior_volume
-player_trigger interior_trigger bind(interior_volume)
-trigger_volume bridge_volume
-player_trigger bridge_trigger bind(bridge_volume)
-trigger_volume end_volume
-player_trigger end_trigger bind(end_volume)
+trigger_volume exit_volume
+player_trigger exit_trigger bind(exit_volume)
 mission_souvenir_objective goto_lens_objective
-mission_souvenir_objective lens_get_key_objective
-mission_souvenir_objective lens_summon_bridge_objective
-mission_souvenir_carry carry_hive
-encounter_handle bundle_b6cb0732
+nav_point exit_nav_point
+encounter_handle bundle_23064a8e
+encounter_handle bundle_04c4619a
 
 script init(): pass
 
@@ -36,17 +32,13 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     goto_lens_objective.announce()
-    bundle_b6cb0732.place_sentries()
-    interior_trigger.reset()
-    bridge_trigger.reset()
-    sleep_until(interior_trigger.is_triggered() or bridge_trigger.is_triggered())
-    goto_lens_objective.finish()
-    lens_get_key_objective.announce()
-    carry_hive.arm()
-    sleep_until(carry_hive.used())
-    lens_get_key_objective.finish()
-    lens_summon_bridge_objective.announce()
-    sleep_until(bridge_trigger.is_triggered())
-    lens_summon_bridge_objective.finish()
-    end_trigger.reset()
-    sleep_until(end_trigger.is_triggered())
+    goto_lens_objective._player_objective.nav_point_activate(exit_nav_point)  # waypoint: the live capture's
+    bundle_23064a8e.close_ways()
+    bundle_23064a8e.arm_checkpoints()
+    sleep(30)
+    bundle_23064a8e.open_door()
+    sleep(16)
+    bundle_23064a8e.raise_bridge()
+    exit_trigger.reset()
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(exit_trigger.is_triggered() or bundle_04c4619a.entered())

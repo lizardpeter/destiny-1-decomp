@@ -22,17 +22,32 @@ struct BindAction {
 };
 
 const std::vector<BindAction>& bindActions();
+// A shortcut (the Keys page's second group): its control is a hotkey of the emulator's, not a pad control.
+bool isShortcut(const BindAction& a);
+// A shortcut that lost its key: written as "unmapped", so the emulator's own default does not fire. Never a game action's or the panel's.
+inline constexpr const char* kUnmapped = "unmapped";
+// bindableKey(), or "unmapped" where that is allowed. The emulator's panel and teleport keys are keyboard keys only.
+bool bindableFor(const BindAction& a, std::string_view key);
+// Gives action `id` the key. Whoever had it: a game action takes the replaced one, a shortcut is left unmapped, the settings panel goes back to
+// F10. False, and nothing changes, when that cannot be done (the panel would have no key, or a game action none).
+bool assignKey(std::map<std::string, std::string>& keys, const std::string& id, const std::string& key);
 
 // action id -> key name. Actions the text does not tag get their default key.
 std::map<std::string, std::string> parseBindings(std::string_view ini);
 
 // The whole d1-pc.ini for these bindings (missing actions use their default). The layout's fixed
-// extra keys (2, `, mouse wheel, M, Enter, numpad) are left out when a binding uses the same key.
+// extra keys (2, `, mouse wheel, M, Enter, numpad) are left out when a binding uses the same key. A shortcut
+// has a line only when it is not at its default, so the emulator's own hotkeys stay as they are.
 std::string writeBindingsIni(const std::map<std::string, std::string>& keys);
 
 // user\input_config\d1-kbm-prompts.ini: the labels shown in place of the game's button icons,
 // following the bindings (reload, switch weapon, grenade, melee, character screen).
 std::string writePromptLabelsIni(const std::map<std::string, std::string>& keys);
+
+// The key names a binding can use (letters, digits, numpad digits and the named keys), and whether `name` is one. Not in it: Esc, F2 to F6
+// and F9, Delete, keypad + and -, and the left, right and middle mouse buttons, which the emulator and the game layer keep for themselves.
+std::vector<std::string> bindableKeys();
+bool bindableKey(std::string_view name);
 
 // The fork's key name for a Windows virtual-key code ("" = cannot be bound: Esc and the
 // emulator's hotkeys F2-F12, Delete and keypad + and -). `extended` is the key message's extended-key flag.

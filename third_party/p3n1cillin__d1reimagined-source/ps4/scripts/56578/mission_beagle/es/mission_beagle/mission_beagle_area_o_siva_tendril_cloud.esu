@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_beagle\mission_beagle_area_o_siva_tendril_cloud.esu
+#
+# A prefab's o_siva_tendril_cloud row, placed by the encounter it stands in. Our name for the class.
+
+object o_siva_tendril_cloud

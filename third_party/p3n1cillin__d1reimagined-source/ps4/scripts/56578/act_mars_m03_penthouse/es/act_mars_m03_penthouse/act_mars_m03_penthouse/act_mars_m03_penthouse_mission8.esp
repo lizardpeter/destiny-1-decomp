@@ -15,6 +15,7 @@ object o_penthouse_ai_dummy
 object o_ghost_bottom_cage
 object o_ghost_top_cage
 act_mars_m03_penthouse_interact pf_placement_penthouse_interact
+encounter_handle bundle_c588d132  # recorded sequences
 
 script init(): pass
 
@@ -50,3 +51,13 @@ script main():
     sleep(3.4)
     pf_objective_penthouse_interact.finish()
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(o_ghost_top_cage.get_device_position() == 1)
+    sleep(3)
+    bundle_c588d132.seq_d_penthouse_obj_s02.cue_start()
+    bundle_c588d132.seq_d_penthouse_obj_s03.cue_start()
+    bundle_c588d132.seq_d_penthouse_sfx01.cue_start()
+# end of recorded sequences

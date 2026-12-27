@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { RowReports, installRowReportVerbs, overCells } from "../src/row_reports.mjs";
+import { RowReports, installRowReportVerbs, installZoneVerbs, overCells, splitSquad } from "../src/row_reports.mjs";
 
 const types = { Squad: 1, Actor: 2, Objective: 3, Object: 4, Lifetime: 16, HopOn: 24, PlayerMonitor: 28, TriggerGroup: 30, Machine: 40 };
 const itemKey = (bundle, typeIndex) => `${bundle}:${typeIndex}`;
@@ -134,8 +134,9 @@ it("adds a squad's fifth and sixth temperament itself", () => {
   assert.deepEqual(sent, [[1, 2, 3, 4, 0xe41ee95c], [1, 2, 3, 4, 0xe41ee95c, 77]]);
 });
 
-it("aims a hop-on at every player and adds every player to a filter", () => {
-  const { commands } = setup();
+it("aims a hop-on at every player and adds every player to a filter, without any row setting", () => {
+  const commands = {};
+  installZoneVerbs({ boundObjectOf: (v) => v, nativeRegistry: { rowVerb: () => {}, verb: (name, handler) => (commands[name] = handler) } });
   const sent = [];
   const self = (typeId) => ({ row: rowOf(typeId), types: { ...types, ObjectFilter: 33 }, path: "row", writer: { set: (row, change) => sent.push(change) }, objectRow: { filterPredicates: [] } });
   assert.equal(commands.set_all_players(self(24)), true);
@@ -153,15 +154,22 @@ it("aims a hop-on at every player and adds every player to a filter", () => {
   ]);
 });
 
-it("sends a trigger group with the volume its script bound it to", () => {
-  const { call } = setup();
+it("sends a trigger group with the volume its script bound it to, without any row setting", () => {
   const sent = [];
-  const runtime = { writer: { set: (row, change) => sent.push(change) }, world: { at: () => undefined } };
-  new RowReports(runtime, types, itemKey);
-  assert.equal(call(rowOf(30), "activate", runtime.writer), undefined, "none bound: BullShcript's own verb");
+  const writer = { set: (row, change) => sent.push(change) };
+  const verbs = [];
+  const bs = { nativeRegistry: { rowVerb: (applies, handler) => verbs.push({ applies, handler }) } };
+  installZoneVerbs(bs);
+  installZoneVerbs(bs);
+  assert.equal(verbs.length, 1, "installed once per verb table");
+  const call = (method, more = {}) => {
+    const self = { row: rowOf(30), writer, types, ...more };
+    return verbs[0].applies(self) ? verbs[0].handler(self, method) : undefined;
+  };
+  assert.equal(call("activate"), undefined, "none bound: BullShcript's own verb");
   const bound = { watched: { ...rowOf(58, 3), name: "tv" } };
-  assert.equal(call(rowOf(30), "activate", runtime.writer, [], bound), true);
-  assert.equal(call(rowOf(30), "deactivate", runtime.writer, [], bound), true);
+  assert.equal(call("activate", bound), true);
+  assert.equal(call("deactivate", bound), true);
   const volume = { bundle: 9, typeId: 58, typeIndex: 3 };
   assert.deepEqual(sent, [
     { kind: "triggerGroup", state: { state: 1, volume } },
@@ -169,18 +177,25 @@ it("sends a trigger group with the volume its script bound it to", () => {
   ]);
 });
 
-it("runs a performance over another and ends it", () => {
+it("runs a performance by itself or over another, gives it a cue, and ends it", () => {
   const { call } = setup();
   const sent = [];
-  const runtime = { writer: { set: (row, change) => sent.push(change.state.performance) }, world: { at: () => undefined } };
+  const runtime = { writer: { set: (row, change) => sent.push(change.state) }, world: { at: () => undefined } };
   new RowReports(runtime, types, itemKey);
-  assert.equal(call(rowOf(40), "start_performance", runtime.writer, ["cue"]), undefined, "one name: BullShcript's own verb");
+  call(rowOf(40), "start_performance", runtime.writer, ["cue"]);
   call(rowOf(40), "start_performance", runtime.writer, ["cue", "0x10"]);
+  call(rowOf(40), "cue_performance", runtime.writer, ["0x20"]);
+  call(rowOf(40), "cue_performance", runtime.writer, ["0x21", "0x11"]);
   call(rowOf(40), "stop_performance", runtime.writer);
-  assert.deepEqual(sent, [
-    { generation: 1, name: 7, override: 16 },
-    { generation: 2, name: 0x811c9dc5, override: 0x811c9dc5 },
+  // One count for all of them: the client starts what is new. A cue is for the one that runs, or for the one it names, and none outlives the end.
+  assert.deepEqual(sent.map((s) => s.performance), [
+    { generation: 1, name: 7, override: undefined },
+    { generation: 2, name: 7, override: 16 },
+    { generation: 2, name: 7, override: 16 },
+    { generation: 2, name: 7, override: 16 },
+    { generation: 3, name: 0x811c9dc5, override: 0x811c9dc5 },
   ]);
+  assert.deepEqual(sent.map((s) => s.cues), [[], [], [{ performance: 7, name: 0x20 }], [{ performance: 7, name: 0x20 }, { performance: 0x11, name: 0x21 }], []]);
 });
 
 it("sends the carry command with an object a script made carryable", () => {
@@ -205,6 +220,7 @@ it("puts a device at its position at once when a script says so, and moves it ag
   const moved = [];
   const registry = { verb: (name, handler) => { commands[name] = handler; }, rowVerb: () => {}, lookup: () => (self, args) => moved.push(args[0]) };
   const bs = { api: { fnv1: () => 7 }, boundObjectOf: (value) => value, nativeRegistry: registry };
+  installZoneVerbs(bs);
   installRowReportVerbs(bs);
   const writer = {};
   const own = new RowReports({ writer, world: { at: () => undefined } }, types, itemKey);
@@ -215,6 +231,30 @@ it("puts a device at its position at once when a script says so, and moves it ag
   assert.equal(own.outgoing({ ...change(1, 2), item: rowOf(4, 7) }).state.commands, undefined, "no other object");
   assert.equal(call(rowOf(4, 6), "set_device_position", writer, [0]), undefined, "goes on to BullShcript");
   assert.equal(own.outgoing(change(0, 3)).state.commands, undefined);
+});
+
+it("sends a device's power as its first channel, one command with the position, until the object is made anew", () => {
+  const { commands } = setup();
+  const sent = [];
+  const notes = [];
+  const writer = { note: (line) => notes.push(line), send: (change) => sent.push(own.outgoing(change)) };
+  const own = new RowReports({ writer, world: { at: () => undefined } }, types, itemKey);
+  const self = { row: rowOf(4, 6), types, writer, path: "piece" };
+  const change = (incarnation, device) => ({ kind: "object", item: rowOf(4, 6), state: { incarnation, present: true, device } });
+  const channels = (out) => out.state.commands.map((c) => c.device.channels);
+  commands.set_device_power(self, [0]);
+  assert.deepEqual([sent.length, notes.length], [0, 1], "not made yet");
+  own.outgoing(change(1));
+  commands.set_device_power(self, [0]);
+  assert.deepEqual(channels(sent.at(-1)), [[[1, 0, 0], [0, 0, 0], [0, 0, 0]]], "hidden");
+  commands.set_device_power(self, [1]);
+  assert.deepEqual(channels(sent.at(-1)), [[[2, 0, 1], [0, 0, 0], [0, 0, 0]]], "there, the counter one up");
+  assert.deepEqual(channels(own.outgoing(change(1, { position: 1, revision: 3 }))), [[[2, 0, 1], [0, 0, 0], [3, 0, 1]]], "kept with a later position");
+  assert.equal(own.outgoing(change(2)).state.commands, undefined, "a new object");
+  own.forget(rowOf(4, 6));
+  own.outgoing(change(3));
+  commands.set_device_power(self, [0]);
+  assert.equal(channels(sent.at(-1))[0][0][0], 3, "the counter only goes up");
 });
 
 it("resets every task of an objective, not only its first", () => {
@@ -240,12 +280,12 @@ it("splits a squad's bodies over its cells as the content has them", () => {
   assert.deepEqual([4, 5].map((n) => overCells([1, 2], n)), [[1, 3], [2, 3]], "never fewer of a kind than before");
   assert.deepEqual(overCells([1, 1, 1, 1], 1), [1, 0, 0, 0]);
   assert.deepEqual(overCells([0, 0], 2), [2, 0]);
-  const cells = new Map([[itemKey(9, 5), [1, 2]]]);
-  const own = new RowReports({ writer: {}, world: { at: () => undefined } }, types, itemKey, undefined, cells);
-  const squad = (state, typeIndex = 5) => ({ kind: "squad", item: rowOf(1, typeIndex), state });
-  assert.deepEqual(own.outgoing(squad({ wave: 0, bodies: 3 })).state, { wave: 0, bodies: 3, roster: [1, 2] });
-  for (const other of [squad({ bodies: 3, roster: [3, 0] }), squad({ bodies: 0 }), squad({ wave: 0 }), squad({ bodies: 3 }, 6)]) {
-    assert.equal(own.outgoing(other), other, "the script's own counts, nobody, no order yet, one cell");
+  const squad = (state) => ({ kind: "squad", item: rowOf(1, 5), state });
+  assert.deepEqual(splitSquad(squad({ wave: 0, bodies: 3 }), [1, 2]).state, { wave: 0, bodies: 3, roster: [1, 2] });
+  assert.deepEqual(splitSquad(squad({ bodies: 0, killed: 1 }), [1, 2]).state, { bodies: 0, killed: 1, roster: [0, 0] }, "nobody, of every kind");
+  for (const [other, cells] of [[{ bodies: 3, roster: [3, 0] }, [1, 2]], [{ wave: 0 }, [1, 2]], [{ bodies: null }, [1, 2]], [{ bodies: 3 }]]) {
+    const change = squad(other);
+    assert.equal(splitSquad(change, cells), change, "the script's own counts, no order yet, one cell");
   }
 });
 
@@ -266,4 +306,17 @@ it("says with the lifetime where the party comes back", () => {
   assert.deepEqual(out.at(-1), { state: 5, respawnPoint: null });
   commands.set_respawn_point({ row: rowOf(4), types, writer }, [128, "a_name"]);
   assert.equal(out.length, 3, "a row that is no lifetime");
+});
+
+it("does not send a hop-on whose filter the host cannot encode, and leaves the others to the verbs", () => {
+  const verbs = [];
+  const bs = { boundObjectOf: (value) => value, nativeRegistry: { rowVerb: (applies, handler) => verbs.push({ applies, handler }), verb: () => undefined } };
+  installZoneVerbs(bs);
+  const notes = [];
+  const self = { row: rowOf(24), types, writer: { note: (n) => notes.push(n) } };
+  const answer = (kind, method) => verbs.filter((v) => v.applies(self)).map((v) => v.handler(self, method, [{ objectRow: { filterPredicates: [{ kind }] } }])).find((a) => a !== undefined);
+  assert.equal(answer("combatantType", "set_filter"), true);
+  assert.equal(answer("playersOnTeam", "set_filter_once"), true);
+  assert.equal(notes.length, 2);
+  assert.equal(answer("allPlayers", "set_filter"), undefined);
 });

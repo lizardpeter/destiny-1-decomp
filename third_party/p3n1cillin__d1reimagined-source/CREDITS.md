@@ -23,8 +23,8 @@ Most of the PS4 work here is built on **aknumbers'** Destiny 1 Preservation Proj
 
 - **[shadPS4](https://github.com/shadps4-emu/shadPS4)**, by the shadPS4 Emulator Project and its
   contributors (GPL-2.0). It is the emulator Destiny runs on.
-  - The project's build, [project-tiger-shadps4](https://github.com/p3n1cillin/project-tiger-shadps4),
-    is upstream shadPS4 plus the `d1` branch.
+  - The project's build, in [emulator/](emulator/),
+    is upstream shadPS4 plus the project's changes.
   - shadPS4's in-tree shadNet client is the authority the services are written against; see
     [`ps4/d1-server/ATTRIBUTION.md`](ps4/d1-server/ATTRIBUTION.md).
 - **shadNet and the rpcsn Project**: the PSN-replacement protocol. Its schema is vendored verbatim in
@@ -95,6 +95,12 @@ Most of the PS4 work here is built on **aknumbers'** Destiny 1 Preservation Proj
   [`notes/ps4-56578-continuation-2026-10-27.md`](notes/ps4-56578-continuation-2026-10-27.md).
 - **The people behind [RPCS3 issue #12802](https://github.com/RPCS3/rpcs3/issues/12802)**. They
   showed Destiny reaching character select against private servers.
+
+## Destiny Item Manager
+
+TIM, the Tiger Item Manager (the item manager's `/tim/` page), is [Destiny Item Manager](https://github.com/DestinyItemManager/DIM)
+(MIT), made by its contributors, with a patch and our name on it; the answers it reads are built from your Guardian by
+`tools/item_manager/d1_platform.py`. Unofficial: the DIM project is not involved with it.
 
 ## Other games' revival servers (read for design)
 

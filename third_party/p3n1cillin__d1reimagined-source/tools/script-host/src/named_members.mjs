@@ -51,7 +51,10 @@ const isPlaced = (s) =>
 
 const SHANK_SPACING = 1; // s
 const keyOf = (item) => `${item.bundle >>> 0}:${item.typeIndex}`;
-const comeAndGo = () => process.env.D1_AH_SCRIPTS_SQUAD_GENERATION === "1";
+// Outside D1_AH_SCRIPTS_ROWS_ACTIVITIES (the host then says SQUAD_LEAVES and blanks SQUAD_GENERATION) only what the scripts
+// remove or kill comes and goes: a member the players killed stays dead, and a new wave takes nobody away.
+export const leavesOnly = () => process.env.D1_AH_SCRIPTS_SQUAD_GENERATION !== "1" && process.env.D1_AH_SCRIPTS_SQUAD_LEAVES === "1";
+export const comeAndGo = () => process.env.D1_AH_SCRIPTS_SQUAD_GENERATION === "1" || leavesOnly();
 
 export class NamedMembers {
   // bundles: the session's content (ActivityBundleTag[] with row names); types: the 56578 type ids.
@@ -106,7 +109,7 @@ export class NamedMembers {
     const was = this.memberAlive.get(key);
     this.memberAlive.set(key, alive);
     if (alive) this.dead.delete(key);
-    else if (was === true) this.dead.add(key);
+    else if (was === true && !leavesOnly()) this.dead.add(key);
     const squadKey = this.squadOf.get(key);
     if (was !== true || alive || squadKey === undefined || this.clientCount.get(squadKey) !== 0) return undefined;
     return { bundle: item.bundle >>> 0, typeIndex: Number(squadKey.split(":")[1]) };
@@ -197,7 +200,7 @@ export class NamedMembers {
     this.last.set(key, now);
     if (!last) return true;
     const killed = now.killed > last.killed;
-    const gone = killed || now.wave > last.wave || (now.bodies === 0 && last.bodies > 0);
+    const gone = killed || (now.wave > last.wave && !leavesOnly()) || (now.bodies === 0 && last.bodies > 0);
     const again = now.bodies > 0 && (now.placedAt !== last.placedAt || now.wave > last.wave);
     now.over = !again && (killed || last.over);
     for (const index of sq.members) {

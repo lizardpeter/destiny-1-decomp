@@ -14,6 +14,7 @@
 mission_beagle_goto_area_nav obj_goto_breach
 location breach
 encounter_handle bundle_d7bf1a45
+encounter_handle bundle_e5211e7b
 
 script init(): pass
 
@@ -25,5 +26,6 @@ def user_import():
 script main():
     obj_goto_breach.announce()
     bundle_d7bf1a45.begin_highway()
-    sleep_until(obj_goto_breach.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(obj_goto_breach.reached() or bundle_e5211e7b.entered())
     obj_goto_breach.finish()

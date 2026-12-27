@@ -11,6 +11,7 @@
 trigger_volume end_volume
 player_trigger end_trigger bind(end_volume)
 encounter_handle bundle_c9515940
+encounter_handle bundle_d2857cbb
 
 script init(): pass
 
@@ -19,4 +20,5 @@ script complete(): pass
 script main():
     bundle_c9515940.begin_a()
     end_trigger.reset()
-    sleep_until(end_trigger.is_triggered() or bundle_c9515940.a_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(end_trigger.is_triggered() or bundle_c9515940.a_cleared() or bundle_d2857cbb.passed())

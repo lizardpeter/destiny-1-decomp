@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_plains_com01\patrol_plains_com01_taken_hunt.esu
+#
+# A Taken hunt (row <name>._player_objective), as who made it at Bungie describes it (jonsova.com, "Destiny: The Taken King"): a waypoint
+# leads to dark places where squads of Taken wait; all dead, it is done, and when that was quick their boss comes, for a greater reward.
+# Row: the places, one or two private areas with two groups of blights each, and the boss's (the bundles beside
+# ../patrol_plains_com01.es); the objective's second text, the boss's. Capture (one hunt): one of the incidents when taken, its own when
+# done, and at least 430 Glimmer. 50 Vanguard reputation as since the update of April 2016 (Game Informer, 3 April 2016). Ours: 75 seconds
+# for each group from the first Taken seen, 450 Glimmer, 500 XP and 25 reputation more with the boss dead, 250 Glimmer and 250 XP without.
+# Not written: ultra_timer, music and its volumes.
+
+player_objective _player_objective
+bool dropped = false
+int kills = 0
+int calm = 0  # tenths of a second since the fireteam's last kill
+int time = 0  # and since the first Taken was seen
+
+def drop():
+    dropped = true
+
+# Until every squad of the group is dead.
+def clear(group):
+    _player_objective.nav_point_activate(group.place_of())
+    group.begin()
+    while not group.is_done() and not dropped:
+        sleep(0.1)
+        calm = calm + 1
+        if enemy_kills() != kills:
+            kills = enemy_kills()
+            calm = 0
+        group.step(calm)
+        if time > 0 or group.seen():
+            time = time + 1
+    if dropped:
+        group.remove()
+
+def run(first, last, areas, boss):
+    bool quick = false
+    dropped = false
+    kills = enemy_kills()
+    calm = 100
+    time = 0
+    announce_incident(0xfaaafd64 + random_range(0, 3))
+    _player_objective.set_patrol(10)
+    _player_objective.set_directive(0)
+    _player_objective.nav_point_activate(first.group(0).place_of())
+    _player_objective.set_incoming()
+    first.darken()
+    sleep(2)
+    _player_objective.set_active()
+    clear(first.group(0))
+    if not dropped:
+        clear(first.group(1))
+    if areas == 2 and not dropped:
+        last.darken()
+        clear(last.group(0))
+        if not dropped:
+            clear(last.group(1))
+    if not dropped and time <= 1500 * areas:
+        quick = true
+        _player_objective.set_directive(1)
+        clear(boss)
+    if not dropped:
+        if quick:
+            pay_patrol_mission(75, 450, 500, 0xde1e0531)
+        else:
+            pay_patrol_mission(50, 250, 250, 0xde1e0531)
+        _player_objective.show_complete()
+        sleep(5)  # as long as the game keeps it on the screen
+    _player_objective.clear()
+    first.lighten()
+    last.lighten()

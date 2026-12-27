@@ -15,6 +15,7 @@ export const spec = {
   phaseBundle: W,
   start: [S88, "goto_rasputin_phase"],
   pad: 34,
+  generic: true, // the doors are not a hand tuning of the squads: the other bundles keep their helpers
   encountersComment: `The encounters are the mission's own bundles; none has a name found (the candidates hashed against the export's group ids did not hit), so each is a file named for its group id.`,
   rootComment: `The Promethean Code (world ${W}; activity 277 and the activities that name the same world). The root starts nothing of its own: it declares the six phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the phase and objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its cinematics and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: rasputin is slice set 136, crypt 40 and mind_a 128). The two public slices of the walk (sets 88 and 144) have no name found: slice 88 is written by its region hash. One run of the live capture (Xbox 360, build 51539; label capture) shows the party start in slice 88 and move 88, 144, 136, 40, 128. The first phase plays in the start slice; the others in mind_a (128), the slice the mission ends in (the goto to the mind is active in 136 and 40, and slice 128 is entered during it). The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
@@ -23,10 +24,14 @@ export const spec = {
       name: "goto_rasputin_phase",
       region: S88,
       short: "goto Rasputin's vendor (the start)",
-      comment: `the start, so once the party is ready the activity goes live here. One objective, goto the vendor (a volume with its own trigger): active from the start slice 88 and done around the entry to slice 136, rasputin (capture). The vendor's squad (sq_rasputin_vendor, member __vendor) and the repairing Fallen (sq_fotc_repairing), the two squads one run of the live capture serves briefly at the load of slice 144, are served by the host with the bundle at slice 144's load (capture: first served 0.4 s after that load, never in slice 88); never placed: the capture never spawns them and the runtime has no place without spawn, so the script does not place them. The vendor's machine, doors and performance sensors are not written.`,
+      comment: `the start, so once the party is ready the activity goes live here. One objective, goto the vendor (a volume with its own trigger): active from the start slice 88 and done around the entry to slice 136, rasputin (capture). The vendor's squad (sq_rasputin_vendor, member __vendor) and the repairing Fallen (sq_fotc_repairing), the two squads one run of the live capture serves briefly at the load of slice 144, are served by the host with the bundle at slice 144's load (capture: first served 0.4 s after that load, never in slice 88); never placed: the capture never spawns them and the runtime has no place without spawn, so the script does not place them. The vendor's hall doors (${VEND}) are created shut and one run of the live capture opens them about 2 s after the objective goes active (capture; that the objective is what opens them is inferred). They are device rows (type 22), sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1. The vendor's machine and performance sensors are not written.`,
       objectives: ["goto_rasputin_vendor"],
+      encs: [VEND],
       body: `${READY}
+${VEND}.close_vendor_doors()
 goto_rasputin_vendor.announce()
+sleep(1)
+${VEND}.open_vendor_doors()
 sleep_until(goto_rasputin_vendor.reached())
 goto_rasputin_vendor.finish()`,
     },
@@ -34,10 +39,11 @@ goto_rasputin_vendor.finish()`,
       name: "goto_mind_a_phase",
       region: "mind_a",
       short: "goto the mind",
-      comment: `the way to the mind. One objective, goto (a volume with its own trigger), active in slices 136 and 40 and done around the entry to 128 (capture). The Rasputin hall's squads are placed by their bundle's own startup thread, which runs once the bundle is active, that is when slice 136 is loaded (the capture serves them 0.5 s after that load and spawns most of them about 7 s later, still in the previous phase). The crypt's centurion and psion (centurion_squad, psion_squad) are placed as the objective starts (ours; the capture serves them at the load of slice 40); then, once the objective is reached, the entry's upper and lower snipers (entry_upper_sniper_squad, entry_lower_sniper_squad), which one run of the live capture serves on the load of slice 128 (ours: the order and the moment; whether they must die is not observed).`,
+      comment: `the way to the mind. One objective, goto (a volume with its own trigger), active in slices 136 and 40 and done around the entry to 128 (capture). The Rasputin hall's squads are placed by their bundle's own startup thread, which runs once the bundle is active, that is when slice 136 is loaded (the capture serves them 0.5 s after that load and spawns most of them about 7 s later, still in the previous phase). The crypt's centurion and psion (centurion_squad, psion_squad) are placed as the objective starts (ours; the capture serves them at the load of slice 40); then, once the objective is reached, the entry's upper and lower snipers (entry_upper_sniper_squad, entry_lower_sniper_squad), which one run of the live capture serves on the load of slice 128 (ours: the order and the moment; whether they must die is not observed). The crypt's two strike doors are created already open, one run of the live capture, as this objective goes active (capture).`,
       objectives: ["goto_mind_a"],
       encs: [CRY, MIND],
       body: `goto_mind_a.announce()
+${CRY}.open_strike_doors()
 ${CRY}.place_crypt()
 sleep_until(goto_mind_a.reached())
 ${MIND}.place_entry()
@@ -57,9 +63,13 @@ goto_checkpoint.finish()`,
       name: "chase_echo_checkpoint_mind_a_phase",
       region: "mind_a",
       short: "goto the door charge",
-      comment: `the checkpoint of the chase. One objective, goto the door charge (a volume with its own trigger), in the order one run of the live capture shows. The checkpoint itself is not written.`,
+      comment: `the checkpoint of the chase. One objective, goto the door charge (a volume with its own trigger), in the order one run of the live capture shows. The strike door of the mind bundle is created shut and that run opens it about 5 s after this objective goes active, with nothing else the player did just before (capture; that the objective is what opens it is inferred). The checkpoint itself is not written.`,
       objectives: ["goto_door_charge"],
-      body: `goto_door_charge.announce()
+      encs: [MIND],
+      body: `${MIND}.close_strike_door()
+goto_door_charge.announce()
+sleep(5)
+${MIND}.open_strike_door()
 sleep_until(goto_door_charge.reached())
 goto_door_charge.finish()`,
     },
@@ -67,10 +77,11 @@ goto_door_charge.finish()`,
       name: "clear_taken_mind_a_phase",
       region: "mind_a",
       short: "clear the Taken",
-      comment: `clearing the Taken. One objective, clear_taken (no trigger of its own). Ours: it is done once the entry's two snipers one run of the live capture serves (entry_upper_sniper_squad, entry_lower_sniper_squad) are dead; which squads it counts is not observed. The phase's volume (clear_taken_volume) is not written.`,
+      comment: `clearing the Taken. One objective, clear_taken (no trigger of its own). Ours: it is done once the entry's two snipers one run of the live capture serves (entry_upper_sniper_squad, entry_lower_sniper_squad) are dead; which squads it counts is not observed. The mind's strike door is ordered open again (for a start at this phase). The phase's volume (clear_taken_volume) is not written.`,
       objectives: ["clear_taken"],
       encs: [MIND],
-      body: `clear_taken.announce()
+      body: `${MIND}.open_strike_door()
+clear_taken.announce()
 sleep_until(${MIND}.entry_cleared())
 clear_taken.finish()`,
     },
@@ -92,9 +103,18 @@ set_activity_complete()`,
     {
       bundle: VEND,
       id: 0xa21381dc,
-      header: `Rasputin's vendor: the encounter of goto_rasputin_phase, in the bundle 0xa21381dc (no name found for it). Written: nothing is placed. The vendor (sq_rasputin_vendor, member __vendor) and the repairing Fallen (sq_fotc_repairing) are served by the host with the bundle at slice 144's load (capture); never placed: the capture never spawns them (they stay in their initial state) and the runtime has no place without spawn. Not written: the doors' devices, the two performance sensors, the proximity trigger and the location. Authored from the row names.`,
+      header: `Rasputin's vendor: the encounter of goto_rasputin_phase, in the bundle 0xa21381dc (no name found for it). Written: the two hall doors (devices; nothing is placed). The vendor (sq_rasputin_vendor, member __vendor) and the repairing Fallen (sq_fotc_repairing) are served by the host with the bundle at slice 144's load (capture); never placed: the capture never spawns them (they stay in their initial state) and the runtime has no place without spawn. Not written: the two performance sensors, the proximity trigger and the location. Authored from the row names.`,
       body(e) {
-        return `# No thread: the squads are never placed (capture: served at the slice 144 load, never spawned).`;
+        e.decl("device", "left_door_device");
+        e.decl("device", "right_door_device");
+        return `# No thread: the squads are never placed (capture: served at the slice 144 load, never spawned).
+def close_vendor_doors():
+    left_door_device.set_device_position(0)
+    right_door_device.set_device_position(0)
+
+def open_vendor_doors():
+    left_door_device.set_device_position(1)
+    right_door_device.set_device_position(1)`;
       },
     },
     {
@@ -116,18 +136,31 @@ script ss_place_hall():
     {
       bundle: CRY,
       id: 0x8c776dc2,
-      header: `The crypt: the encounter of goto_mind_a_phase, in the bundle 0x8c776dc2 (no name found for it). Written: the centurion and the psion (centurion_squad, psion_squad), the squads one run of the live capture serves. Not written: the strike doors' devices, the slide hop-on, the centurion spawn trigger and the end music trigger. Authored from the row names.`,
+      header: `The crypt: the encounter of goto_mind_a_phase, in the bundle 0x8c776dc2 (no name found for it). Written: the centurion and the psion (centurion_squad, psion_squad), the squads one run of the live capture serves, and the two strike doors (devices). Not written: the slide hop-on, the centurion spawn trigger and the end music trigger. Authored from the row names.`,
       body(e) {
+        e.decl("device", "device_turing_strikedoor_left");
+        e.decl("device", "device_turing_strikedoor_right");
         return `def place_crypt():
-    ${e.P("centurion_squad", "psion_squad")}`;
+    ${e.P("centurion_squad", "psion_squad")}
+
+def open_strike_doors():
+    device_turing_strikedoor_left.set_device_position(1)
+    device_turing_strikedoor_right.set_device_position(1)`;
       },
     },
     {
       bundle: MIND,
       id: 0x5e50029c,
-      header: `The mind: the encounter of the phases in slice 128, in the bundle 0x5e50029c (no name found for it). Written: the entry's upper and lower snipers (entry_upper_sniper_squad, entry_lower_sniper_squad), the squads one run of the live capture serves on the load of slice 128. Not written: the rest of the entry, the hall, the elevator, the depths and the malice squads, the vendor squad, the elevator and strike door devices, the spawn and summon triggers, the boss teleport point set and the vendor's performance sensor: one run of the live capture does not serve them and what places them is not in the rows.`,
+      header: `The mind: the encounter of the phases in slice 128, in the bundle 0x5e50029c (no name found for it). Written: the entry's upper and lower snipers (entry_upper_sniper_squad, entry_lower_sniper_squad), the squads one run of the live capture serves on the load of slice 128, and the strike door (turing_strikedoor_device). Not written: the rest of the entry, the hall, the elevator, the depths and the malice squads, the vendor squad, the elevator device, the spawn and summon triggers, the boss teleport point set and the vendor's performance sensor: one run of the live capture does not serve them and what places them is not in the rows.`,
       body(e) {
-        return `def place_entry():
+        e.decl("device", "turing_strikedoor_device");
+        return `def close_strike_door():
+    turing_strikedoor_device.set_device_position(0)
+
+def open_strike_door():
+    turing_strikedoor_device.set_device_position(1)
+
+def place_entry():
     ${e.P("entry_upper_sniper_squad", "entry_lower_sniper_squad")}
 
 def entry_cleared():

@@ -12,6 +12,8 @@ typedef struct {
 } GcnLevel;
 
 int gcn_tile_supported(u32 tile);
+// the pitch (elements) of a level or slice of a linear aligned (tile index 8) surface w elements wide
+u32 gcn_linear_pitch(u32 w, u32 h, u32 bpe);
 int gcn_tile_macro_extent(u32 tile, u32 bpe, u32* w, u32* h);
 int gcn_tile_level(u32 tile, u32 bpe, u32 ew, u32 eh, u32 level, GcnLevel* out);
 u64 gcn_tile_addr_macro(u32 tile, u32 bpe, u32 x, u32 y, u32 slice, u32 pitch, u32 height, u32 bank_swizzle);

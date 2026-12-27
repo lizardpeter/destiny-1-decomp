@@ -16,6 +16,7 @@ sequence moon_portal2_wave_announce2
 nav_point ap_waveannounce_3
 sequence moon_portal2_wave_announce3
 encounter_handle enc_uppercitadel_portal2
+encounter_handle enc_wormway_portal2
 
 script init(): pass
 
@@ -27,15 +28,16 @@ script main():
     po_kill_reinforcements.progress_activate(0, 3)
     moon_portal2_wave_announce1.start()
     po_kill_reinforcements.nav_point_activate(ap_waveannounce_1)
-    sleep_until(enc_uppercitadel_portal2.waves_down() >= 1)
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_uppercitadel_portal2.waves_down() >= 1 or enc_wormway_portal2.passed())
     po_kill_reinforcements.progress_update(1)
     moon_portal2_wave_announce2.start()
     po_kill_reinforcements.nav_point_activate(ap_waveannounce_2)
-    sleep_until(enc_uppercitadel_portal2.waves_down() >= 2)
+    sleep_until(enc_uppercitadel_portal2.waves_down() >= 2 or enc_wormway_portal2.passed())
     po_kill_reinforcements.progress_update(2)
     moon_portal2_wave_announce3.start()
     po_kill_reinforcements.nav_point_activate(ap_waveannounce_3)
-    sleep_until(enc_uppercitadel_portal2.waves_down() >= 3)
+    sleep_until(enc_uppercitadel_portal2.waves_down() >= 3 or enc_wormway_portal2.passed())
     po_kill_reinforcements.progress_update(3)
     po_kill_reinforcements.set_complete()
     sleep(3)

@@ -9,6 +9,7 @@
 
 act_mars_m03_penthouse_goto_area_nav pf_objective_penthouse_goto
 location penthouse
+encounter_handle bundle_c588d132  # recorded sequences
 
 script init(): pass
 
@@ -21,3 +22,17 @@ script main():
     pf_objective_penthouse_goto.announce()
     sleep_until(pf_objective_penthouse_goto.reached())
     pf_objective_penthouse_goto.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_penthouse_goto.seq_is_done())
+    sleep(2.7)
+    bundle_c588d132.seq_d_atrium_to_penthouse_s01.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_objective_penthouse_goto.seq_is_done())
+    bundle_c588d132.seq_d_atrium_to_penthouse_sfx01.cue_start()
+    bundle_c588d132.seq_d_atrium_to_penthouse_sfx01.cue_stop()
+# end of recorded sequences

@@ -24,13 +24,31 @@ trigger_volume tv_gantry_fall_b
 player_trigger pt_gantry_fall_b bind(tv_gantry_fall_b)
 trigger_volume tv_gantry_fall_c
 player_trigger pt_gantry_fall_c bind(tv_gantry_fall_c)
+object o_gantry_arm
+encounter_handle bundle_1142d37d  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    # recorded opening orders: the rows and that the original opens them are recorded; the moment (this start) is ours
+    o_gantry_arm.create()
+    o_gantry_arm.set_device_position(1)
     goto_boss_trigger_volume_objective.announce()
+    # that run opens the lower door of the middle elevator again about a minute after the ride, with nothing the party did; here it comes with the objective (inferred)
+    bundle_9d6d5f70.ride_elevator()
     bundle_9d6d5f70.begin_ring()
     sleep_until(goto_boss_trigger_volume_objective.reached())
     goto_boss_trigger_volume_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(goto_boss_trigger_volume_objective.seq_is_done())
+    bundle_1142d37d.cdm_ele_010_132_dialogue_sequence.cue_start()
+    bundle_1142d37d.cdm_ele_010_134_dialogue_sequence.cue_start()
+    bundle_1142d37d.cdm_ele_010_136_dialogue_sequence.cue_start()
+    bundle_1142d37d.cdm_ele_020_010_dialogue_sequence.cue_start()
+    bundle_1142d37d.cdm_ele_020_015_dialogue_sequence.cue_start()
+# end of recorded sequences

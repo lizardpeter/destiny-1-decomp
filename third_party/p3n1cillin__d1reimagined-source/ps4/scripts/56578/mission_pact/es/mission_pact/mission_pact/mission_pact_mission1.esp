@@ -13,12 +13,14 @@
 # then the two last Fallen cave squads) as the second starts, which is done once they are dead
 # (ours: which objective a squad belongs to and what counts are not observed). The phase's
 # fallback monitor (pm_obj_m7_o1a_fallback) is declared; the o1a fallback volume and the o1b
-# volume and action point are not written.
+# volume are not written.
 
 mission_pact_goto_nav obj_m7_o1a
 mission_pact_objective obj_m7_o1b
+nav_point ap_m7_o1b
 encounter_handle bundle_99f4fbfa
 encounter_handle bundle_61b048de
+encounter_handle bundle_66c01eb9
 player_monitor pm_obj_m7_o1a_fallback
 
 script init(): pass
@@ -30,11 +32,14 @@ script main():
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     obj_m7_o1a.announce()
     bundle_99f4fbfa.place_entrance()
-    sleep_until(obj_m7_o1a.reached())
+    sleep_until_timeout(obj_m7_o1a.reached(), 180)  # ours: the waypoint is outside this volume
     obj_m7_o1a.finish()
     obj_m7_o1b.announce()
+    obj_m7_o1b._player_objective.nav_point_activate(ap_m7_o1b)  # waypoint: by analogy (ours)
     bundle_99f4fbfa.begin_cave()
     # A party can leave cave squads standing and walk on (a tester's run, 21 Dec: one of seven reported dead, then the
     # refinery's triggers fired with nothing placed there). The refinery's own spawn triggers end the cave phase too.
-    sleep_until(bundle_99f4fbfa.cave_cleared() or bundle_61b048de.party_arrived())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_99f4fbfa.cave_cleared() or bundle_61b048de.party_arrived() or bundle_66c01eb9.passed())
+    obj_m7_o1b._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     obj_m7_o1b.finish()

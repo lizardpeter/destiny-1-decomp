@@ -35,6 +35,8 @@ param(
     # settings are passed explicitly (never read from the environment); the tester key is a file path, never the key.
     # The relay's address is not a parameter: it travels in the environment (D1_LAUNCHER_RELAY_URL), never as an argument.
     [switch]$Hosted,
+    # Local servers on the emulator's contained network (the launcher's This PC): passed on to d1-lab-served.ps1.
+    [switch]$LocalContained,
     [string]$RelayKeyFile = '',
     [string]$RelayInstallId = '',
     [string]$RelayRelease = '',
@@ -99,6 +101,7 @@ $served = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'd1-lab-served.ps1')
     '-UnlockFlags', $UnlockFlags,
     '-Extra', $x)
 if ($ClientPatch) { $served += '-ClientPatch', $ClientPatch }
+if ($LocalContained) { $served += '-LocalContained' }
 if ($Hosted) {
     $served += @('-Hosted', '-RelayKeyFile', $RelayKeyFile, '-RelayInstallId', $RelayInstallId, '-RelaySession', $RelaySession)
     if ($RelayActivity -gt 0) { $served += @('-RelayActivity', "$RelayActivity") }
@@ -209,17 +212,18 @@ function WaitForHost($seconds) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         Stop-IfHostedFailed
-        foreach ($listener in @(Get-NetTCPConnection -LocalPort 4110 -State Listen -ErrorAction SilentlyContinue)) {
+        # Any port: with 4110 held by another program the boot moves the host to another one.
+        foreach ($listener in @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue)) {
             $server = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
             if ($server -and $server.StartTime -ge $runStartedAt -and
                 $server.Path -eq $hostExe) {
-                Say "activity host ready (pid $($server.Id), port 4110)" | Out-Host
+                Say "activity host ready (pid $($server.Id), port $($listener.LocalPort))" | Out-Host
                 return $true
             }
         }
         Start-Sleep 3
     }
-    Say 'TIMEOUT waiting for this run''s activity host on port 4110' | Out-Host
+    Say 'TIMEOUT waiting for this run''s activity host to listen' | Out-Host
     return $false
 }
 # The state the client says it is in now: the newest "Entering state" line of this start's log ($null when there is none yet).
@@ -243,8 +247,8 @@ $TeleportWaitSeconds = $(if ($NoAutoSkip) { 1800 } else { 600 })
 Start-Sleep 20
 Publish-BootFolder   # the boot's folder usually exists by now; the waits below ask again
 if ($Hosted) {
-    # The relay may need 300 s for a cold set of servers, the emulator 30 s for its network line, then the game has to start.
-    if (@(WaitFor "Entering state 'bootflow:start'" 480)[-1] -ne $true) {
+    # The relay's wait for a cold set of servers, then the emulator's for its network line (D1Paths.ps1), then 240 s for the game to start.
+    if (@(WaitFor "Entering state 'bootflow:start'" ($D1RelayReadySeconds + $D1EmulatorLineSeconds + 240))[-1] -ne $true) {
         # The boot ends itself, its emulator and its relay when its stop file appears.
         Get-ChildItem -LiteralPath (Get-D1Path Staging 'contained-boot') -Directory -Filter "*-$Name" -ErrorAction SilentlyContinue |
             Where-Object { $_.CreationTime -ge $runStartedAt.AddSeconds(-5) } |

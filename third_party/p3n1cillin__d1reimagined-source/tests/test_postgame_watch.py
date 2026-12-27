@@ -59,7 +59,7 @@ class Watch(unittest.TestCase):
 
     def watcher(self, store, control=None):
         """store True/False pins the mode; None reads it from the set's files as the hosted run does."""
-        calls = iter([True, False])  # the host is up for the first poll, gone for the second
+        calls = iter([True] * 8 + [False])  # allow a poll for each targeted batch
         return watch.Watcher(str(self.run_dir), str(self.logs), str(self.fx), 1, store=store,
                              control=str(self.control) if control else '', sleep=self.sleep,
                              alive=lambda: next(calls, False), taken_wait=3, poll=0, settle=0)
@@ -112,7 +112,7 @@ class Watch(unittest.TestCase):
         w.mp_fixed = True
         w.poll = 60
         w.taken_wait = 120
-        w.alive = iter([True, True, True, True, False]).__next__
+        w.alive = iter([True] * 10 + [False]).__next__
         elapsed = 0
 
         def sleep(seconds):
@@ -131,14 +131,123 @@ class Watch(unittest.TestCase):
 
     def test_slow_store_take_does_not_repeat_a_published_grant(self):
         w = self.watcher(True, control=True)
-        w.sleep = lambda _: None
+        now = 0
+        w.clock = lambda: now
+        w.sleep = lambda _: self.fail('the host must remain responsive')
         w.store_state(['give 2390487995'], 'reward', self.control)
         w.flush_store()
-        self.assertIn('NOT taken', self.log())
+        now += w.taken_wait
+        w.flush_store()
+        w.flush_store()
+        self.assertEqual(self.log().count('NOT taken'), 1)
         self.sleep(0)
         w.flush_store()
         self.sleep(0)
         self.assertEqual(self.taken, [['give 2390487995']])
+
+    def test_batches_still_queued_when_the_host_stops_are_all_sent(self):
+        w = self.watcher(True, control=True)
+        w.alive = lambda: False
+        w.poll, w.settle, w.taken_wait = 2, 3, 10
+        elapsed = 0
+        w.clock = lambda: elapsed
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+            self.sleep(seconds, take_store=not elapsed % 8)  # three takes outlast one `taken_wait`
+
+        w.sleep = advance
+        (self.logs / 'activity-host.log').write_text('\n'.join(CUES) + '\n')
+        w.start_timeout = -1  # the host is already gone at the first poll
+        self.assertEqual(w.run_loop(), 0)
+        self.assertEqual(self.taken, [['activity 164', 'xp 0'], ['xp 900'], ['complete 164', 'give 2390487995']])
+        self.assertNotIn('unsent', self.log())
+
+    def test_a_store_that_is_gone_too_does_not_keep_the_watcher(self):
+        w = self.watcher(True, control=True)
+        w.alive = lambda: False
+        w.poll = 2
+        elapsed = 0
+        w.clock = lambda: elapsed
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+            self.assertLess(elapsed, 60)
+
+        w.sleep = advance
+        w.start_timeout = -1
+        self.assertEqual(w.run_loop(), 0)
+        self.assertIn('2 unsent store batches', self.log())
+
+    def test_one_players_untaken_rewards_hold_back_only_their_own_lists(self):
+        self.mp_logs([5, 7])
+        w = self.watcher(True, control=True)
+        w.mp_fixed = True
+        w.poll, w.taken_wait = 2, 60
+        w.alive = iter([True] * 60 + [False]).__next__
+        elapsed = 0
+        w.clock = lambda: elapsed
+        when = {}
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+            # The store never takes the second player's completion batch.
+            stuck = self.control.exists() and all(x in self.control.read_text() for x in ('bbbb101 complete',))
+            self.sleep(seconds, take_store=not stuck)
+            for p in self.published:
+                when.setdefault(p.split()[0], elapsed)
+
+        w.sleep = advance
+        self.assertEqual(w.run_loop(), 0)
+        self.assertIn('as 0xd10100000aaaa101 give 2390487995', sum(self.taken, []))
+        self.assertLess(when['postgame@5'], 30)
+        self.assertGreaterEqual(when['postgame@7'], 60)
+        self.assertIn('without the rewards: not taken (connection 7)', self.log())
+
+    def test_the_lists_follow_the_stores_take_without_blocking_the_poll(self):
+        self.quick_cue()
+        w = self.watcher(True, control=True)
+        w.poll, w.settle, w.taken_wait = 2, 3, 120
+        elapsed = 0
+        w.clock = lambda: elapsed
+
+        def advance(seconds):
+            nonlocal elapsed
+            self.assertEqual(seconds, w.poll)
+            if not elapsed:
+                self.assertTrue(self.control.exists())
+            if not self.taken:
+                self.assertFalse((self.run_dir / 'ah-control.txt').exists())  # the store pays before the screens
+            elapsed += seconds
+            self.sleep(seconds, take_store=elapsed >= 6)
+
+        w.sleep = advance
+        self.assertEqual(w.run_loop(), 0)
+        self.assertEqual(len(self.published), 1)
+        self.assertEqual(self.taken, [['complete 164', 'give 2390487995']])
+
+    def test_pending_host_does_not_block_ordered_store_updates_or_settling(self):
+        w = self.watcher(True, control=True)
+        w.check_files()
+        w.settle = 3
+        now = 0
+        w.clock = lambda: now
+        w.sleep = lambda _: self.fail('mailbox handling must not sleep')
+        self.assertTrue(w.publish_results(5))
+        w.store_state(['xp 0'], 'first', self.control)
+        w.store_state(['xp 900'], 'second', self.control)
+        w.flush_store()
+        self.assertEqual(self.control.read_text(), 'xp 0\n')
+        self.control.unlink()
+        w.flush_store()
+        self.assertFalse(self.control.exists())
+        now += w.settle
+        w.flush_store()
+        self.assertEqual(self.control.read_text(), 'xp 900\n')
+        self.assertFalse(w.mailbox_ready('host'))
 
     def test_busy_mailbox_retries_without_another_cue_or_duplicate_rewards(self):
         self.quick_cue()
@@ -151,7 +260,7 @@ class Watch(unittest.TestCase):
             return len(attempts) > 1 and original(conn)
 
         w.publish_results = publish
-        w.alive = iter([True, True, False]).__next__
+        w.alive = iter([True, True, True, False]).__next__
         self.assertEqual(w.run_loop(), 0)
         self.assertEqual(attempts, [None, None])
         self.assertEqual(len(self.published), 1)

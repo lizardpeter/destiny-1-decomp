@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_plains_com01\patrol_plains_com01_kill.esu
+#
+# "Kill enemies" (row <name>._player_objective): any enemy a member of the fireteam kills on this patrol
+# counts. Incidents by name hash: one of the four the original hosts said for a kill mission taken
+# (capture: two of them); done, bounty_complete and the one recorded for it. 40 Vanguard reputation as
+# since the update of April 2016 (Game Informer, 3 April 2016). Ours: 20 enemies, 50 Glimmer and 250 XP.
+
+player_objective _player_objective
+bool dropped = false
+
+def drop():
+    dropped = true
+
+def run():
+    int before = enemy_kills()
+    int done = 0
+    dropped = false
+    announce_incident(0xb3042d14 + random_range(0, 3))
+    _player_objective.set_patrol(2)
+    _player_objective.progress_activate(0, 20)
+    _player_objective.set_incoming()
+    sleep(2)
+    _player_objective.set_active()
+    while done < 20 and not dropped:
+        sleep_until(enemy_kills() - before != done or dropped)
+        done = enemy_kills() - before
+        if done > 20:
+            done = 20
+        _player_objective.progress_update(done)
+    if not dropped:
+        pay_patrol_mission(40, 50, 250, 0xb91e0757)
+        _player_objective.show_complete()
+        sleep(5)  # as long as the game keeps it on the screen
+    _player_objective.clear()

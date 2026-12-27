@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { useEffect, useState } from "react";
 import type { ClientAction, GameSettings, GameState, GameUnsupported } from "@/bridge/messages";
@@ -38,7 +38,7 @@ export function GameScreen({ state, onAction, nav }: GameScreenProps) {
           {can("native") ? (
             <Toggle
               title="Run without the emulator (experimental)"
-              hint="Plays on Our servers or the Test server with Project Tiger's own game runner instead of the emulator. It uses the 60 Hz game clock; the frame rate is set in the game's F10 panel. This PC always uses the emulator."
+              hint="Plays on Our servers or the Test server with Project Tiger's own game runner instead of the emulator. It uses the 60 Hz game clock; the frame rate is set in the game's settings panel (F10 unless you changed it). This PC always uses the emulator."
               checked={draft.native}
               onChange={(native) => change({ native })}
             />

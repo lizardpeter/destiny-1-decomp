@@ -21,11 +21,11 @@ class ContainedBootReady(unittest.TestCase):
         cls.wait = cls.text[start:end]
 
     def test_host_process_is_kept_and_joins_the_server_list(self):
-        self.assertIn('$ahProc = Start-Process', self.text)
+        self.assertIn('$ahProc = Start-D1Server', self.text)
         self.assertIn('$winServers += $ahProc', self.text)
 
-    def test_ready_requires_the_host_listener_on_the_lab_address(self):
-        self.assertRegex(self.wait, r'\$_\.OwningProcess -eq \$ahProc\.Id -and \$_\.LocalAddress -eq \$LabIp -and \$_\.LocalPort -eq 4110')
+    def test_ready_requires_the_host_listener_on_the_address_the_servers_bind(self):
+        self.assertRegex(self.wait, r'\$_\.OwningProcess -eq \$ahProc\.Id -and \$_\.LocalAddress -eq \$target -and \$_\.LocalPort -eq \$port\[4110\]')
 
     def test_deadline_is_600_with_host_and_240_without(self):
         self.assertRegex(self.wait, r'\$\(if \(\$ActivityHost\) \{ 600 \} else \{ 240 \}\)')

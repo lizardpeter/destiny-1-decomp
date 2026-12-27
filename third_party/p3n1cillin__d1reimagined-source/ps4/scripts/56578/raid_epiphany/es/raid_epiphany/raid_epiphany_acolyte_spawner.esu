@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\raid_epiphany\raid_epiphany_acolyte_spawner.esu
+#
+# A Hive spawner (raid_epiphany_hive_spawner) that brings Acolytes: its squad has the
+# plain ones and an elite (the named member __hive_elite). In the one run of the
+# original seen two of the plain ones came and no elite, with one temperament of their
+# own. Open values. Our name for the class.
+
+object spawner_object
+@member_counts({hive: 2, hive_elite: 0})
+squad hive_squad
+squad_member hive_squad__hive_elite
+
+def spawn():
+    sc_spawn.restart()
+
+script sc_spawn():
+    hive_squad.activate_temperament("0x162A654A")
+    spawner_object.create()
+    spawner_object.set_device_position(1)
+    sleep(5)
+    hive_squad.respawn()
+    sleep(2.5)
+    spawner_object.delete_object()
+
+def is_clear():
+    return hive_squad.alive_count() == 0

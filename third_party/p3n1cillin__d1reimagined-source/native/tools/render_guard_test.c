@@ -7,6 +7,8 @@
 #include "../src/d1guard.c"
 #include <assert.h>
 
+int d1_mem_valid(u64 addr, u64 len) { return addr >= 0x10000 && len != 0; }
+
 // Supply the loop's frame, count, list, index, and scratch vector. Replace
 // the fallthrough with ret and the rendering call's target with a recorder.
 extern u32 run_list(void* loop, void* list, u32* out);
@@ -19,7 +21,25 @@ __asm__(
     "mov %r14d,%eax; add $136,%rsp;"
     "pop %r15; pop %r14; pop %r13; pop %r12; pop %rbx; pop %rbp; ret\n");
 
+// The crash block's stack walk: it starts past a guard page, keeps the game's frames past 40, and ends at memory
+// that is not there.
+static void test_print_stack(void) {
+    u8* map = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(map != MAP_FAILED && !mprotect(map, 4096, PROT_NONE) && !munmap(map + 2 * 4096, 4096));
+    u64* page = (u64*)(map + 4096);
+    g_modules[0] = (Module){.name = "fake", .base = 0x1000, .size = 0x1000};
+    g_num_modules = 1;
+    for (int i = 0; i < 45; i++) page[i] = 0x1800;
+    for (int i = 509; i < 512; i++) page[i] = 0x1800;
+    assert(print_stack(page) == 48);
+    assert(print_stack(page + 509) == 3);
+    assert(print_stack(page - 12) == 48);
+    g_num_modules = 0;
+    munmap(map, 2 * 4096);
+}
+
 int main(void) {
+    test_print_stack();
     const char* path = getenv("D1_EBOOT");
     if (!path || !*path || (access(path, F_OK) && errno == ENOENT)) {
         puts("SKIP render guard: set D1_EBOOT to the build 56578 executable");
@@ -30,8 +50,8 @@ int main(void) {
     g_num_modules = 1;
     u8* code = (u8*)base;
     assert(d1_module_by_addr(base + 0x2709891));
-    assert(!mprotect(code + 0x833000, 4096, PROT_READ | PROT_WRITE | PROT_EXEC));
-    assert(!mprotect(code + 0x837000, 4096, PROT_READ | PROT_WRITE | PROT_EXEC));
+    assert(!mprotect(code + 0x833000, 4096, PROT_READ | PROT_WRITE));
+    assert(!mprotect(code + 0x837000, 4096, PROT_READ | PROT_WRITE));
     // A different loop bound or displacement must leave the site untouched.
     u8 original = code[0x833411];
     u64 unused = 0;
@@ -41,12 +61,41 @@ int main(void) {
     code[0x833455] ^= 1;
     assert(!guard_render_object(&unused) && code[0x833411] == original);
     code[0x833455] ^= 1;
+    // The halt on a long pause: its je becomes a jmp to the same place, only where every byte is the known one.
+    assert(!mprotect(code + 0x92A000, 4096, PROT_READ | PROT_WRITE));
+    code[0x92A869] ^= 1;
+    assert(hitch_halt() == -1 && code[0x92A876] == 0x84);
+    code[0x92A869] ^= 1;
+    assert(!setenv("D1_HITCH_HALT", "1", 1));
+    assert(hitch_halt() == 1 && code[0x92A876] == 0x84);
+    assert(!unsetenv("D1_HITCH_HALT"));
+    // Orders reach a device that is not active, only where all eleven sites have the known bytes.
+    assert(!mprotect(code + 0x5D1000, 3 * 4096, PROT_READ | PROT_WRITE));
+    assert(!mprotect(code + 0x404000, 4096, PROT_READ | PROT_WRITE));
+    assert(!setenv("D1_DEVICE_ORDERS_ALL", "0", 1));
+    assert(device_skip() == 1 && code[0x5D18C4] == 0x73);
+    assert(!unsetenv("D1_DEVICE_ORDERS_ALL"));
+    code[0x5D33D0] ^= 1;  // the last site's displacement
+    assert(device_skip() == -1 && code[0x5D18C4] == 0x73);
+    code[0x5D33D0] ^= 1;
     assert(!setenv("D1_CRASH_GUARDS", "0", 1));
     d1_guards_install();
     assert(!g_counts && code[0x833411] == original);
     assert(!unsetenv("D1_CRASH_GUARDS"));
     d1_guards_install();
     assert(g_counts && code[0x833411] == 0xE9);
+    assert(code[0x92A875] == 0x90 && code[0x92A876] == 0xE9 && *(s32*)(code + 0x92A877) == 0x3A0);
+    static const struct { u32 site; int n; } door[] = {{0x5D18C4, 2}, {0x5D1924, 2}, {0x5D1984, 2}, {0x5D2CA6, 6}, {0x5D2E48, 2}, {0x5D2F4B, 6},
+        {0x5D3DBA, 2}, {0x5D3E4A, 2}, {0x5D3EDA, 2}, {0x404178, 6}, {0x5D33CE, 6}};
+    for (int i = 0; i < 11; i++) {
+        for (int k = 0; k < door[i].n; k++) assert(code[door[i].site + k] == 0x90);
+        assert(code[door[i].site + door[i].n] != 0x90);
+    }
+    // the render guards: every site's bytes are the real executable's
+    assert(code[0x935322] == 0xE9 && code[0x935341] == 0xE9 && code[0x7D6AA6] == 0xE9 && code[0x3458D3] == 0xE9);
+    u64 rax = 1;
+    assert(d1_guard_fault(base + 0x5D3C0, &rax) && *(u64*)rax == 0 && ((u64*)rax)[1] == 0);
+    assert(!d1_guard_fault(base + 0x5D3C1, &rax) && !d1_guard_fault(base + 0x6494E, &rax));
     assert(!guard_render_object(&unused));
 
     code[0x833465] = 0xC3;
@@ -57,6 +106,8 @@ int main(void) {
         0xC3
     };
     memcpy(code + 0x837360, record, sizeof record);
+    d1_detour_track_code((u64)(code + 0x837360), sizeof record);
+    assert(d1_detour_seal() == 0);
     u64 entries[2][4] = {0};
     _Alignas(16) u32 object[64] = {0};
     const u32 live = (1u << 13) | 1;

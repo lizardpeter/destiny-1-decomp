@@ -7,19 +7,29 @@
 # slice 88 and stays active through the phases after this one until the last phase finishes it
 # (one run of the live capture shows it announced again in 88 and then active until the activity
 # completes; one escape objective across the phases is inferred, and which phase announces it
-# again is ours). The phase is done once its destination trigger (destination_trigger, with its
-# volume destination_volume) has fired (inferred from the name; trigger firing is never on the
-# wire).
+# again is ours). The orders for the first and second doors and the door to the launch tubes are
+# given again (for a start at this phase). One run or both of the live capture create the third
+# door's locks (0.1) and the fourth door (0.5) around here (capture). The phase is done once its
+# destination trigger (destination_trigger, with its volume destination_volume) has fired
+# (inferred from the name; trigger firing is never on the wire).
 
 trigger_volume destination_volume
 player_trigger destination_trigger bind(destination_volume)
 mission_deja_objective escape_objective
+device launchtubes_door_a_device
+encounter_handle bundle_63e75cfa
+encounter_handle bundle_f3b33635
+encounter_handle mission_deja
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    mission_deja.open_recorded_7()
     escape_objective.announce()
+    bundle_63e75cfa.open_doors_in_turn()
+    launchtubes_door_a_device.set_device_position(1)
+    bundle_f3b33635.lock_doors()
     destination_trigger.reset()
     sleep_until(destination_trigger.is_triggered())

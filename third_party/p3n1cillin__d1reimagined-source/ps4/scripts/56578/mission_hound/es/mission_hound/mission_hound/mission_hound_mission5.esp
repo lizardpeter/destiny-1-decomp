@@ -24,6 +24,7 @@ script main():
     sleep_until(trenches_go_to_exterior_obj.reached())
     trenches_go_to_exterior_obj.finish()
     trenches_destroy_aaguns_generic_obj.announce()
+    bundle_56182075.place_area_5()
     bundle_56182075.begin_trenches()
-    sleep_until(bundle_56182075.trenches_cleared())
+    sleep_until(bundle_56182075.trenches_cleared() or bundle_56182075.targets_gone_5())
     trenches_destroy_aaguns_generic_obj.finish()

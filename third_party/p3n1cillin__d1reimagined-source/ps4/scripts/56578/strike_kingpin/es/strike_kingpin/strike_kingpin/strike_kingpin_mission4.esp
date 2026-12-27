@@ -11,6 +11,7 @@ strike_kingpin_goto_area_nav pf_obj_goto_wisdom
 strike_kingpin_goto_nav pf_obj_fight_taken
 location wisdom
 encounter_handle strike_kingpin_wisdom
+encounter_handle strike_kingpin_reactor
 
 script init(): pass
 
@@ -20,11 +21,14 @@ def user_import():
     pf_obj_goto_wisdom.bind_area(wisdom)
 
 script main():
+    strike_kingpin_wisdom.open_reactor_door()
     pf_obj_goto_wisdom.announce()
     sleep_until(pf_obj_goto_wisdom.reached())
     pf_obj_goto_wisdom.finish()
     pf_obj_fight_taken.announce()
     strike_kingpin_wisdom.begin_fight()
-    sleep_until(strike_kingpin_wisdom.fight_cleared())
-    sleep_until(pf_obj_fight_taken.reached())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(strike_kingpin_wisdom.fight_cleared() or strike_kingpin_reactor.passed())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_obj_fight_taken.reached() or strike_kingpin_reactor.entered())
     pf_obj_fight_taken.finish()

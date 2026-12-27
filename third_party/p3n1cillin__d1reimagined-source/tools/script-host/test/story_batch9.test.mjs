@@ -349,6 +349,15 @@ for (const strike of STRIKES) {
         assert.ok(driven, `${name} is driven (its row changes)`);
       }
 
+      if (world === "quest_safari") {
+        const bridge = bundles.bundles.find((b) => b.bundle >>> 0 === 0xf300fb1f);
+        const nameOf = (c) => (c.kind === "object" && c.item.bundle >>> 0 === 0xf300fb1f ? bridge.rows.find((r) => r.typeIndex === c.item.typeIndex)?.name : undefined);
+        const written = messages.flatMap((m) => (m.type === "rows" ? m.changes.map(nameOf).filter(Boolean) : []));
+        const shown = [...new Set(written.filter((n) => n.endsWith("._destruct")))];
+        assert.deepEqual(shown, ["fa", "re", "do", "mi", "ti", "so"].map((n) => `vex_security_${n}._destruct`), "the six Oracles, in the recording's order");
+        assert.deepEqual(written.filter((n) => n.endsWith("._hop_on")), [], "no Oracle marks the party");
+      }
+
       // every squad and object an encounter script declares (and every prefab instance) is placed: its rows change in the replay, so no
       // placement is vacuous
       const changed = new Set();

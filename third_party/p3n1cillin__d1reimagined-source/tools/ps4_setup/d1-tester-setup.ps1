@@ -17,12 +17,14 @@ inbound Allow rule covering 10.77.0.2 (made by d1-lab-net.ps1) and no enabled in
 One check per line; -Json prints each as {"check","ok","detail","fix"}, after one first line {"servers":"hosted"|"local"}. Exit 0 when
 all checks pass, else 1.
 Where the servers run (rule A, the same as the launcher's): launcher.env's D1_SERVERS (-Settings; default
-%APPDATA%\d1reimagined\launcher.env) if it says local or hosted, otherwise hosted in tester mode and local in the lab.
-Local: the twelve checks pwsh, game, eboot_pin, param_sfo, packages, modules, manifest, eboot_elf, emulator, emulator_config, servers, network.
-Hosted servers need no prepared game data, no local servers and (with an emulator that carries its own contained network: the exe holds
-the string D1_NET_CONTAINED) no network setup. Their checks are pwsh, game, eboot_pin, param_sfo, packages, modules, emulator, emulator_config
-and relay (d1-relay.exe in the server folder); with an older emulator, network as well.
-One more row, old_network (ok false, a warning that never blocks a start), appears only on the hosted servers with an emulator that carries its own
+%APPDATA%\ProjectTiger\launcher.env) if it says local or hosted, otherwise hosted in tester mode and local in the lab.
+With an emulator that carries its own contained network (the exe holds the string D1_NET_CONTAINED) neither mode needs a network setup;
+with an older one both do. Under Wine or Proton This PC cannot run at all (the boot refuses it), so there the local network check fails.
+Local: the checks pwsh, game, eboot_pin, param_sfo, packages, modules, manifest, eboot_elf, emulator, emulator_config, servers; with an older
+emulator, network as well.
+Hosted servers need no prepared game data and no local servers. Their checks are pwsh, game, eboot_pin, param_sfo, packages, modules, emulator,
+emulator_config and relay (d1-relay.exe in the server folder); with an older emulator, network as well.
+One more row, old_network (ok false, a warning that never blocks a start), appears only with an emulator that carries its own
 contained network, and only when the Windows hosts file still holds the redirect block the old network setup (d1-lab-net.ps1) wrote: it says
 the setup is no longer needed and how to remove it.
 One more row, modules, fails when a *.prx or *.sprx file in the game's sce_module folder is not in a form the emulator can load (its loader's own
@@ -69,13 +71,14 @@ param(
     # The d1-pkg to run for -MakeManifest (default: ServerBin\d1-pkg.exe).
     [string]$PkgExe = '',
     # launcher.env, the launcher's settings file: its D1_SERVERS (local or hosted) decides which checks are made.
-    [string]$Settings = $(if ($env:APPDATA) { Join-Path $env:APPDATA 'd1reimagined\launcher.env' } else { '' }),
+    [string]$Settings = '',   # default: launcher.env in the per-user folder
     # The hosts file read (never written) for the lab network's redirects and for the old network setup's block. Tests point it at a stand-in.
     [string]$SystemHosts = "$env:SystemRoot\System32\drivers\etc\hosts"
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)   # piped -Json output is UTF-8
 if ($FindGame) { & (Join-Path $PSScriptRoot 'd1-find-game.ps1') -Json:$Json; exit $LASTEXITCODE }
+$settingsGiven = $PSBoundParameters.ContainsKey('Settings')
 . (Join-Path $PSScriptRoot 'D1Paths.ps1')
 . (Join-Path $PSScriptRoot 'd1-lab-net.ps1')   # dot-sourced: only the server firewall functions (rule specs, rule check); nothing runs
 . (Join-Path $PSScriptRoot 'D1Sfo.ps1')
@@ -83,6 +86,7 @@ $IsWin = ($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows
 $Exe = if ($IsWin) { '.exe' } else { '' }
 $ServerNames = @('d1-responder', 'd1-activity-host', 'shadnet-server', 'd1-oracle', 'd1-pkg')
 $LabIp = '10.77.0.2'
+if (-not $settingsGiven -and $env:APPDATA) { $Settings = Join-Path (Get-D1UserFolder $env:APPDATA) 'launcher.env' }
 # Where the servers run (rule A). A launcher.env that says something else is read as the launcher's own default for it.
 $serversMode = try { Resolve-D1ServersMode (Read-D1LauncherServers $Settings) } catch { Resolve-D1ServersMode '' }
 $Hosted = $serversMode -eq 'hosted'
@@ -540,7 +544,7 @@ else {
 
 # -- the lab network: the same checks as Start-D1ContainedBoot.ps1's containment, read only -----------------
 function Get-NetworkProblems {
-    if (-not $IsWin -or -not (Get-Command Get-NetFirewallProfile -ErrorAction SilentlyContinue)) { return @('the lab network is Windows only') }
+    if (-not $IsWin -or $wineLocal -or -not (Get-Command Get-NetFirewallProfile -ErrorAction SilentlyContinue)) { return @('the lab network is Windows only') }
     $p = [Collections.Generic.List[string]]::new()
     $profiles = Get-NetFirewallProfile
     if (@($profiles | Where-Object { -not $_.Enabled }).Count) { $p.Add('all firewall profiles enabled') }
@@ -576,12 +580,13 @@ function Get-NetworkProblems {
     $p
 }
 $netFix = 'Run tools\ps4_setup\d1-lab-net.cmd as administrator (the launcher''s Set up network (administrator) button) again: it adds the lab adapter, the emulator''s firewall block, the hosts redirects and, when this release''s bin\servers folder exists, the allow rules for its servers (and removes the block rules Windows made when its prompt for them was cancelled). A Block rule you made yourself for a server must be removed by hand.'
-# Hosted servers with an emulator that carries its own contained network (its exe holds D1_NET_CONTAINED): no network setup is needed, so
-# no network check. An older emulator (and the local servers, always) still need the lab network. The exe is read once.
-$needNetwork = -not $Hosted
-if ($Hosted -and $emuExe -and (Test-Path -LiteralPath $emuExe -PathType Leaf)) {
-    $needNetwork = try { -not (Test-D1ContainedCapable $emuExe) } catch { $true }
-}
+# An emulator that carries its own contained network (its exe holds D1_NET_CONTAINED): no network setup is needed, on our servers or This PC,
+# so no network check. An older emulator still needs the lab network, and so does This PC without Windows. The exe is read once.
+$capable = $false
+if ($emuExe -and (Test-Path -LiteralPath $emuExe -PathType Leaf)) { $capable = try { Test-D1ContainedCapable $emuExe } catch { $false } }
+$wineLocal = -not $Hosted -and $IsWin -and (Test-D1Wine)   # the boot refuses This PC under Wine, so this must not pass
+$needNetwork = -not ($capable -and ($Hosted -or ($IsWin -and -not $wineLocal)))
+if ($wineLocal) { $netFix = 'This PC needs Windows: on Linux choose Our servers in Settings.' }
 if ($needNetwork) {
     try {
         $netProblems = @(Get-NetworkProblems)
@@ -599,10 +604,10 @@ if ($needNetwork) {
         Add-Check 'network' $false "could not check: $detail" $netFixText
     }
 }
-# The old network setup's redirects, still in the Windows hosts file while the emulator's own contained network is used (hosted servers): no
+# The old network setup's redirects, still in the Windows hosts file while the emulator's own contained network is used: no
 # longer needed, and they can stop other games from signing in. A warning (never blocks); the fix is the old setup's own undo, run by the
 # player as administrator. Only said here: nothing is written.
-if ($Hosted -and $emuExe -and (Test-Path -LiteralPath $emuExe -PathType Leaf) -and -not $needNetwork -and (Test-D1HostsBlock $SystemHosts)) {
+if (-not $needNetwork -and (Test-D1HostsBlock $SystemHosts)) {
     Add-Check 'old_network' $false (Get-D1OldNetworkNotice) 'Right-click tools\ps4_setup\d1-lab-net-remove.cmd and choose Run as administrator (the Remove it button in Setup does this), then press Check again.'
 }
 

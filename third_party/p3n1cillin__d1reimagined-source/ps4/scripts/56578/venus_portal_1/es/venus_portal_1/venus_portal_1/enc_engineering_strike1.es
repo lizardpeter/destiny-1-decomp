@@ -3,8 +3,8 @@
 #
 # es\venus_portal_1\venus_portal_1\enc_engineering_strike1.es
 #
-# The engineering floor above: the second floor's Fallen, placed with the first floor's
-# (engineering_phase).
+# The engineering floor above: the second floor's Fallen, placed when the third engineering squad
+# falls (engineering_phase).
 
 @activity_bundle("enc_engineering_strike1")
 squad sq_floor2_fallen01
@@ -13,6 +13,7 @@ squad sq_floor2_fallen03
 squad sq_floor2_fallen04
 squad sq_floor2_fallen05
 objective obj_engineering_strike
+static_array<object, 15> candy_dynamic_objects
 
 def arm_squad(sq):
     sq.set_objective(obj_engineering_strike)
@@ -61,3 +62,25 @@ def wait_fall(boss):
 
 def begin_floor2():
     place_squads([sq_floor2_fallen01, sq_floor2_fallen02, sq_floor2_fallen03, sq_floor2_fallen04, sq_floor2_fallen05], [])
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    candy_dynamic_objects[0].create()
+    candy_dynamic_objects[10].create()
+    candy_dynamic_objects[11].create()
+    candy_dynamic_objects[12].create()
+    candy_dynamic_objects[13].create()
+    candy_dynamic_objects[14].create()
+    candy_dynamic_objects[1].create()
+    candy_dynamic_objects[2].create()
+    candy_dynamic_objects[3].create()
+    candy_dynamic_objects[4].create()
+    candy_dynamic_objects[5].create()
+    candy_dynamic_objects[6].create()
+    candy_dynamic_objects[7].create()
+    candy_dynamic_objects[8].create()
+    candy_dynamic_objects[9].create()
+
+@startup()
+script sc_area():
+    make_area()

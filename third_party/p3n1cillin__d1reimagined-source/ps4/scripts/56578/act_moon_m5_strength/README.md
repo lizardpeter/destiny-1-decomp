@@ -39,7 +39,7 @@ its values are test targets, not constants, and no timing is taken from it (phas
 
 **The cinematic phase is inferred:** slice 25 is the cinematic; the phase row `phase_cinematic` (the door device and the cinematic, no objective) is placed there, between the launch tubes and the Strength goto. The type-60 order phase_2_hellmouth, phase_goto_launchtubes, phase_3_launchtubes, phase_goto_strength, phase_strength_start, phase_4_strength, phase_strength_complete is `capture`.
 
-**The squads of the approach are the ones one run of the live capture shows activate; which objective each belongs to is ours.** The launch tubes squads served in slice 24 during the Strength goto, in the order that run shows (the court, tube and end squads); the cave ledge and hall squads on the entry to 88 and the Strength thralls later. **The chamber follows one capture-timed run of the project's own** (Authored from one capture run: its structure and order are used where the live capture agrees, and every timing in it is an open value, marked so in the scripts): the phases and their regions as the live capture walks them (the goto to Strength stays in `launchtubes`, the party walks to 88), `@hard_wipe()` on the two chamber phases, the rush gate on its trigger, the three wizards, the anomaly, the kill objective bound to the wizards' import identifier, the waves with their gate moves, announce sequences and music masks, the jammer, the button bound to the identifier its binding row gives, the Ghost's lines and the music and the ending. The Lower Citadel and Wisdom bundles (`651ac41f`, `61b7ee6b`) are not served in that run and are not placed.
+**The squads of the approach are the ones one run of the live capture shows activate; which objective each belongs to is ours.** The launch tubes squads served in slice 24 during the Strength goto, in the order that run shows (the court, tube and end squads); the cave ledge and hall squads on the entry to 88 and the Strength thralls later. **The chamber follows one capture-timed run of the project's own** (Authored from one capture run: its structure and order are used where the live capture agrees, and every timing in it is an open value, marked so in the scripts): the phases and their regions as the live capture walks them (the goto to Strength stays in `launchtubes`, the party walks to 88), `@hard_wipe()` on the two chamber phases, the rush gate on the cave's two squads being dead, the three wizards, the anomaly, the kill objective bound to the wizards' import identifier, the waves with their gate moves, announce sequences and music masks, the jammer, the button bound to the identifier its binding row gives, the Ghost's lines and the music and the ending. The Lower Citadel and Wisdom bundles (`651ac41f`, `61b7ee6b`) are not served in that run and are not placed.
 
 **One community source:** the approach's squads, tasks, delays, the cutter's flight and drop, and the thrall rushes (the 56578 script) follow the reference notes (credited in CREDITS.md; see THIRD_PARTY.md) as values, order and timings in our own words; the structure, the helper scripts and the wording are ours, and the ships of the four Moon worlds fly through one shared helper (`moon_ship.mjs`). Those timings come from one retail capture. The chamber, the Ghost's lines and the Hellmouth are not taken from it. The approach's waits on volumes are uncapped; the wait for the cutter to be gone keeps a 120 s safety net of ours. Every other flow below is read from row names and is labelled ours or inferred.
 
@@ -63,7 +63,7 @@ Order is `capture` except the cinematic phase, which is inferred (above). The ob
 
 | # | Phase row | Region (slice set) | Objectives (row group) | Encounter | The phase |
 |---|---|---|---|---|---|
-| 1 | `phase_2_hellmouth` | `hellmouth` (16, the start) | multiple interaction | `bundle_f385d0ca` | ready, a pause, the objective; done when the Ghost's last Hellmouth line has ended (capped), then a pause (open values) |
+| 1 | `phase_2_hellmouth` | `hellmouth` (16, the start) | multiple interaction | `bundle_f385d0ca` | ready, a pause, the objective; both Hellmouth cracks scanned in either order (a net of ours of 180 s each), then the Ghost's last line ended (capped) and a pause (open values) |
 | 2 | `phase_goto_launchtubes` | `hellmouth` (16) | goto the launch tubes | none | the goto |
 | 3 | `phase_3_launchtubes` | `launchtubes` (24) | cinematic trigger | `bundle_f385d0ca` | a pause, the trigger; the launch tubes lines stop |
 | 4 | `phase_cinematic` | `launchtubes` (25) | none (inferred) | `bundle_43f9e8c3` | its gates open, a pause, the cinematic, until it is done |
@@ -83,24 +83,24 @@ The test also checks that every declared member (121 of them) is a row of its bu
 
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 - 30 s: how long a boss's `is_alive()` is waited on before its death is (so a boss killed before it is seen standing does not hang a phase). Ours.
-- Every pause marked `open value: from one capture run` (the Hellmouth lead, the launch tubes and cinematic pauses, the rush gate's pause, the waves' pauses, the music's pauses, the ending's pauses, the shard's steps) comes from one capture-timed run of the project's own, and is a test target, not a constant. Where the rows allow it the script waits on a sequence's `is_done()` (the Ghost's lines, whose durations are the export's) or on a squad's death and the number is only the pause after it.
+- Every pause marked `open value: from one capture run` (the Hellmouth lead, the launch tubes and cinematic pauses, the waves' pauses, the music's pauses, the ending's pauses, the shard's steps) comes from one capture-timed run of the project's own, and is a test target, not a constant. Where the rows allow it the script waits on a sequence's `is_done()` (the Ghost's lines, whose durations are the export's) or on a squad's death and the number is only the pause after it.
 - Which task of the chamber's AI objective each wave squad is given, and which squad is retasked when, is one capture-timed run's reading: the ten tasks are the export's, the choice is open. The generator checks that each is a task of the objective.
-- The first objective waits on the Ghost's last Hellmouth line (a game condition, capped at 120 s, ours) and then a pause; no player condition is known for it. The capture-timed run clears it by the clock; this script does not copy that clock.
+- The first objective waits for both scans, then on the Ghost's last Hellmouth line (capped at 120 s, ours) and a pause. The lines about each scan follow the scan by 2.3 s (one capture run).
 - The device positions the anomaly's objects take (0.5 when the first wizard falls, 1 when the shard is used) are extrapolated from another mission's reading of a device (the Breach), not read from these objects. The gates take 1 to open and 0 to shut.
-- The route doors and gates of the approach and the launch tubes (`o_gate*`) go to device position 1 when the first phase that lists their encounter starts its objective (`open_doors`), each encounter's squads are pointed at its one AI objective (`set_objective`), with a task when one task of that objective is named for the squad (`set_task`, FNV-1 of the squad's name without `sq_`). Stand-ins, ours: what opens them and what gives them their task is not in the rows. `o_m3_doors` is left closed (unknown).
-- The rush gate moves when its trigger fires; if that trigger is never reported it moves when the ritual starts (stand-in, ours).
+- The route doors and gates of the approach and the launch tubes (`o_gate*`) go to device position 1 when the first phase that lists their encounter starts its objective (`open_doors`); those a recording of the original leaves at 0 are only made (`AT_REST` in `strike-gen/recorded_data.mjs`), each encounter's squads are pointed at its one AI objective (`set_objective`), with a task when one task of that objective is named for the squad (`set_task`, FNV-1 of the squad's name without `sq_`). Stand-ins, ours: what opens them and what gives them their task is not in the rows. `o_m3_doors` is left closed (unknown).
+- The rush gate opens once the cave ledge and cave floor squads have fallen (which squads count is ours); a net of 180 s from the drop, and the ritual's start, also open it (stand-ins, ours).
 - The kill objective counts the wizards' deaths; the activity host does not send kills, so it needs `D1_SCRIPTS_KILLS_FROM_ALIVE=1` in the sidecar (see `tools/script-host/README.md`: a derivation from enemy-status reports, not the client's kill report). The button needs `D1_AH_SCRIPTS_INTERACTABLE` on the activity host.
 
 ## Not observable (open)
 
 Sequences, music and cinematic playback, trigger conditions, what causes a transition, counters, the objectives one run of the live capture never shows, failure and retry, checkpoints and rewards are in neither the rows nor the capture.
-Open: what the Hellmouth interactions are and what completes that objective; what the door device does in the cinematic; every pause from the capture-timed run; the task of each wave squad; the squads that run does not show change.
+Open: what the Hellmouth objective's other two binding rows are; why the client shows the wizards aware; what gives the shard's hazard hop-on its filter; what the door device does in the cinematic; every pause from the capture-timed run; the task of each wave squad; the squads that run does not show change.
 Everything the scripts do about them is ours and labelled so above.
 
 ## Not written
 
 - Dialogue lines no phase starts (`seq_d_o1_s03`, `s05`, `s06`, `s07`, `s09`, `seq_d_o2_s02`, `s04`, `s052`) and the nine volumes beside them; checkpoints.
-- The Hellmouth interaction's four binding rows, the climax trigger group's volume and the hazard filter; the lasers, ghosts, orb, explosion and damage void objects of the chamber.
+- The Hellmouth interaction's two binding rows without an identifier and the hazard filter; the lasers, ghosts, orb, explosion and damage void objects of the chamber.
 - The squads that run does not show change: in the launch tubes bundle the other court, hold-point, gate and end squads; in the Strength bundle the cave thrall, the annex ogre and the cutter; in the chamber bundle `sq_thrall`, `sq_thrall_intro`, `sq_thrall_exploders_a2` and `_b3` and `sq_minibosses_tier2`; the Lower Citadel and Wisdom bundles (not served in that run).
 - The triggers and monitors of the approach and the launch tubes, the firing areas and the squad groups (the rows list no children).
 - Checkpoints and rewards: not in the rows.
@@ -114,3 +114,15 @@ D1_BUNDLES_DIR=<content export> node tools/story-gen/gen.mjs        # regenerate
 ```
 
 The compile tests need only BullShcript; the replays skip, saying so, without `D1_BUNDLES_DIR`.
+
+## A party already past the spot (ours)
+
+Ours: phases 2, 3 ended on a spot on the way out. That wait now also ends when the client reports a later area past the spot (the host says which area bundles are active), so a party that ran or fell past the spot is not held. No timer, and no earlier fight or console wait is touched. Only waits in the phase scripts are covered, not those inside the encounter files. Offline results only: nothing here says how it plays in game.
+
+## Volume switches taken from a recording of the original
+
+Kill, damage and respawn zones (trigger groups), written by `tools/script-host/tools/strike-gen/recorded.mjs`, each with its
+volume. The switch is recorded; the moment of ours that stands for it is ours. The host sends the volume in every activity
+once its row settings are wanted (`D1_AH_SCRIPTS_HOP_ONS`).
+
+- phase 7, `main`: on `phase_4_strength.tg_moon_m5_climax_so`

@@ -67,20 +67,25 @@ default:
 .cargo_cache:
   variables:
     CARGO_HOME: $CI_PROJECT_DIR/.cargo
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
   cache:
     key:
       files: [ps4/d1-server/Cargo.lock]
-      prefix: rust-workspace
+      prefix: rust-ci-linux
     paths:
       - .cargo/registry/
       - .cargo/git/
       - ps4/d1-server/target/
 
 .cargo_cache_windows:
+  variables:
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
   cache:
     key:
       files: [ps4/d1-server/Cargo.lock]
-      prefix: rust-workspace-windows
+      prefix: rust-ci-windows
     paths:
       - ps4/d1-server/target/
 
@@ -184,6 +189,8 @@ rust-package-tools-windows:
 # Left out: d1-activity-host (needs private game inputs), d1-pkg (covered above),
 # and d1-live live-process tests (a fixture process and ptrace debug registers).
 rust-workspace:
+  variables:
+    TOKIO_WORKER_THREADS: "2"
   extends: [.on_ci, .cargo_cache]
   stage: test
   needs: []
@@ -201,6 +208,8 @@ rust-workspace:
       cargo test --locked -p d1-live --lib
 
 rust-workspace-windows:
+  variables:
+    TOKIO_WORKER_THREADS: "2"
   extends: [.on_ci, .cargo_cache_windows, .windows_native]
   stage: test
   needs: []
@@ -215,42 +224,26 @@ rust-workspace-windows:
 # ---------------------------------------------------------------------------------------------------------
 # ci.yml: Node
 
-# The mission-script sidecar's Node tests (tools/script-host), against BullShcript (MIT) built from Blam
-# Network's public tiger repository at a pinned commit. The sparse checkout leaves out
-# packages/fukugen-daihon: those scripts are unlicensed and stay out of CI as well as the repo, so the tests
-# that need them skip here. Not a required check. Since 22 Nov 2026 that repository is no longer public.
-# When it can't be cloned, the job warns and skips instead of failing every merge request. Run the tests
-# locally against your own copy: D1_TIGER_DIR=<your tiger checkout> node --test (in tools/script-host).
+# The mission-script sidecar's Node tests (tools/script-host), against BullShcript (MIT) built from the copy
+# in tools/script-host/third_party/tiger. The unlicensed script set (fukugen-daihon) is not part of it, so the
+# tests that need it skip here. Not a required check.
 script-host:
   extends: [.on_ci]
   stage: test
   needs: []
   image: node:22-bookworm
   timeout: 15m
-  variables:
-    TIGER_COMMIT: 82c57cb482767e0ba07030e988b7bfaa6b1a4bd9
   cache:
     key:
       files: [tools/launcher/ui/package-lock.json]
       prefix: npm
     paths: [.cache/npm/]
   script:
-    - |
-      tiger="$(mktemp -d)/tiger"
-      if ! git clone --quiet --filter=blob:none --no-checkout https://github.com/Blam-Network/tiger.git "$tiger"; then
-        echo "WARNING script-host tests skipped: Blam Network's tiger repository could not be cloned (it is no longer public). The script-host Node tests did not run; run them locally with D1_TIGER_DIR set."
-        exit 0
-      fi
-      (
-        set -e
-        cd "$tiger"
-        git sparse-checkout set --cone packages/bullshcript packages/gibbon packages/poodle packages/rsat packages/datamine packages/tiger-packets scripts
-        git checkout --quiet "$TIGER_COMMIT"
-        npm ci --ignore-scripts --no-audit --no-fund
-        npm run build -w @blamnetwork/bullshcript
-      )
-      cd tools/script-host
-      D1_TIGER_DIR="$tiger" node --test
+    - cd tools/script-host/third_party/tiger
+    - npm ci --ignore-scripts --no-audit --no-fund
+    - npm run build -w @blamnetwork/poodle -w @blamnetwork/gibbon -w @blamnetwork/bullshcript
+    - cd ../..
+    - node --test
 
 launcher-ui:
   extends: [.on_ci]
@@ -270,6 +263,31 @@ launcher-ui:
       npm run typecheck
       npm test
       npm run build
+
+# The website and the Discord bot (website/). Only when website/ or this file changes.
+website:
+  stage: test
+  needs: []
+  image: node:24-bookworm
+  timeout: 20m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: [website/**/*, .gitlab-ci.yml]
+    - if: $CI_PIPELINE_SOURCE == "web"
+  cache:
+    key:
+      files: [website/package-lock.json]
+      prefix: npm
+    paths: [.cache/npm/]
+  script:
+    - |
+      cd website
+      npm ci --no-audit --no-fund
+      npm run check
+      npm audit || echo "WARNING: npm audit found advisories"
+      npx playwright install --with-deps chromium firefox webkit
+      QA_DEBUG=1 npm run test:browser
+      npm run performance:ci
 
 # ---------------------------------------------------------------------------------------------------------
 # ci.yml: inputs and lint
@@ -396,10 +414,10 @@ conventions:
 #
 # Variables (CI/CD settings):
 #   RELEASE_BASE_URL          optional. A direct .zip URL of the base zip, or a folder URL holding
-#                             ProjectTiger-tester-<version>.zip (or the legacy D1Reimagined-tester-<version>.zip).
+#                             ProjectTiger-tester-<version>.zip.
 #   RELEASE_API_URL           optional. JSON describing the latest release; default
 #                             https://d1reimagined.com/api/releases/latest. Any URL in it that ends in
-#                             ProjectTiger-tester-*.zip (or the legacy name) is taken, the tag's version first.
+#                             ProjectTiger-tester-*.zip is taken, the tag's version first.
 #   EMULATOR_APPIMAGE_URL     required. URL of shadps4-d1-linux-appimage.zip (a zip holding the AppImage).
 #   EMULATOR_RELEASE_COMMIT   optional. The emulator commit that AppImage was built from; when set it must
 #                             match the commit RELEASE.txt of the base zip names, or the job fails.
@@ -442,14 +460,11 @@ linux-release:
         if [ -n "$url" ]; then
           curl -fsSL -o base.zip "$url" && got=1
         elif [ -n "${RELEASE_BASE_URL:-}" ]; then
-          # Releases before the rename carry only the D1Reimagined-tester zip; newer ones carry both names.
           curl -fsSL -o base.zip "${RELEASE_BASE_URL%/}/ProjectTiger-tester-$TAG_VERSION.zip" && got=1
-          [ "$got" = 1 ] || { curl -fsSL -o base.zip "${RELEASE_BASE_URL%/}/D1Reimagined-tester-$TAG_VERSION.zip" && got=1; }
         else
           json="$(curl -fsSL "${RELEASE_API_URL:-https://d1reimagined.com/api/releases/latest}" || true)"
-          links="$(printf '%s' "$json" | grep -oE 'https://[^" \\]+(ProjectTiger|D1Reimagined)-tester-[^" \\]+\.zip' | sort -u || true)"
-          pick="$(printf '%s\n' "$links" | grep -F "tester-$TAG_VERSION.zip" | grep -F ProjectTiger- | head -n 1 || true)"
-          [ -n "$pick" ] || pick="$(printf '%s\n' "$links" | grep -F "tester-$TAG_VERSION.zip" | head -n 1 || true)"
+          links="$(printf '%s' "$json" | grep -oE 'https://[^" \\]+ProjectTiger-tester-[^" \\]+\.zip' | sort -u || true)"
+          pick="$(printf '%s\n' "$links" | grep -F "tester-$TAG_VERSION.zip" | head -n 1 || true)"
           [ -z "$pick" ] || { curl -fsSL -o base.zip "$pick" && got=1; }
         fi
         [ "$got" = 1 ] && break
@@ -459,7 +474,7 @@ linux-release:
       rel="$(unzip -Z1 base.zip | grep -E '(^|/)RELEASE\.txt$' | head -n 1)"
       test -n "$rel" || { echo "ERROR: the base zip has no RELEASE.txt"; exit 1; }
       unzip -p base.zip "$rel" > base-RELEASE.txt
-      version="$(head -n 1 base-RELEASE.txt | sed -E 's/^(Project Tiger|D1 Reimagined) tester release //')"
+      version="$(head -n 1 base-RELEASE.txt | sed -E 's/^Project Tiger tester release //')"
       commit="$(sed -n 's/^Emulator commit ([^)]*): *\([0-9a-f]\{7,40\}\).*/\1/p' base-RELEASE.txt | head -n 1)"
       expr "$version" : '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$' > /dev/null || { echo "ERROR: no release version in RELEASE.txt line 1"; exit 1; }
       test -n "$commit" || { echo "ERROR: RELEASE.txt names no emulator commit"; exit 1; }
@@ -481,7 +496,11 @@ linux-release:
       test -n "$app" && cp "$app" shadPS4.AppImage && chmod +x shadPS4.AppImage
     - |
       . ./base.env
-      bash linux/make-linux-release.sh --base base.zip --servers linux-servers \
+      # This job builds neither the launcher screen (--ui-dist) nor d1native (--native), so make-linux-release.sh refuses a base
+      # that has native/. A native/d1native built from this commit is passed on when there is one.
+      native=""
+      if [ -x native/d1native ]; then native="--native native/d1native --native-commit $CI_COMMIT_SHA"; fi
+      bash linux/make-linux-release.sh --base base.zip --servers linux-servers $native \
         --appimage shadPS4.AppImage --linux-src linux --emulator-commit "$COMMIT" \
         --emulator-note "AppImage from the emulator release (EMULATOR_APPIMAGE_URL)" --out "ProjectTiger-linux-$VERSION.zip"
       sha256sum "ProjectTiger-linux-$VERSION.zip" > SHA256SUMS-linux.txt
@@ -492,7 +511,7 @@ linux-release:
       sha256sum -c SHA256SUMS-linux.txt
       unzip -q "ProjectTiger-linux-$VERSION.zip" -d out && d=$(ls -d out/*/)
       apt-get install -y -q python3 > /dev/null
-      bash -n "$d/linux/d1-linux.sh" && python3 -I -m py_compile "$d/linux/d1-launcher.py"
+      bash -n "$d/linux/d1-linux.sh" && bash -n "$d/linux/d1-folders.sh" && python3 -I -m py_compile "$d/linux/d1-launcher.py"
       test -x "$d/bin/linux/shadPS4.AppImage" && test -x "$d/bin/linux/servers/d1-relay"
       grep -q "^Linux build: .*emulator commit $(sed -n 's/^Emulator commit ([^)]*): *\([0-9a-f]*\).*/\1/p' base-RELEASE.txt)" "$d/RELEASE.txt"
       (cd "$d" && sha256sum -c SHA256SUMS.txt --quiet)

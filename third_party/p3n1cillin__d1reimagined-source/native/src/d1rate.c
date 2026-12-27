@@ -5,7 +5,7 @@
 // raises the engine's time control to 60, and with D1_FPS=N this file sets any rate from 30 to
 // 240 at boot instead. With D1_NATIVE_INTERP=1 (off by default) the simulation stays at 30 Hz and
 // D1_FPS only caps the display, with d1interp.c drawing the frames in between.
-// Facts about the executable come from the D1 Reimagined research notes
+// Facts about the executable come from the Project Tiger research notes
 // (the project's 56578 frame-rate notes) and the Project Tiger shadPS4 fork's findings
 // (d1_frame_rate.cpp, d1_recoil.cpp); the code here is our own.
 //
@@ -18,16 +18,20 @@
 //   cadence table  *0x26BCD08: +0x08 period us (1001000/N), +0x38 rate, +0x40 step us (1000000/N)
 //   engine clock   *0x26BC880: +0x04 ticks a second, +0x08 tick length s, +0x0C tick count
 //
-// Engine clock continuity across live rate changes (F10 panel / FPS guard; D1_CLOCK_CONTINUITY=1,
-// coupled mode only):
-//   Changing ticks_per_second in place rescales tick_count * tick_length for all past ticks, which
-//   jumps world time-of-day (e.g. day <-> night). A piecewise-linear segment table tracks elapsed
-//   seconds across rate changes and commits pending rates synchronously at the frame boundary:
-//     0x591632  clock reset (restarts segments at tick 0)
-//     0x591707  clock set_tick (restarts segments at the authoritative tick)
-//     0x591710  clock frame update (commits pending rate synchronously on Game:Main)
+// Engine clock continuity across live rate changes (F10 panel / FPS guard; on in coupled mode,
+// D1_CLOCK_CONTINUITY=0 leaves the game's arithmetic; #1744):
+//   The game's elapsed time is ticks x the current tick length, so a new rate moves time of day and
+//   running timers. d1clock.h keeps a piecewise-linear table and the list of call sites it serves.
+//   Pending rates are committed at the frame boundary:
+//     0x591632  clock reset (the game's own values again)
+//     0x591707  clock set_tick (the game's own values again)
+//     0x591710  clock frame update (commits pending rate synchronously on Game:Main; guard rule 2)
+//     0x591ADA  its outputs, while rule 2 has one tick a frame: the accumulator's count and step too
 //     0x5916B0  game_time_seconds() -> piecewise-linear elapsed seconds
 //     0x2A2F6F  activity world elapsed periods -> (sec(cur) - sec(anchor)) * 1000 / period_ms
+//     the sites in d1clock.h: the seconds the last n ticks lasted, not n x the current tick length
+//     and its phases (sky and light clock, frame record, an effect's saw, periodic triggers, a looping
+//     animation clip, which the game also cuts short at rates other than 30)
 //
 // Rules the game counts in 30 Hz ticks or per rendered frame, scaled to real time:
 //   recoil         0x900BA2: the kick scales by dt / tick with strengths per 30 Hz tick, so at
@@ -36,6 +40,8 @@
 //                  buffer; at 60 a 100-200 ms press jumped 15-19% higher than on PS4
 //   ground window  0x4DABCB / 0x4DAC1B (<= 4 ticks after leaving the ground), 0x4D3D61 (starts 16)
 //   weapons        0x6FEF7D: whole-tick shot intervals at rates that are not multiples of 30
+//   grenade throw  0x37D250..0x380DE8 (action_impl_grenade): its ticks are signed bytes, too small above
+//                  60; counted in steps of at most 30 a second (d1ticks.h)
 //   loading spin   0x7E2CB0: both the boot heartbeat (28 ms loop) and main-loop overlay (per-frame
 //                  counter) drive the shader at 30 Hz units; now driven by CLOCK_MONOTONIC * 30
 //   menu cursor    0xA7E166: gamepad cursor smoothing applies a per-30Hz-frame alpha each frame;
@@ -45,12 +51,17 @@
 //                 With interpolation it is the display cap, and 0 is uncapped.
 // D1_NATIVE_INTERP=1     fixed simulation rate, interpolated display (also "Interpolated rendering" in F10)
 // D1_SIM_FPS=N    simulation rate with interpolation: 30 (default) or 60
-// D1_CLOCK_CONTINUITY=1  keep the engine's elapsed time continuous when the rate changes live
-// D1_FPS_GUARD    1: when the engine can't simulate the rate (game time below real time), lower
-//                 it to what it achieves and try higher again later. Default on above 60.
-//                 Not used with interpolation.
-// D1_RATE_RULES=0 leaves the recoil, jump, ground-window, weapon, spinner and cursor rules alone.
+// D1_CLOCK_CONTINUITY=0  let a live rate change move the engine's elapsed time, as before
+// D1_FPS_GUARD    1 (default): when the engine can't simulate the rate (game time below real time),
+//                 lower rate and pacing to what it achieves and try higher again later.
+//                 2: while fewer frames are drawn than the rate, one tick a frame (override byte 1) and
+//                 the tick length follows the frames drawn (d1_follow_frame); the pacing keeps the rate.
+//                 Under 30 drawn it paces 30 as rule 1 does. 0: off. Not used with interpolation.
+// D1_RATE_RULES=0 leaves the recoil, jump, ground-window, weapon, grenade, spinner and cursor rules alone.
+// D1_CLOTH_FIX=0 leaves the cloth step at 1/30 s when the simulation runs at the frame rate.
 // D1_FLIP_IMMEDIATE=0 presents on a 60 Hz timer as before, instead of as each frame arrives.
+// D1_PRESENT_PACE=1..3 paces capped non-FIFO presents (default 0: off; also in F10; only with interpolation).
+// D1_PACER_SLEEP=1 yields part of the guest's 3 ms busy-spin in the capped outer display loop (default off).
 #define _GNU_SOURCE
 #include <math.h>
 #include <pthread.h>
@@ -58,16 +69,22 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <x86intrin.h>
 
 #include "d1.h"
+#include "d1clock.h"
+#include "d1ticks.h"
+#include "d1pacer.h"
+#include "d1rules.h"
 #include "settings.h"
 
 #define EB 0x400000ull
 #define CADENCE_PTR 0x26BCD08
 #define CLOCK_PTR 0x26BC880
 
-static int g_boot_rate, g_sim_rate, g_render_fps, g_target, g_guard, g_rules, g_decoupled, g_immediate = -1;
-static u64* g_render_period_slot;
+static atomic_int g_render_fps;  // F10 publishes the cap to render/extract workers
+static int g_boot_rate, g_sim_rate, g_target, g_rules, g_decoupled, g_immediate = -1;
+static u64 g_render_period;  // read by the pacer stub: host data, never in a code page
 static float g_stat_tps, g_stat_speed;
 
 static double now_s(void) {
@@ -156,6 +173,41 @@ static void weapon_gate(u64* r, float* x) {
     x[1 * 8] = (float)(scaled / 30 + (n * frac + 29) / 30 - ((n - 1) * frac + 29) / 30);
 }
 
+// grenade throw: rax (r[15]) holds a time in ticks about to be stored in a byte
+static void grenade_time(u64* r, float* x) {
+    (void)x;
+    r[15] = (u32)d1_ticks_to_steps((s32)r[15], clock_rate());
+}
+// ... and here the ticks of this update, about to be added to the byte that counts the throw
+static void grenade_count(u64* r, float* x) {
+    (void)x;
+    u64 c = gptr(CLOCK_PTR, 0x10);
+    if (c) r[15] = d1_steps_passed(*(volatile u32*)(c + 0xC), (u32)r[15], *(volatile u32*)(c + 4));
+}
+static const struct { u64 va; u8 len; u8 code[10]; } k_grenade[] = {
+    {0x37DA1E, 8, {0x41, 0x88, 0x84, 0x24, 0xE7, 0x01, 0x00, 0x00}},  // mov [r12+0x1E7], al: the start's length
+    {0x37E2C4, 8, {0x41, 0x88, 0x84, 0x24, 0xE9, 0x01, 0x00, 0x00}},  // the whole throw, from the animation
+    {0x37E2DC, 8, {0x41, 0x88, 0x84, 0x24, 0xEB, 0x01, 0x00, 0x00}},  // three moments in it
+    {0x37E2F4, 8, {0x41, 0x88, 0x84, 0x24, 0xE8, 0x01, 0x00, 0x00}},
+    {0x37E317, 8, {0x41, 0x88, 0x84, 0x24, 0xEA, 0x01, 0x00, 0x00}},
+    {0x37E339, 8, {0x41, 0x88, 0x84, 0x24, 0xEC, 0x01, 0x00, 0x00}},
+    {0x37E4D5, 8, {0x41, 0x88, 0x84, 0x24, 0xE7, 0x01, 0x00, 0x00}},  // the start's length by kind
+    {0x37E4E5, 8, {0x41, 0x88, 0x84, 0x24, 0xE8, 0x01, 0x00, 0x00}},
+    {0x37E506, 8, {0x41, 0x88, 0x84, 0x24, 0xE9, 0x01, 0x00, 0x00}},  // 2 s where the animation says nothing
+    {0x380493, 10, {0x44, 0x01, 0xF0, 0x41, 0x88, 0x87, 0xED, 0x01, 0x00, 0x00}},  // add eax, r14d; mov [r15+0x1ED], al
+    {0x38055E, 7, {0x31, 0xC9, 0x85, 0xC0, 0x0F, 0x49, 0xC8}},  // xor ecx, ecx; test eax, eax; cmovns ecx, eax
+};
+static void install_grenade(void) {
+    static const u8 s_count[] = {0x41, 0x0F, 0xB6, 0x8C, 0x24, 0xE6, 0x01, 0x00, 0x00};  // movzx ecx, [r12+0x1E6]
+    int ok = code_is(0x3806D0, s_count, 9);
+    for (u32 i = 0; i < sizeof k_grenade / sizeof *k_grenade; i++) ok &= code_is(k_grenade[i].va, k_grenade[i].code, k_grenade[i].len);
+    if (!ok) { d1_log("[rate] grenade rule not installed: unexpected code"); return; }
+    ok = d1_detour(0x3806D0, s_count, 9, grenade_count);
+    for (u32 i = 0; ok && i < sizeof k_grenade / sizeof *k_grenade; i++)
+        ok = d1_detour(k_grenade[i].va, k_grenade[i].code, k_grenade[i].len, grenade_time);
+    d1_log(ok ? "[rate] a grenade throw's times fit at any rate" : "[rate] grenade rule: a detour failed (partly installed)");
+}
+
 // loading spinner (0x7E2CB0): both the early boot heartbeat (28 ms sleep -> ~35.7 Hz) and the
 // main-loop overlay (per-frame counter -> 2x at 60 FPS, 4x at 120 FPS) pass a 30 Hz frame counter
 // in xmm0 to the procedural spinner shader. Drive it from CLOCK_MONOTONIC * 30 so the animation
@@ -172,9 +224,9 @@ static void on_spinner_draw(u64* r, float* x) {
         g_spin_active = 1;
     }
     g_spin_last = t;
-    double phase = (t - g_spin_t0) * 30.0;
+    float phase = d1_spinner_phase(t - g_spin_t0);
     pthread_mutex_unlock(&g_spin_m);
-    x[0] = (float)phase;
+    x[0] = phase;
 }
 
 // gamepad menu cursor smoothing (0xA7E166): the function stores frame dt at [rbp-0xA0] (capped at
@@ -185,11 +237,7 @@ static void on_cursor_drag(u64* r, float* x) {
     u64 rbp = r[11];
     float dt = *(float*)(rbp - 0xA0);
     float* kp = (float*)(rbp - 0xC4);
-    float k = *kp;
-    if (k > 0.0f && k < 1.0f && dt > 0.0f) {
-        float d = dt < 0.034f ? dt : 0.034f;
-        *kp = 1.0f - powf(1.0f - k, d * 30.0f);
-    }
+    *kp = d1_cursor_alpha(*kp, dt);
 }
 
 static const struct { u64 va; u8 width; s32 at30; u8 code[4]; } k_imm[] = {
@@ -215,8 +263,8 @@ static void write_immediates(u32 n, int live) {
 }
 
 static void install_rules(void) {
-    // Loading spinner and menu cursor smoothing run per rendered frame even at native 30 Hz sim.
-    if (g_rules && g_decoupled) {
+    // Loading spinner and menu cursor smoothing run per rendered frame, with or without interpolation.
+    if (g_rules) {
         static const u8 s_spin[6] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57};  // push rbp; mov rbp, rsp; push r15
         static const u8 s_drag[5] = {0xC5, 0xF9, 0x70, 0xE1, 0x01};        // vpshufd xmm4, xmm1, 0x1
         if (code_is(0x7E2CB0, s_spin, 6) && d1_detour(0x7E2CB0, s_spin, 6, on_spinner_draw))
@@ -257,10 +305,11 @@ static void install_rules(void) {
             d = (s32)((s64)(u64)t - (s64)(site + 5));
             memcpy(j + 1, &d, 4);
             memcpy((void*)site, j, 9);
+            d1_detour_track_code(site, 9);
             d1_log("[rate] recoil follows 30 Hz kicks at any frame rate (D1_RECOIL_FIX=0 to leave it)");
         }
     }
-    if (!g_rules) { d1_log("[rate] D1_RATE_RULES=0: the jump, ground-window and weapon rules stay per tick"); return; }
+    if (!g_rules) { d1_log("[rate] D1_RATE_RULES=0: the jump, ground-window, weapon and grenade rules stay per tick"); return; }
     g_imm_ok = 1;
     for (unsigned i = 0; i < sizeof k_imm / sizeof *k_imm; i++)
         if (!code_is(k_imm[i].va - 3, k_imm[i].code, 4)) {
@@ -284,79 +333,63 @@ static void install_rules(void) {
     } else d1_log("[rate] jump rule not installed: unexpected code");
     if (code_is(0x6FEF7D, s_gate, 6) && d1_detour(0x6FEF7D, s_gate, 6, weapon_gate))
         d1_log("[rate] weapon intervals keep whole PS4 ticks at any rate");
+    install_grenade();
 }
 
 // ------------------------------------------------------------------------------------------
 // piecewise-linear engine clock continuity across live rate changes
-typedef struct {
-    u32 start_tick;
-    u32 rate;
-    double base_sec;
-} ClockSeg;
-
-static pthread_mutex_t g_clk_m = PTHREAD_MUTEX_INITIALIZER;
-static ClockSeg* g_segs;
-static u32 g_nsegs, g_cap_segs;
+static pthread_mutex_t g_clk_m = PTHREAD_MUTEX_INITIALIZER;  // serializes g_clock's writers
+static D1Clock g_clock;
 static atomic_uint g_pending_rate;
 static atomic_uint g_clock_updates;
+static atomic_uint g_frames_by_ticks[3];  // clock updates that gave 0, 1, 2+ ticks, since the last log line
 static int g_clock_hooks_ok;
-
-static void clock_seg_reset_locked(u32 start_tick, u32 rate, double base_sec) {
-    if (!rate) return;
-    if (!g_segs) {
-        g_segs = malloc(16 * sizeof *g_segs);
-        if (!g_segs) { g_nsegs = 0; return; }
-        g_cap_segs = 16;
-    }
-    g_segs[0] = (ClockSeg){start_tick, rate, base_sec};
-    g_nsegs = 1;
+#define OVERRIDE_BYTE 0x18DCAA4
+#define WORLD_PTR 0x273DCD0
+#define STATE_PTR 0x26BC888  // +0 flags (2: paused), +4 time scale
+static atomic_int g_follow_on;  // guard rule 2 has the override byte set; changed under g_clk_m
+static int g_follow_ok;
+// Game:Main's
+static D1Follow g_follow;
+static atomic_int g_low;        // under 30 drawn, rule 1's 30 stands in: the limit it does so for, else 0
+static int g_probe;             // back at the limit to see what is drawn
+static double g_low_secs, g_low_wait = 10;
+static void follow_forget(void) {
+    g_follow = (D1Follow){0};
+    atomic_store(&g_low, 0);
+    g_probe = 0;
+    g_low_secs = 0;
+    g_low_wait = 10;
 }
 
-static double clock_tick_to_sec_locked(u32 tick, u32 fallback_rate) {
-    if (!g_nsegs) return fallback_rate ? (double)(s32)tick / (double)fallback_rate : 0.0;
-    if ((s32)tick <= (s32)g_segs[0].start_tick)
-        return g_segs[0].base_sec + (double)(s32)(tick - g_segs[0].start_tick) / (double)g_segs[0].rate;
-    u32 lo = 0, hi = g_nsegs - 1;
-    while (lo < hi) {
-        u32 mid = lo + (hi - lo + 1) / 2;
-        if ((s32)g_segs[mid].start_tick <= (s32)tick) lo = mid;
-        else hi = mid - 1;
-    }
-    return g_segs[lo].base_sec + (double)(s32)(tick - g_segs[lo].start_tick) / (double)g_segs[lo].rate;
+static int guard_mode(void) {
+    if (g_decoupled || !g_set.fps_guard) return 0;
+    return g_set.fps_guard == 2 && g_follow_ok ? 2 : 1;
 }
+static void override_byte(int on) { *(volatile u8*)(EB + OVERRIDE_BYTE) = (u8)on; }
 
-static void clock_push_rate_locked(u32 tick, u32 old_rate, u32 new_rate) {
-    if (!new_rate) return;
-    double cur_sec = clock_tick_to_sec_locked(tick, old_rate ? old_rate : new_rate);
-    if (!g_nsegs) { clock_seg_reset_locked(tick, new_rate, cur_sec); return; }
-    ClockSeg* last = &g_segs[g_nsegs - 1];
-    if (tick == last->start_tick) { last->rate = new_rate; return; }
-    if ((s32)tick < (s32)last->start_tick) { clock_seg_reset_locked(tick, new_rate, cur_sec); return; }
-    if (last->rate == new_rate) return;
-    if (g_nsegs == g_cap_segs) {
-        u32 ncap = g_cap_segs ? g_cap_segs * 2 : 16;
-        ClockSeg* p = realloc(g_segs, (size_t)ncap * sizeof *g_segs);
-        if (!p) { clock_seg_reset_locked(tick, new_rate, cur_sec); return; }
-        g_segs = p;
-        g_cap_segs = ncap;
-    }
-    g_segs[g_nsegs++] = (ClockSeg){tick, new_rate, cur_sec};
-}
-
-// five live values (cadence table + engine clock) committed under g_clk_m
-static void apply_rate_locked(u32 n) {
+// five live values (cadence table + engine clock) committed under g_clk_m. The only writer of the
+// clock's rate: a guard asks through request_rate() or follow_frame(), so g_clock sees every change.
+// clock_only: the cadence table keeps the limit (guard rule 2).
+static void commit_rate_locked(u32 n, int clock_only) {
     u64 t = gptr(CADENCE_PTR, 0x48), c = gptr(CLOCK_PTR, 0x10);
     if (!t || !c || !n) return;
     u32 old_rate = *(volatile u32*)(c + 4);
-    u32 cur_tick = *(volatile u32*)(c + 0x0C);
-    clock_push_rate_locked(cur_tick, old_rate, n);
+    d1clock_write_begin(&g_clock);
+    d1clock_change(&g_clock, *(volatile s32*)(c + 0x0C), old_rate, n);
     *(volatile u32*)(c + 4) = n;
-    *(volatile u64*)(t + 0x08) = (u64)(1001000.0 / n + 0.5);
-    *(volatile u64*)(t + 0x38) = n;
-    *(volatile u64*)(t + 0x40) = (u64)(1000000.0 / n + 0.5);
+    if (!clock_only) {
+        *(volatile u64*)(t + 0x08) = (u64)(1001000.0 / n + 0.5);
+        *(volatile u64*)(t + 0x38) = n;
+        *(volatile u64*)(t + 0x40) = (u64)(1000000.0 / n + 0.5);
+        if (atomic_exchange(&g_follow_on, 0)) override_byte(0);  // a new rate: back to the accumulator
+    }
     *(volatile float*)(c + 0x08) = 1.0f / (float)n;
+    d1clock_write_end(&g_clock);
     write_immediates(n, 1);
 }
+
+static void apply_rate_locked(u32 n) { commit_rate_locked(n, 0); }
 
 static void request_rate(u32 n) {
     if (!n) return;
@@ -369,12 +402,20 @@ static void request_rate(u32 n) {
     }
 }
 
+static void clock_restart_locked(void) {
+    d1clock_write_begin(&g_clock);
+    d1clock_restart(&g_clock);
+    d1clock_write_end(&g_clock);
+}
+
 static void on_clock_reset(u64* r, float* x) {
     (void)x;
     u32 rate = (u32)r[15];
     if (!rate) return;
     pthread_mutex_lock(&g_clk_m);
-    clock_seg_reset_locked(0, rate, 0.0);
+    clock_restart_locked();
+    if (atomic_exchange(&g_follow_on, 0)) override_byte(0);
+    follow_forget();
     u32 exp = rate;
     atomic_compare_exchange_strong(&g_pending_rate, &exp, 0);
     pthread_mutex_unlock(&g_clk_m);
@@ -383,34 +424,184 @@ static void on_clock_reset(u64* r, float* x) {
 static void on_clock_set_tick(u64* r, float* x) {
     (void)x;
     u64 c = gptr(CLOCK_PTR, 0x10);
-    if (!c) return;
-    u32 rate = *(volatile u32*)(c + 4);
-    if (!rate) return;
-    u32 tick = (u32)r[9];
     pthread_mutex_lock(&g_clk_m);
-    clock_seg_reset_locked(tick, rate, (double)(s32)tick / (double)rate);
+    clock_restart_locked();
+    // the game stores edi after this hook, outside the lock: store it here too, so that a rate
+    // commit in between starts from the new tick
+    if (c) *(volatile u32*)(c + 0x0C) = (u32)r[9];
     pthread_mutex_unlock(&g_clk_m);
+}
+
+// The world's clock runs: as 0x906E00 decides it, and not paused. Otherwise one tick a frame would tick where the game doesn't.
+static int world_runs(void) {
+    u64 w = gptr(WORLD_PTR, 0x2B49), c = gptr(CLOCK_PTR, 0x10), s = gptr(STATE_PTR, 8);
+    if (!w || !c || !s) return 0;
+    const volatile u8* p = (const volatile u8*)w;
+    if (!p[0x2B48] || p[0] || !p[1]) return 0;
+    return !(*(volatile u8*)c && (*(volatile u8*)s & 2));
+}
+
+// Guard rule 2, once a drawn frame on the game's thread, before the engine reads the byte and the tick length.
+static void follow_frame(float dt) {
+    int mode = guard_mode(), on = atomic_load(&g_follow_on), low = atomic_load(&g_low);
+    u32 limit = (u32)g_target, before = clock_rate();
+    u64 t = gptr(CADENCE_PTR, 0x48), s = gptr(STATE_PTR, 8);
+    if ((mode != 2 && !on && !low) || !before || !limit || !t || !s) { follow_forget(); return; }
+    int runs = world_runs();
+    // the engine takes one tick only at a time scale of 1 (0x591A5B)
+    int plain = fabsf(*(volatile float*)(s + 4) - 1.0f) < 0.001f;
+    pthread_mutex_lock(&g_clk_m);
+    if (low && (u32)low != limit) follow_forget();  // a new limit
+    u32 want = 0;  // the rate the clock alone should run at; 0: as it is
+    if (mode != 2 || !plain) {  // switched off in F10, or slow motion: the limit, as without the rule
+        follow_forget();
+        want = limit;
+    } else if (!runs) {
+        g_follow = (D1Follow){0};
+        g_low_secs = 0;
+    } else if (g_low) {
+        d1_follow_frame(&g_follow, 30, 30, dt);
+        if (g_follow.fps >= 29) g_low_secs += dt;
+        else if (g_follow.fps > 0) g_low_secs = 0;
+        if (g_low_secs >= g_low_wait) {  // 30 is held: only the limit's pacing shows whether more is
+            atomic_store(&g_low, 0);
+            g_probe = 1;
+            g_follow = (D1Follow){0};
+        }
+    } else {
+        want = d1_follow_frame(&g_follow, limit, before, dt);
+        if (limit > 30 && g_follow.fps > 0 && g_follow.fps < (g_probe ? 32 : 29.5)) {
+            if (g_probe && g_low_wait < 60) g_low_wait *= 2;
+            atomic_store(&g_low, (int)limit);
+            g_probe = 0;
+            g_low_secs = 0;
+            g_follow = (D1Follow){0};
+            want = 0;
+        } else if (g_probe && g_follow.fps > 0) g_probe = 0, g_low_wait = 10;
+    }
+    u32 pace = g_low ? 30 : limit;
+    if (*(volatile u64*)(t + 0x38) != pace) {  // rule 1's 30, back from it, or what rule 1 had lowered
+        commit_rate_locked(pace, 0);
+        if (want == before) want = 0;
+    }
+    if (want && want != clock_rate()) commit_rate_locked(want, 1);
+    u32 now = clock_rate();
+    int follow = !g_low && now < limit;
+    on = atomic_exchange(&g_follow_on, follow) || on;
+    if (follow || on) override_byte(follow && runs);  // at the limit the byte is left alone
+    pthread_mutex_unlock(&g_clk_m);
+    if (now != before)
+        d1_log("[rate] frame limit %u: the clock steps %u a second (was %u), %s", limit, now, before,
+               follow ? "one tick a frame" : g_low ? "paced at 30, two ticks a frame" : "the limit is paced again");
+}
+
+// One tick a frame: what the frame record and the clock take from the accumulator (count, step) is that tick too.
+static void follow_outputs(u64* r, float* x) {
+    if (!atomic_load_explicit(&g_follow_on, memory_order_relaxed)) return;
+    // The one tick path passes over the tick cap (r13d: 0xB9F400, 0x93E0A0). It is only known here, inside the call, so
+    // where no tick is allowed the outputs are corrected: no ticks and no time, as the accumulator gives.
+    if (*(volatile u8*)(EB + OVERRIDE_BYTE) && (s32)r[3] < 1) {
+        r[12] = 0;
+        *(float*)(r[11] - 0x38) = 0;
+    }
+    r[2] = (u32)r[12];                        // r14d = ebx, the ticks
+    x[2 * 8] = *(const float*)(r[11] - 0x38); // xmm2 = the step it returns, [rbp-0x38]
+}
+static void on_clock_outputs(u64* r, float* x) {
+    follow_outputs(r, x);
+    s32 ticks = (s32)r[2];
+    atomic_fetch_add_explicit(&g_frames_by_ticks[ticks <= 0 ? 0 : ticks == 1 ? 1 : 2], 1, memory_order_relaxed);
 }
 
 static void on_clock_update(u64* r, float* x) {
-    (void)r; (void)x;
+    (void)r;
+    d1_tele_tick();
     atomic_fetch_add_explicit(&g_clock_updates, 1, memory_order_relaxed);
-    if (!atomic_load_explicit(&g_pending_rate, memory_order_acquire)) return;
-    pthread_mutex_lock(&g_clk_m);
-    u32 want = atomic_exchange_explicit(&g_pending_rate, 0, memory_order_acq_rel);
-    if (want) apply_rate_locked(want);
-    pthread_mutex_unlock(&g_clk_m);
+    if (atomic_load_explicit(&g_pending_rate, memory_order_acquire)) {
+        pthread_mutex_lock(&g_clk_m);
+        u32 want = atomic_exchange_explicit(&g_pending_rate, 0, memory_order_acq_rel);
+        if (want) apply_rate_locked(want);
+        pthread_mutex_unlock(&g_clk_m);
+    }
+    follow_frame(x[0]);
 }
 
+// The game's clock as its own helpers reach it: no validity probe, they run hundreds of times a frame.
+static const volatile u8* engine_clock(void) { return *(const volatile u8* const volatile*)(EB + CLOCK_PTR); }
+
 static PS4_SYSV_ABI float game_time_seconds(void) {
-    u64 c = gptr(CLOCK_PTR, 0x10);
-    if (!c || *(volatile u8*)c == 0) return 0.0f;
-    pthread_mutex_lock(&g_clk_m);
-    u32 ticks = *(volatile u32*)(c + 0x0C);
-    u32 rate = *(volatile u32*)(c + 4);
-    double sec = clock_tick_to_sec_locked(ticks, rate);
-    pthread_mutex_unlock(&g_clk_m);
-    return (float)sec;
+    const volatile u8* c = engine_clock();
+    return c && *c ? d1clock_now(&g_clock, c) : 0.0f;
+}
+static PS4_SYSV_ABI float ticks_since(float n) {
+    const volatile u8* c = engine_clock();
+    return c ? d1clock_elapsed(&g_clock, c, n) : 0.0f;
+}
+static PS4_SYSV_ABI s32 ticks_since_round(s32 n) {
+    const volatile u8* c = engine_clock();
+    if (c) n = (s32)lroundf(d1clock_ticks(&g_clock, c, (float)n));
+    return ((PS4_SYSV_ABI s32 (*)(s32))(uintptr_t)(EB + D1_CLOCK_ROUND))(n);
+}
+static void on_inline_since(u64* r, float* x) {
+    (void)r;
+    const volatile u8* c = engine_clock();
+    if (c) x[0] = d1clock_ticks(&g_clock, c, x[0]);
+}
+
+static PS4_SYSV_ABI float day_phase(float ticks) {
+    const volatile u8* c = engine_clock();
+    return c ? d1clock_phase(&g_clock, c, D1_CLOCK_DAY, ticks * d1clock_period(c)) : 0.0f;
+}
+static void on_frame_phases(u64* r, float* x) {
+    const volatile u8* c = engine_clock();
+    float* record = (float*)(uintptr_t)r[12];
+    if (!c) return;
+    record[3] = d1clock_phase(&g_clock, c, D1_CLOCK_DAY, record[3]);
+    record[4] = d1clock_phase(&g_clock, c, 420.0, record[4]);
+    x[0] = d1clock_phase(&g_clock, c, 1.0, x[0]);
+}
+static void on_saw(u64* r, float* x) {
+    (void)x;
+    const volatile u8* c = engine_clock();
+    if (c) r[15] = (u32)d1clock_saw(&g_clock, c, (s32)r[15], *(float*)(uintptr_t)(r[12] + 0x48));
+}
+static void on_trigger(u64* r, float* x) {
+    (void)x;
+    const volatile u8* c = engine_clock();
+    if (!c) return;
+    s32 t = d1clock_tick(c), since = (s32)r[12];
+    r[12] = (u32)d1clock_trigger(&g_clock, since, t - since, t, *(float*)(uintptr_t)(r[2] + 0x48), 0);
+}
+// the dividend (rax) is the tick
+static void trigger_at_tick(u64* r, const volatile u8* c, double period) {
+    s32 t = (s32)r[15];
+    r[15] = (u32)d1clock_trigger(&g_clock, t, 0, t, period, 0);
+}
+static void on_emit(u64* r, float* x) {
+    const volatile u8* c = engine_clock();
+    if (c) trigger_at_tick(r, c, (double)x[0] * d1clock_period(c));
+}
+static void on_emit_local(u64* r, float* x) {
+    (void)x;
+    const volatile u8* c = engine_clock();
+    if (c) trigger_at_tick(r, c, *(float*)(uintptr_t)(r[4] + r[3] + 0x60));
+}
+static void on_clip(u64* r, float* x) {
+    const volatile u8* c = engine_clock();
+    if (c) x[1 * 8] = d1clock_clip(&g_clock, c, *(s32*)(uintptr_t)(r[11] - 0x3C), x[0]);
+}
+static void on_every(u64* r, float* x) {
+    (void)x;
+    const volatile u8* c = engine_clock();
+    if (c) trigger_at_tick(r, c, *(float*)(uintptr_t)(r[4] + 0x3B0));
+}
+static void on_stagger(u64* r, float* x) {
+    (void)x;
+    const volatile u8* c = engine_clock();
+    if (!c) return;
+    s32 t = d1clock_tick(c), own = (s32)r[15];
+    r[15] = (u32)d1clock_trigger(&g_clock, own, 0, t, D1_CLOCK_STAGGER_PERIOD,
+                                 (double)(own - t) * d1clock_period(c));
 }
 
 static void on_world_elapsed(u64* r, float* x) {
@@ -420,11 +611,32 @@ static void on_world_elapsed(u64* r, float* x) {
     if (!(period_ms > 0.0f)) return;
     u32 anchor = (u32)r[1];
     u32 cur = anchor + (u32)r[2];
-    u32 rate = (u32)r[14];
-    pthread_mutex_lock(&g_clk_m);
-    double dt_s = clock_tick_to_sec_locked(cur, rate) - clock_tick_to_sec_locked(anchor, rate);
-    pthread_mutex_unlock(&g_clk_m);
-    x[0] = (float)(dt_s * 1000.0 / (double)period_ms);
+    double dt_s;
+    if (d1clock_span(&g_clock, (s32)anchor, (s32)cur, &dt_s)) x[0] = (float)(dt_s * 1000.0 / (double)period_ms);
+}
+
+// a call or jmp rel32 at va: its target (an eboot offset), or 0
+static u64 branch_target(u64 va) {
+    if (!d1_module_by_addr(EB + va)) return 0;
+    const u8* p = (const u8*)(EB + va);
+    s32 d;
+    if (*p != 0xE8 && *p != 0xE9) return 0;
+    memcpy(&d, p + 1, 4);
+    return va + 5 + (s64)d;
+}
+// a jump within rel32 of `near` that reaches the host function
+static u8* host_stub(u64 near, u64 fn) {
+    u8* stub = d1_near_alloc(near, 16);
+    u8 tr[12] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};  // mov rax, fn; jmp rax
+    memcpy(tr + 2, &fn, 8);
+    if (stub) memcpy(stub, tr, sizeof tr);
+    return stub;
+}
+static void retarget(u64 va, const u8* to) {
+    u64 site = EB + va;
+    s32 d = (s32)((s64)(u64)to - (s64)(site + 5));
+    memcpy((void*)(site + 1), &d, 4);
+    d1_detour_track_code(site, 5);
 }
 
 static void install_clock_continuity(void) {
@@ -434,75 +646,379 @@ static void install_clock_continuity(void) {
     static const u8 s_sec0[10] = {0x48, 0x8D, 0x05, 0xC9, 0xB1, 0x12, 0x02, 0x48, 0x8B, 0x00};
     static const u8 s_sec1[11] = {0xC5, 0xFA, 0x2A, 0x40, 0x0C, 0xC5, 0xFA, 0x59, 0x40, 0x08, 0xC3};
     static const u8 s_world[6] = {0xC4, 0xE3, 0x79, 0x0A, 0xC0, 0x01};       // vroundss xmm0,xmm0,xmm0,1
+    const unsigned nsince = sizeof k_d1clock_since / sizeof *k_d1clock_since;
+    const unsigned ninline = sizeof k_d1clock_inline / sizeof *k_d1clock_inline;
     int ok = code_is(0x591632, s_reset, 5) && code_is(0x591707, s_set, 6) &&
              code_is(0x591710, s_upd, 6) && code_is(0x5916B0, s_sec0, 10) &&
-             code_is(0x5916C8, s_sec1, 11) && code_is(0x2A2F6F, s_world, 6);
+             code_is(0x5916C8, s_sec1, 11) && code_is(0x2A2F6F, s_world, 6) &&
+             branch_target(D1_CLOCK_MUL_THUNK) == D1_CLOCK_MUL && branch_target(D1_CLOCK_ROUND_SITE) == D1_CLOCK_ROUND &&
+             branch_target(D1_CLOCK_DAY_JMP) == D1_CLOCK_MUL_THUNK &&
+             code_is(D1_CLOCK_FRAME_SITE, k_d1clock_frame_code, sizeof k_d1clock_frame_code) &&
+             code_is(D1_CLOCK_SAW_SITE, k_d1clock_saw_code, sizeof k_d1clock_saw_code) &&
+             code_is(D1_CLOCK_TRIGGER_SITE, k_d1clock_trigger_code, sizeof k_d1clock_trigger_code) &&
+             code_is(D1_CLOCK_EMIT_LOCAL, k_d1clock_emit_local_code, sizeof k_d1clock_emit_local_code) &&
+             code_is(D1_CLOCK_EVERY_SITE, k_d1clock_every_code, sizeof k_d1clock_every_code) &&
+             code_is(D1_CLOCK_STAGGER_SITE, k_d1clock_emit_code, sizeof k_d1clock_emit_code) &&
+             code_is(D1_CLOCK_CLIP_SITE, k_d1clock_clip_code, sizeof k_d1clock_clip_code);
+    const unsigned nemit = sizeof k_d1clock_emit / sizeof *k_d1clock_emit;
+    for (unsigned i = 0; ok && i < nemit; i++)
+        ok = code_is(k_d1clock_emit[i], k_d1clock_emit_code, sizeof k_d1clock_emit_code);
+    for (unsigned i = 0; ok && i < nsince; i++) {
+        u64 to = branch_target(k_d1clock_since[i]);
+        ok = to == D1_CLOCK_MUL || to == D1_CLOCK_MUL_THUNK;
+    }
+    for (unsigned i = 0; ok && i < ninline; i++)
+        ok = code_is(k_d1clock_inline[i].va, k_d1clock_inline[i].code, k_d1clock_inline[i].len);
     if (!ok) {
         d1_log("[rate] engine clock continuity not installed: unexpected code");
         return;
     }
-    u64 site = EB + 0x5916B0;
-    u8* stub = d1_near_alloc(site, 16);
-    if (!stub) {
+    u8* sec = host_stub(EB + 0x5916B0, (u64)(uintptr_t)game_time_seconds);
+    u8* since = host_stub(EB + D1_CLOCK_MUL, (u64)(uintptr_t)ticks_since);
+    u8* round = host_stub(EB + D1_CLOCK_ROUND, (u64)(uintptr_t)ticks_since_round);
+    u8* day = host_stub(EB + D1_CLOCK_MUL, (u64)(uintptr_t)day_phase);
+    if (!sec || !since || !round || !day) {
         d1_log("[rate] engine clock continuity not installed: near alloc failed");
         return;
     }
     ok = d1_detour(0x591632, s_reset, 5, on_clock_reset) &&
          d1_detour(0x591707, s_set, 6, on_clock_set_tick) &&
          d1_detour(0x591710, s_upd, 6, on_clock_update) &&
-         d1_detour(0x2A2F6F, s_world, 6, on_world_elapsed);
+         d1_detour(0x2A2F6F, s_world, 6, on_world_elapsed) &&
+         d1_detour(D1_CLOCK_FRAME_SITE, k_d1clock_frame_code, sizeof k_d1clock_frame_code, on_frame_phases) &&
+         d1_detour(D1_CLOCK_SAW_SITE, k_d1clock_saw_code, sizeof k_d1clock_saw_code, on_saw) &&
+         d1_detour(D1_CLOCK_TRIGGER_SITE, k_d1clock_trigger_code, sizeof k_d1clock_trigger_code, on_trigger) &&
+         d1_detour(D1_CLOCK_EMIT_LOCAL, k_d1clock_emit_local_code, sizeof k_d1clock_emit_local_code, on_emit_local) &&
+         d1_detour(D1_CLOCK_EVERY_SITE, k_d1clock_every_code, sizeof k_d1clock_every_code, on_every) &&
+         d1_detour(D1_CLOCK_STAGGER_SITE, k_d1clock_emit_code, sizeof k_d1clock_emit_code, on_stagger) &&
+         d1_detour(D1_CLOCK_CLIP_SITE, k_d1clock_clip_code, sizeof k_d1clock_clip_code, on_clip);
+    for (unsigned i = 0; ok && i < nemit; i++)
+        ok = d1_detour(k_d1clock_emit[i], k_d1clock_emit_code, sizeof k_d1clock_emit_code, on_emit);
+    for (unsigned i = 0; ok && i < ninline; i++)
+        ok = d1_detour(k_d1clock_inline[i].va, k_d1clock_inline[i].code, k_d1clock_inline[i].len, on_inline_since);
     if (!ok) {
         d1_log("[rate] engine clock continuity: a detour failed (partly installed)");
         return;
     }
-    u64 fn = (u64)(uintptr_t)game_time_seconds;
-    u8 tr[12] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};  // mov rax, fn; jmp rax
-    memcpy(tr + 2, &fn, 8);
-    memcpy(stub, tr, 12);
+    for (unsigned i = 0; i < nsince; i++) retarget(k_d1clock_since[i], since);
+    retarget(D1_CLOCK_ROUND_SITE, round);
+    retarget(D1_CLOCK_DAY_JMP, day);
     u8 j[5] = {0xE9, 0, 0, 0, 0};
-    s32 d = (s32)((s64)(u64)stub - (s64)(site + 5));
+    u64 site = EB + 0x5916B0;
+    s32 d = (s32)((s64)(u64)sec - (s64)(site + 5));
     memcpy(j + 1, &d, 4);
     memcpy((void*)site, j, 5);
+    d1_detour_track_code(site, 5);
     g_clock_hooks_ok = 1;
-    d1_log("[rate] engine clock keeps elapsed seconds continuous across rate changes");
+    d1_tele_note_tick_hook();
+    d1_log("[rate] engine clock keeps elapsed time continuous across rate changes (%u timer sites; "
+           "D1_CLOCK_CONTINUITY=0 to leave it)", nsince + ninline + nemit + 9);
+}
+
+// The frame update's outputs: the tick count for the log, and guard rule 2, which needs continuity.
+static void install_clock_outputs(void) {
+    static const u8 s_out[9] = {0x48, 0x8B, 0x45, 0xA8, 0xC5, 0xFA, 0x10, 0x45, 0xC8};  // mov rax, [rbp-0x58]; vmovss xmm0, [rbp-0x38]
+    int ok = d1_detour(0x591ADA, s_out, 9, on_clock_outputs);
+    g_follow_ok = ok && g_clock_hooks_ok;
+    if (!ok) d1_log("[rate] no tick counts and no FPS guard rule 2: unexpected code at eboot+0x591ada");
 }
 
 // ------------------------------------------------------------------------------------------
-// decoupled render pacer (0x594A3B): replaces [rsi+8]/[rsi+0x28] with our live render period
-// so display FPS changes never touch the simulation clock (*0x26BC880 / *0x26BCD08).
+// decoupled render pacer (0x594667 -> stub -> 0x594A3F): replaces [rsi+8]/[rsi+0x28] with our
+// live render period so display FPS changes never touch the simulation clock (*0x26BC880 / *0x26BCD08).
+// Two entries reach 0x594A3F: only the branch at +0x594667 needs our period; +0x594650 jumps
+// directly to the MOV at +0x594A3F. Redirect the branch and leave the original block intact.
 static u64 render_period_for(int fps) {
     if (fps <= 0) return 0;  // uncapped
     if (fps == g_sim_rate) return (u64)(1001000.0 / (double)fps + 0.5);
     return (u64)(1000000.0 / (double)fps + 0.5);
 }
 
+enum { CADENCE_BRANCH = 0x594667, CADENCE_ADD = 0x594A3B };
+static const u8 cadence_branch[] = {0x0F, 0x85, 0xCE, 0x03, 0, 0}; // jne +0x594a3b
+static const u8 cadence_add[] = {0x48, 0x03, 0x4E, 0x08, 0x49, 0x89, 0xCC};
+static const u8 cadence_add60[] = {0x48, 0x03, 0x4E, 0x28, 0x49, 0x89, 0xCC};
+
+static atomic_uint g_pacer_waits, g_pacer_late;
+static atomic_ullong g_pacer_us;
+static _Thread_local DisplayPacer t_pacer;
+
+// Publish the exact engine period (low 32 bits, ns) and a generation in one
+// snapshot. Even a round trip through uncapped between two flips drops phase.
+static _Atomic u64 g_present_cadence;
+// Selected once at boot before publishing cadence.
+static enum { PRESENT_EARLY = 1, PRESENT_DEADLINE, PRESENT_ADAPTIVE } g_present_mode;
+
+static void publish_present_cadence(int fps) {
+    u64 old = atomic_load_explicit(&g_present_cadence, memory_order_relaxed);
+    u64 period = render_period_for(fps) * 1000;
+    if (!old || (u32)old != period)
+        atomic_store_explicit(&g_present_cadence, (((old >> 32) + 1) << 32) | period, memory_order_release);
+}
+
+static void install_present_pacer(void) {
+    const char* e = getenv("D1_PRESENT_PACE");
+    if (e && *e && (*e < '0' || *e > '3' || e[1])) d1_log("[rate] D1_PRESENT_PACE=%s ignored (use 0..3)", e);
+    if (!d1_flip_immediate()) {
+        g_present_mode = 0;
+        atomic_store_explicit(&g_present_cadence, 0, memory_order_release);
+        return;
+    }
+    if (!g_set.pace) {
+        g_present_mode = 0;
+        atomic_store_explicit(&g_present_cadence, 0, memory_order_release);
+        return;
+    }
+    g_present_mode = g_set.pace;
+    publish_present_cadence(atomic_load_explicit(&g_render_fps, memory_order_relaxed));
+    d1_log("[rate] %s present pacing enabled for capped non-FIFO flips",
+           g_present_mode == PRESENT_ADAPTIVE ? "adaptive deadline" :
+           g_present_mode == PRESENT_DEADLINE ? "deadline" : "early");
+}
+
+// Predict readiness relative to the producer's phase. A late frame goes
+// straight through. Raise the estimate by at most min(budget / 2, 2 ms)
+// per frame to limit the latency cost of an isolated spike.
+// On early frames trim 1/32 of the spare time and discard any excess over
+// the budget immediately. A steady workload converges to no sleep.
+static u64 present_deadline(PresentPacer* p, u64 now, u64 budget) {
+    u64 due = p->phase + p->work;
+    if (due <= now) {
+        u64 late = now - due;
+        u64 max_rise = budget / 2;
+        if (max_rise > PACE_MAX_RISE_NS) max_rise = PACE_MAX_RISE_NS;
+        p->work += late < max_rise ? late : max_rise;
+        return now;
+    }
+    u64 spare = due - now;
+    if (spare > budget) spare = budget;
+    due = now + spare - spare / 32;
+    p->work = due > p->phase ? due - p->phase : 0;
+    return due;
+}
+
+// Advance delivery on its own absolute clock. GNM still detects dropped
+// frames, but a noisy submit timestamp doesn't move the delivery phase.
+static u64 adaptive_deadline(PresentPacer* p, u64 now, u64 period, u64 budget) {
+    // Reserve 1/8 of recent pre-lock interval jitter, capped so steady-state
+    // hold latency stays tight even as the hold budget scales up at lower caps.
+    // Clip before averaging so one stall can't train a long-lived margin.
+    u64 expected = p->ready + period;
+    u64 jitter = now > expected ? now - expected : expected - now;
+    if (jitter > budget) jitter = budget;
+    p->ready = now;
+    u64 max_margin = budget / 8;
+    if (max_margin > PACE_MAX_MARGIN_NS) max_margin = PACE_MAX_MARGIN_NS;
+    u64 sample_margin = jitter / 8;
+    if (sample_margin > max_margin) sample_margin = max_margin;
+    p->margin = (7 * p->margin + sample_margin) / 8;
+
+    u64 due = p->deadline + period;
+    u64 aim = now + p->margin;
+    if (aim > due) {
+        // Limit the latency cost of an isolated spike. Never wait on a late frame.
+        u64 rise = aim - due;
+        u64 max_rise = budget / 2;
+        if (max_rise > PACE_MAX_RISE_NS) max_rise = PACE_MAX_RISE_NS;
+        p->deadline = due + (rise < max_rise ? rise : max_rise);
+        return due;
+    }
+    // Release slack smoothly while arrivals fluctuate, faster once quiet.
+    // Drop excess phase immediately after a shift to a lighter workload.
+    if (due - now > budget) due = now + budget;
+    u64 quiet = budget / 64;
+    if (quiet > PACE_QUIET_MARGIN_NS) quiet = PACE_QUIET_MARGIN_NS;
+    p->deadline = due - (due - aim) / (p->margin < quiet ? 16 : 32);
+    return p->deadline;
+}
+
+static u64 present_wait(PresentPacer* p, u64 now, u64 gnm, u64 video) {
+    u64 cadence = atomic_load_explicit(&g_present_cadence, memory_order_acquire);
+    u64 period = (u32)cadence;
+    if (cadence != p->cadence) *p = (PresentPacer){.cadence = cadence};
+    p->result = PACE_OFF;
+    if (!period) return now;
+
+    // VideoOut still owns the flip label. Don't hold a queued or already
+    // expensive frame, or one lacking the matching submit/queue timestamps.
+    u64 max_age = period / 8;
+    if (max_age > PACE_MAX_AGE_NS) max_age = PACE_MAX_AGE_NS;
+    u64 budget = g_present_mode == PRESENT_EARLY ? max_age : period / 4;
+    if (budget > PACE_MAX_BUDGET_NS) budget = PACE_MAX_BUDGET_NS;
+    if (!gnm || !video || gnm > video || video > now) {
+        p->result = PACE_UNTAGGED;
+        p->phase = 0;
+        return now;
+    }
+    if (gnm <= p->returned || now - video > max_age || now - gnm >= period - budget) {
+        p->result = PACE_BUSY;
+        p->phase = 0;
+        return now;
+    }
+    if (now < p->resume) {
+        p->result = PACE_BACKOFF;
+        return now;
+    }
+
+    // No exact guest deadline travels with a flip. Follow 1/8 of the
+    // phase error, using GNM in deadline mode so recording spikes don't
+    // reset the producer clock. Never feed wake or return time into phase.
+    u64 sample = g_present_mode == PRESENT_EARLY ? now : gnm;
+    u64 target = p->phase + period;
+    u64 error = sample > target ? sample - target : target - sample;
+    if (!p->phase || !p->returned || target < p->phase || error >= period / 4) {
+        p->result = PACE_RESET;
+        p->phase = sample;
+        p->work = now - sample;
+        p->ready = p->deadline = now;
+        p->margin = 0;
+        return now;
+    }
+    p->phase = sample > target ? target + error / 8 : target - error / 8;
+    p->result = PACE_ON_TIME;
+    u64 wake = p->phase;
+    if (g_present_mode == PRESENT_ADAPTIVE) wake = adaptive_deadline(p, now, period, budget);
+    else if (g_present_mode == PRESENT_DEADLINE) wake = present_deadline(p, now, budget);
+    // The cap only asks for one period between frames: never hold one longer than that.
+    if (wake > p->released + period) wake = p->released + period;
+    const u64 spin_ns = PACER_SPIN_US * 1000ull;
+    const u64 min_sleep_ns = PACER_MIN_SLEEP_US * 1000ull;
+    if (wake <= now || wake - now < min_sleep_ns) return now;
+    if (wake - now > budget) wake = now + budget;
+    if (atomic_load_explicit(&g_present_cadence, memory_order_acquire) != cadence) {
+        p->result = PACE_OFF;
+        return now;
+    }
+
+    // Hybrid wait: sleep until PACER_SPIN_US before the deadline, then finish
+    // with a short PAUSE spin so kernel timer slack never leaks into present intervals.
+    u64 end = now;
+    int err = 0;
+    struct timespec ts;
+    if (wake - now >= spin_ns + min_sleep_ns) {
+        u64 sleep_until = wake - spin_ns;
+        struct timespec until = {(time_t)(sleep_until / 1000000000), (long)(sleep_until % 1000000000)};
+        err = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+        end = clock_gettime(CLOCK_MONOTONIC, &ts) ? now : (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;
+        if (atomic_load_explicit(&g_present_cadence, memory_order_acquire) != cadence) {
+            p->result = PACE_OFF;
+            return end < now ? now : end;
+        }
+    }
+    if (!err) {
+        while (end < wake) {
+            if (atomic_load_explicit(&g_present_cadence, memory_order_acquire) != cadence) {
+                p->result = PACE_OFF;
+                return end < now ? now : end;
+            }
+            _mm_pause();
+            if (clock_gettime(CLOCK_MONOTONIC, &ts)) { err = 1; break; }
+            end = (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;
+        }
+    }
+    p->result = PACE_WAIT;
+    // Retire the estimate if interrupted or preempted past the spin margin.
+    if (err || end < wake || end - wake >= spin_ns) {
+        p->result = PACE_MISS;
+        p->phase = 0;
+        p->resume = (end < now ? now : end) + 1000000000;
+    }
+    return end < now ? now : end;
+}
+
+u64 d1_present_wait(PresentPacer* p, u64 now, u64 gnm, u64 video) {
+    if (!p) return now;
+    u64 end = present_wait(p, now, gnm, video);
+    p->released = end;
+    return end;
+}
+
+// 56578: sample once where the outer loop finishes building R14 (now in
+// us). RAX still holds the sceKernelReadTsc result used in that conversion.
+static void on_pacer_clock(u64* r, float* x) {
+    (void)x;
+    t_pacer.start = r[2];
+    t_pacer.tsc = r[15];
+}
+
+// After the interruptible wait the guest busy-polls the last <=3 ms. XMM0
+// is about to be truncated to the spin duration in us. Keep R14, the entire
+// poll loop and the game's decision to advance intact. No hook inside PAUSE.
+static void on_pacer_spin(u64* r, float* x) {
+    int cap = atomic_load_explicit(&g_render_fps, memory_order_relaxed);
+    if (cap <= 0) return;
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return;
+    unsigned us = pacer_budget(&t_pacer, cap, r[2], x[0], __rdtsc(), d1_tsc_freq());
+    if (!us) return;
+    u64 now = (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;
+    u64 wake = now + us * 1000ull;
+    struct timespec until = {(time_t)(wake / 1000000000), (long)(wake % 1000000000)};
+    if (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL)) return;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return;
+    u64 end = (u64)ts.tv_sec * 1000000000 + ts.tv_nsec;
+    atomic_fetch_add_explicit(&g_pacer_waits, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_pacer_us, (end - now) / 1000, memory_order_relaxed);
+    if (end >= wake + PACER_SPIN_US * 1000ull) {
+        t_pacer.backoff = (unsigned)cap; // leave the next second's worth of polls to the guest
+        atomic_fetch_add_explicit(&g_pacer_late, 1, memory_order_relaxed);
+    }
+}
+
+// Guard the TSC sample and R14 construction, the us -> ms -> us conversion
+// and the final compare/back edge. Only the CMP and VCVTTSS2SI are displaced.
+static const u8 pacer_clock[] = {
+    0xE8, 0xD5, 0x51, 0xAD, 0xFF, 0x48, 0x89, 0xC1, 0x48, 0x2B, 0x4B, 0x08,
+    0xC4, 0xE1, 0xFA, 0x2A, 0xC1, 0xC5, 0xFA, 0x5E, 0x43, 0x28, 0xC4, 0xE1, 0xFA, 0x2C, 0xC8,
+    0x4C, 0x8B, 0x33, 0x49, 0x01, 0xCE, 0x48, 0x81, 0xF9, 0x41, 0x42, 0x0F, 0
+};
+static const u8 pacer_divide[] = {0xC5, 0xFA, 0x5E, 0x05, 0x64, 0x9F, 0x0A, 0x01};
+static const u8 pacer_spin[] = {0xC5, 0xFA, 0x59, 0x05, 0x9A, 0x9E, 0x0A, 0x01, 0xC4, 0x61, 0xFA, 0x2C, 0xF8};
+static const u8 pacer_poll[] = {0x4C, 0x29, 0xF1, 0x4C, 0x39, 0xF9, 0xB8, 0, 0, 0, 0, 0x7C, 0xB6};
+static const float pacer_scale = 1000.0f;
+
+static void install_pacer_sleep(void) {
+    const char* e = getenv("D1_PACER_SLEEP");
+    if (!e || strcmp(e, "1") || !d1_flip_immediate()) return;
+    if (code_is(0x5945A6, pacer_clock, sizeof pacer_clock) &&
+        code_is(0x594AFC, pacer_divide, sizeof pacer_divide) &&
+        code_is(0x163EA68, (const u8*)&pacer_scale, sizeof pacer_scale) &&
+        code_is(0x594BC6, pacer_spin, sizeof pacer_spin) && code_is(0x594C27, pacer_poll, sizeof pacer_poll) &&
+        d1_detour(0x5945C7, pacer_clock + sizeof pacer_clock - 7, 7, on_pacer_clock) &&
+        d1_detour(0x594BCE, pacer_spin + 8, 5, on_pacer_spin))
+        d1_log("[rate] capped outer timer yields before final %u us spin (D1_PACER_SLEEP=1)", PACER_SPIN_US);
+    else
+        d1_log("[rate] outer timer hook unavailable, keeping guest spin");
+}
+
 static u8* g_pacer_stub;
 static int prepare_render_pacer(void) {
-    static const u8 oc[7]   = {0x48, 0x03, 0x4E, 0x08, 0x49, 0x89, 0xCC};  // add rcx,[rsi+8]; mov r12,rcx
-    static const u8 oc60[7] = {0x48, 0x03, 0x4E, 0x28, 0x49, 0x89, 0xCC};  // add rcx,[rsi+0x28]; mov r12,rcx
-    if (!code_is(0x594A3B, oc, 7) && !code_is(0x594A3B, oc60, 7)) {
-        d1_log("[rate] decoupled render pacer not installed: unexpected bytes at eboot+0x594a3b");
+    if (!code_is(CADENCE_BRANCH, cadence_branch, sizeof cadence_branch) ||
+        (!code_is(CADENCE_ADD, cadence_add, sizeof cadence_add) &&
+         !code_is(CADENCE_ADD, cadence_add60, sizeof cadence_add60))) {
+        d1_log("[rate] decoupled render pacer not installed: unexpected bytes at eboot+0x594667 or 0x594a3b");
         return 0;
     }
-    u64 site = EB + 0x594A3B;
-    u8* stub = d1_near_alloc(site, 32);
+    u8* stub = d1_near_alloc(EB + CADENCE_BRANCH, 32);
     if (!stub) return 0;
-    g_render_period_slot = (u64*)(stub + 24);
-    // add rcx, [rip + 17] (stub+24); mov r12, rcx; jmp site+7
-    u8 c[15] = {0x48, 0x03, 0x0D, 17, 0, 0, 0, 0x49, 0x89, 0xCC, 0xE9, 0, 0, 0, 0};
-    s32 d = (s32)((s64)(site + 7) - (s64)(u64)(stub + 15));
-    memcpy(c + 11, &d, 4);
+    // mov r12, &g_render_period; add rcx, [r12]; jmp to the mov r12, rcx after the game's add,
+    // which overwrites the scratch register
+    u8 c[19] = {0x49, 0xBC, 0, 0, 0, 0, 0, 0, 0, 0, 0x49, 0x03, 0x0C, 0x24, 0xE9, 0, 0, 0, 0};
+    u64 period = (u64)(uintptr_t)&g_render_period;
+    memcpy(c + 2, &period, 8);
+    s32 d = (s32)((s64)(EB + CADENCE_ADD + 4) - (s64)(u64)(stub + sizeof c));
+    memcpy(c + 15, &d, 4);
     memcpy(stub, c, sizeof c);
     g_pacer_stub = stub;
     return 1;
 }
 static void install_render_pacer(void) {
-    u64 site = EB + 0x594A3B;
-    __atomic_store_n(g_render_period_slot, render_period_for(g_render_fps), __ATOMIC_RELEASE);
-    u8 j[7] = {0xE9, 0, 0, 0, 0, 0x90, 0x90};
-    s32 d = (s32)((s64)(u64)g_pacer_stub - (s64)(site + 5));
-    memcpy(j + 1, &d, 4);
-    memcpy((void*)site, j, 7);
+    u64 branch_end = EB + CADENCE_BRANCH + sizeof cadence_branch;
+    int fps = atomic_load_explicit(&g_render_fps, memory_order_relaxed);
+    __atomic_store_n(&g_render_period, render_period_for(fps), __ATOMIC_RELEASE);
+    s32 d = (s32)((s64)(u64)g_pacer_stub - (s64)branch_end);
+    memcpy((void*)(branch_end - 4), &d, 4);
+    d1_detour_track_code(branch_end - 4, 4);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -535,7 +1051,8 @@ static void set_boot_rate(int want_interp) {
             else d1_log("[rate] D1_SIM_FPS=%d ignored (use 30 or 60)", v);
         }
         g_sim_rate = sim;
-        g_render_fps = want < 0 ? g_boot_rate : want;
+        int rfps = want < 0 ? g_boot_rate : want;
+        atomic_store_explicit(&g_render_fps, rfps, memory_order_release);
         g_target = sim;
         if (sim != g_boot_rate) {
             put_f32(0x592A03 + 6, 1001.0f / (float)sim);
@@ -546,13 +1063,13 @@ static void set_boot_rate(int want_interp) {
         u8* ov = (u8*)(EB + 0x18DCAA4);
         if (*ov != 0) { *ov = 0; d1_log("[rate] engine ticks by elapsed time (fixed-clock override off)"); }
         d1_log("[rate] simulation fixed at %d Hz; display cap %d%s (patch set %d)", g_sim_rate,
-               g_render_fps, g_render_fps == 0 ? " (uncapped)" : (want >= 0 ? " from settings" : ""), g_boot_rate);
+               rfps, rfps == 0 ? " (uncapped)" : (want >= 0 ? " from settings" : ""), g_boot_rate);
         return;
     }
     // coupled: the engine simulates every frame it shows
     int coupled = want > 0 ? want : g_boot_rate;
     g_sim_rate = coupled;
-    g_render_fps = coupled;
+    atomic_store_explicit(&g_render_fps, coupled, memory_order_release);
     g_target = coupled;
     if (coupled != g_boot_rate) {
         put_f32(0x592A03 + 6, 1001.0f / (float)coupled);
@@ -573,6 +1090,7 @@ static void* rate_thread(void* a) {
     u32 last_ticks = 0, rate = 0, prev_n = 0, ceiling = 0;
     u32 last_updates = atomic_load_explicit(&g_clock_updates, memory_order_relaxed);
     u64 last_flips = d1_flip_count();
+    int mode = guard_mode();
     int have = 0, slow = 0, good = 0, mem_reports = 0;
     double sum_ticks = 0, sum_game = 0, sum_t = 0, slow_t = 0;
     u64 sum_flips = 0;
@@ -595,7 +1113,9 @@ static void* rate_thread(void* a) {
         u32 n = *(volatile u32*)(c + 4), ticks = *(volatile u32*)(c + 0x0C);
         float tick = *(volatile float*)(c + 0x08);
         u64 flips = d1_flip_count();
-        write_immediates(n, 1);  // the clock is set up again after loads
+        pthread_mutex_lock(&g_clk_m);  // not over a newer rate Game:Main is applying
+        write_immediates(clock_rate(), 1);  // the clock is set up again after loads
+        pthread_mutex_unlock(&g_clk_m);
         if (!rate || (n && n != rate && n == (u32)g_target)) rate = n;
         if (have && ticks >= last_ticks && n && (!g_clock_hooks_ok || !prev_n || n == prev_n)) {
             double tps = (ticks - last_ticks) / dt, game = tps * tick;
@@ -603,8 +1123,13 @@ static void* rate_thread(void* a) {
             sum_ticks += ticks - last_ticks; sum_game += (ticks - last_ticks) * tick; sum_t += dt;
             sum_flips += flips - last_flips;
             if (game < 0.97) slow_t += dt;
-            g_guard = g_decoupled ? 0 : g_set.fps_guard;
-            if (g_guard && tps >= 2) {  // the clock stands still in loading and menus
+            if (guard_mode() != mode) {  // switched in F10
+                mode = guard_mode();
+                ceiling = 0;
+                slow = good = 0;
+                if (mode != 2 && n != (u32)g_target && !atomic_load(&g_follow_on)) request_rate((u32)g_target);
+            }
+            if (mode == 1 && tps >= 2 && !atomic_load(&g_follow_on)) {  // the clock stands still in loading and menus
                 if (game < 0.97) {
                     good = 0;
                     if (++slow >= 3 && n > 30) {
@@ -635,6 +1160,14 @@ static void* rate_thread(void* a) {
             if (sum_t > 0 && sum_ticks > 0)
                 d1_log("[rate] last %.0f s: %.1f frames/s, the engine at %u ticks/s took %.1f a second, game time %.2fx real (%.0f s slower than real)",
                        sum_t, sum_flips / sum_t, n, sum_ticks / sum_t, sum_game / sum_t, slow_t);
+            unsigned by[3];
+            for (int i = 0; i < 3; i++) by[i] = atomic_exchange_explicit(&g_frames_by_ticks[i], 0, memory_order_relaxed);
+            if (by[0] | by[1] | by[2]) d1_log("[rate] frames with 0/1/2+ ticks: %u/%u/%u", by[0], by[1], by[2]);
+            unsigned pwaits = atomic_exchange_explicit(&g_pacer_waits, 0, memory_order_relaxed);
+            u64 pus = atomic_exchange_explicit(&g_pacer_us, 0, memory_order_relaxed);
+            unsigned plate = atomic_exchange_explicit(&g_pacer_late, 0, memory_order_relaxed);
+            if (pwaits)
+                d1_log("[pacer] %u sleeps, %.1f ms asleep, %u late wakeups", pwaits, pus / 1000.0, plate);
             sum_ticks = sum_game = sum_t = slow_t = 0;
             sum_flips = 0;
             log_at = t + 10;
@@ -654,15 +1187,21 @@ void d1_rate_boot(void) {
     }
     set_boot_rate(g_decoupled);
     if (!g_target) return;
-    if (g_decoupled) install_render_pacer();
-    g_guard = g_decoupled ? 0 : g_set.fps_guard;
+    if (g_decoupled) {
+        install_render_pacer();
+        install_pacer_sleep();
+        install_present_pacer();
+    }
     const char* cc = getenv("D1_CLOCK_CONTINUITY");
-    if (!g_decoupled && cc && *cc == '1') install_clock_continuity();
+    if (!g_decoupled && !(cc && *cc == '0')) install_clock_continuity();
+    if (!g_decoupled) install_clock_outputs();
+    if (!g_decoupled) d1_cloth_tick_boot();
     install_rules();
     write_immediates((u32)g_target, 0);
     if (g_imm_ok) d1_log("[rate] ground window: %d ticks", ticks_for(4, 30.0f / (float)g_target));
     d1_log("[rate] presenting %s; guard %s", d1_flip_immediate() ? "each frame as it arrives" : "on a 60 Hz timer",
-           g_decoupled ? "off (interpolation)" : g_guard ? "on (lowers the rate when the engine can't keep real time)" : "off");
+           g_decoupled ? "off (interpolation)" : guard_mode() == 2 ? "one tick a drawn frame under the limit (D1_FPS_GUARD=2, floor 30)" :
+           guard_mode() ? "on (lowers the rate when the engine can't keep real time)" : "off");
     pthread_t th;
     pthread_create(&th, NULL, rate_thread, NULL);
     pthread_detach(th);
@@ -671,9 +1210,13 @@ void d1_rate_boot(void) {
 // ---- live changes (the F10 panel) ----
 void d1_rate_stats(float* ticks, float* speed) { *ticks = g_stat_tps; *speed = g_stat_speed; }
 int d1_rate_sim(void) { return g_sim_rate ? g_sim_rate : g_target; }
+int d1_render_cap(void) {
+    return g_decoupled ? atomic_load_explicit(&g_render_fps, memory_order_relaxed) : 0;
+}
 int d1_rate_current(void) {
-    if (g_decoupled) return g_render_fps;
+    if (g_decoupled) return d1_render_cap();
     u32 pending = atomic_load_explicit(&g_pending_rate, memory_order_relaxed);
+    if (atomic_load(&g_follow_on) || atomic_load(&g_low)) return g_target;  // rule 2 keeps the player's limit
     if (pending) return (int)pending;
     u32 n = clock_rate();
     return n ? (int)n : g_target;
@@ -682,9 +1225,9 @@ void d1_rate_set(int n) {
     if (!g_target) return;
     if (g_decoupled) {
         if (n != 0 && (n < 30 || n > 240)) return;
-        g_render_fps = n;
-        if (g_render_period_slot)
-            __atomic_store_n(g_render_period_slot, render_period_for(n), __ATOMIC_RELEASE);
+        __atomic_store_n(&g_render_period, render_period_for(n), __ATOMIC_RELEASE);
+        atomic_store_explicit(&g_render_fps, n, memory_order_release);
+        if (atomic_load_explicit(&g_present_cadence, memory_order_relaxed)) publish_present_cadence(n);
         if (n > 0) d1_log("[rate] display cap %d FPS (simulation fixed at %d Hz)", n, g_sim_rate);
         else d1_log("[rate] display cap uncapped (simulation fixed at %d Hz)", g_sim_rate);
         return;
@@ -703,7 +1246,7 @@ void d1_rate_set(int n) {
     if (code_is(0x594A3B, oc60, 4)) d1_code_poke(EB + 0x594A3B, oc, 4);  // +0x08 is the same at 60, and right at any other rate
     g_target = n;
     g_sim_rate = n;
-    g_render_fps = n;
+    atomic_store_explicit(&g_render_fps, n, memory_order_release);
     request_rate((u32)n);
     d1_log("[rate] frame rate %d (from the F10 panel)", n);
 }

@@ -1,8 +1,9 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - the bug report's files and the Desktop (the portable parts are in d1l/report.h and d1l/diag.h and tested there).
 #include "bug_report.h"
+#include "d1l/folders.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -300,7 +301,7 @@ std::wstring gameFolderFromPathsJson() {
     if (file.empty()) {
         const std::wstring appdata = d1lw::envVar(L"APPDATA");
         if (appdata.empty()) return {};
-        file = appdata + L"\\d1reimagined\\paths.json";
+        file = d1l::userFolder(appdata) + L"\\paths.json";
     }
     d1l::Json j;
     std::string err;
@@ -392,7 +393,7 @@ d1l::Redaction thisPcRedaction() {
 std::wstring launcherLogFolder() {
     std::wstring base = d1lw::envVar(L"LOCALAPPDATA");
     if (base.empty()) base = d1lw::envVar(L"TEMP");
-    return base.empty() ? std::wstring() : base + L"\\d1reimagined";
+    return d1l::userFolder(base);
 }
 
 std::wstring previousLogPath(const std::wstring& launcherLog) {
@@ -433,7 +434,7 @@ std::vector<std::wstring> networkSetupLogFolders() {
     std::wstring config = d1lw::envVar(L"D1_PATHS_CONFIG");
     if (config.empty()) {
         const std::wstring appdata = d1lw::envVar(L"APPDATA");
-        if (!appdata.empty()) config = appdata + L"\\d1reimagined\\paths.json";
+        if (!appdata.empty()) config = d1l::userFolder(appdata) + L"\\paths.json";
     }
     d1l::Json j;
     std::string err;
@@ -622,6 +623,12 @@ std::wstring collect(const std::wstring& root, const std::string& releaseLabel, 
         const fs::path p = fs::path(launcherLogFolder()) / name;
         std::error_code ec;
         if (!launcherLogFolder().empty() && fs::is_regular_file(p, ec)) sources.push_back({"launcher/" + narrow(name), p, kLogMax});
+    }
+    // The mission sandbox's log (steps and errors, no game data).
+    if (!launcherLogFolder().empty()) {
+        const fs::path p = fs::path(launcherLogFolder()) / L"sandbox" / L"sandbox.log";
+        std::error_code ec;
+        if (fs::is_regular_file(p, ec)) sources.push_back({"launcher/sandbox.log", p, kLogMax});
     }
     // The newest mark file the emulator wrote (marks-<UTC yyyymmdd-hhmmss>.tsv, D1_MARK_FILE), when it is a plain file under 256 KiB.
     if (!launcherLogFolder().empty()) {

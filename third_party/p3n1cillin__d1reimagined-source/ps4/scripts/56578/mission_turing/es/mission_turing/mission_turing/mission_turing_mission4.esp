@@ -5,15 +5,21 @@
 #
 # Phase 4, chase_echo_checkpoint_mind_a_phase: the checkpoint of the chase. One objective, goto
 # the door charge (a volume with its own trigger), in the order one run of the live capture shows.
-# The checkpoint itself is not written.
+# The strike door of the mind bundle is created shut and that run opens it about 5 s after this
+# objective goes active, with nothing else the player did just before (capture; that the objective
+# is what opens it is inferred). The checkpoint itself is not written.
 
 mission_turing_goto_nav goto_door_charge
+encounter_handle bundle_5e50029c
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_5e50029c.close_strike_door()
     goto_door_charge.announce()
+    sleep(5)
+    bundle_5e50029c.open_strike_door()
     sleep_until(goto_door_charge.reached())
     goto_door_charge.finish()

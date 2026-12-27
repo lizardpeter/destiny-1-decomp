@@ -9,19 +9,34 @@
 # (bundle_4a0f2dd9, served on the entry to slice 16) first squads in the order one run of the live
 # capture shows them change (the Fallen dropship squad, then the left and right Taken snipers) are
 # placed as it starts and the objective waits for its trigger; they are not waited on (ours). The
-# phase's door controller object is not written.
+# phase's door controller object is created and ordered as one run of the live capture orders it.
 
 mission_elevator_goto_nav goto_ship_trigger_volume_objective
+object door_controller_object
 encounter_handle bundle_4a0f2dd9
+encounter_handle bundle_9d6d5f70
+encounter_handle bundle_1142d37d  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    door_controller_object.create()
+    door_controller_object.set_device_position(0)  # ours: at 0 before it is opened; the run shows it at 0 before
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     goto_ship_trigger_volume_objective.announce()
+    door_controller_object.set_device_position(1)  # one run of the live capture shows it as this objective changes
     bundle_4a0f2dd9.begin_start()
-    sleep_until(goto_ship_trigger_volume_objective.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(goto_ship_trigger_volume_objective.reached() or bundle_9d6d5f70.entered())
     goto_ship_trigger_volume_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(goto_ship_trigger_volume_objective.seq_is_done())
+    bundle_1142d37d.cdm_ele_010_020_dialogue_sequence.cue_start()
+    bundle_1142d37d.cdm_ele_010_020_dialogue_sequence.cue_stop()
+# end of recorded sequences

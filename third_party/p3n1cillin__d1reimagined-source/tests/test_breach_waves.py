@@ -136,6 +136,17 @@ class BreachWaves(unittest.TestCase):
         self.assertEqual(lines[1], '164 ^0xfc0e45a3/0x1d/108|300 0x4786c0e0 agr-bw-108.txt')
         self.assertEqual(len(lines), len(M.WAVES) + 1)
 
+    def test_no_schedule_moves_an_object_to_another_of_its_places(self):
+        # +4 of an object row is which of its places it appears at, not a stamp.
+        seen = 0
+        for path in (ROOT / 'ps4/fixtures/56578').rglob('*.txt'):
+            for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+                p = line.split()
+                if len(p) >= 7 and p[5].lower() == '0x808007d9':
+                    seen += 1
+                    self.assertEqual(p[6][8:16], '00000000', f'{path.name}: {p[0]} {p[1]} {p[2]}')
+        self.assertGreater(seen, 100)
+
 
 if __name__ == '__main__':
     unittest.main()

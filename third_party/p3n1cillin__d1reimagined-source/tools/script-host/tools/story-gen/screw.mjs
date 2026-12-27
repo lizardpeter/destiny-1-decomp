@@ -39,12 +39,12 @@ pf_goto_temple.finish()`,
       name: "screw_kill_phase01",
       region: "strength",
       short: "the temple's middle",
-      comment: `the middle of the temple (inferred from the number 01 and the phase's name). One objective, trigger_volume_objective (a volume with its own trigger): done when its trigger has fired (inferred; in game this wait would stall if the trigger never fires). The entrance bundle's mid squads (the trooper squad and the anchor) are placed as it starts (ours: inferred from their names).`,
+      comment: `the middle of the temple (inferred from the number 01 and the phase's name). One objective, trigger_volume_objective (a volume with its own trigger): done when its trigger has fired (inferred), or after 180 s (ours): its waypoint is outside the volume. The entrance bundle's mid squads (the trooper squad and the anchor) are placed as it starts (ours: inferred from their names).`,
       objectives: ["trigger_volume_objective"],
       encs: [ENTRY],
       body: `trigger_volume_objective.announce()
 ${ENTRY}.begin_mid()
-sleep_until(trigger_volume_objective.reached())
+sleep_until_timeout(trigger_volume_objective.reached(), 180)  # ours: the waypoint is outside this volume
 trigger_volume_objective.finish()`,
     },
     {

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 export type UpdatePhase = "checking" | "updating" | "failed" | "restarting" | "done";
@@ -31,6 +31,7 @@ export interface InfoState {
   status: string;
   news: string;
   teleport: boolean;  // D1_TELEPORT in the launcher settings (Test tools)
+  teleportKey: string;  // the test teleport's key (the Keys page)
   setup: string;          // the Setup button's text; "" outside a tester release (no Setup, Send report or Save report buttons)
   setupState: string;     // the Setup pill ("Setup needed", "Ready: our servers"...)
   setupNext: string;      // the Setup step Play runs first; "" when Play starts the game
@@ -98,13 +99,25 @@ export interface GameState extends GameSettings {
   saved: boolean;
   error: string;
 }
+// The Keys page: one key per action. `names` holds every key that can be bound, with its label; the host refuses any other.
+export interface KeyAction { id: string; label: string; key: string; defaultKey: string; shortcut: boolean }  // shortcut: the second group
+export interface KeysState {
+  actions: KeyAction[];
+  names: Record<string, string>;
+  pcLayout: boolean;    // the keys belong to the PC layout (Controls)
+  native: boolean;      // the game runs without the emulator, which has its own keys (F10 in the game)
+  saved: boolean;
+  error: string;
+}
 // The Servers page. Its actions apply at once; each is answered with this. It never carries the tester key, masked or not: only whether one is saved.
+export type GuardianServer = "this-pc" | "ours" | "test";  // whose Guardian starts over
 export interface ServersState {
   servers: "hosted" | "local";  // what Setup prepares and the older screens use; each Play on the home chooses its own
   thisPcWhy: string;    // why This PC cannot be chosen; "" when it can
   keySaved: boolean;    // a tester key is saved on this computer
   guardian: string;     // the Guardian's name on our servers; "" until there is one
   renameWhy: string;    // why the name cannot be changed now; "" when it can
+  resetWhy: string;     // why a Guardian cannot be started over now; "" when it can
   notice: string;       // what just worked
   error: string;        // what just did not
 }
@@ -136,6 +149,7 @@ export type HostMessage =
   | { type: "state/display"; payload: DisplayState }
   | { type: "state/controls"; payload: ControlsState }
   | { type: "state/game"; payload: GameState }
+  | { type: "state/keys"; payload: KeysState }
   | { type: "state/servers"; payload: ServersState }
   | { type: "state/friends"; payload: FriendsUpdate };
 
@@ -151,13 +165,16 @@ export type ClientAction =
   | { type: "settings/save-controls"; payload: ControlsSettings }
   | { type: "settings/get-game" }
   | { type: "settings/save-game"; payload: GameSettings }
+  | { type: "settings/get-keys" }
+  | { type: "settings/save-keys"; payload: { keys: Record<string, string> } }  // every action
   | { type: "settings/get-servers" }
   | { type: "settings/save-key"; payload: { key: string } }  // one way: the host checks and keeps it, and never sends it back
   | { type: "settings/set-servers"; payload: { servers: "hosted" | "local" } }
   | { type: "settings/rename-guardian"; payload: { name: string } }
-  | { type: "settings/start-over"; payload: { confirmed: true } }  // only after the page's own "are you sure"
+  | { type: "settings/start-over"; payload: { confirmed: true; server: GuardianServer } }  // only after the page's own "are you sure"
   | { type: "tools/teleport"; payload: { enabled: boolean } }
   | { type: "tools/open-items" }
+  | { type: "tools/open-sandbox" }
   | { type: "friends/action"; payload: { op: FriendsOp; name?: string } }
   | { type: "window/close" }
   | { type: "open/external"; payload: { target: "discord" | "logs-folder" | "data-folder" } };
@@ -200,7 +217,7 @@ export function parseHostMessage(value: unknown): HostMessage | null {
   }
   if (message.type === "state/info") {
     const languagesOk = payload.languages === undefined || (Array.isArray(payload.languages) && payload.languages.every((id) => LANGUAGES.some((l) => l.id === id)));
-    return validStrings(payload, infoStrings) && typeof payload.teleport === "boolean" && typeof payload.language === "number" && languagesOk ? { type: "state/info", payload: payload as unknown as InfoState } : null;
+    return validStrings(payload, infoStrings) && typeof payload.teleport === "boolean" && typeof payload.teleportKey === "string" && typeof payload.language === "number" && languagesOk ? { type: "state/info", payload: payload as unknown as InfoState } : null;
   }
   if (message.type === "state/display") {
     const whole = (["width", "height", "fps", "guard", "floorFps"] as const).every((field) => Number.isInteger(payload[field]));
@@ -221,8 +238,18 @@ export function parseHostMessage(value: unknown): HostMessage | null {
       (Array.isArray(payload.unsupported) && payload.unsupported.every((u) => (GAME_UNSUPPORTED as readonly unknown[]).includes(u)));
     return flags && known && typeof payload.error === "string" ? { type: "state/game", payload: payload as unknown as GameState } : null;
   }
+  if (message.type === "state/keys") {
+    const names = record(payload.names) ?? {};
+    const known = Object.values(names).every((n) => typeof n === "string");
+    const actions = known && Array.isArray(payload.actions) && payload.actions.length > 0 && payload.actions.every((item) => {
+      const a = record(item);
+      return a !== null && validStrings(a, ["id", "label", "key", "defaultKey"]) && Object.hasOwn(names, a.key as string) && Object.hasOwn(names, a.defaultKey as string);
+    });
+    const flags = (["pcLayout", "native", "saved"] as const).every((field) => typeof payload[field] === "boolean");
+    return actions && flags && typeof payload.error === "string" ? { type: "state/keys", payload: payload as unknown as KeysState } : null;
+  }
   if (message.type === "state/servers") {
-    return (payload.servers === "hosted" || payload.servers === "local") && typeof payload.keySaved === "boolean" && validStrings(payload, ["thisPcWhy", "guardian", "renameWhy", "notice", "error"])
+    return (payload.servers === "hosted" || payload.servers === "local") && typeof payload.keySaved === "boolean" && validStrings(payload, ["thisPcWhy", "guardian", "renameWhy", "resetWhy", "notice", "error"])
       ? { type: "state/servers", payload: payload as unknown as ServersState }
       : null;
   }

@@ -24,4 +24,5 @@ script main():
     generic_objective_crypt.announce()
     enc_crypt_reliquary.begin_boss()
     sleep_until(enc_crypt_reliquary.boss_dead())
+    enc_crypt_reliquary.lights_out()
     generic_objective_crypt.finish()

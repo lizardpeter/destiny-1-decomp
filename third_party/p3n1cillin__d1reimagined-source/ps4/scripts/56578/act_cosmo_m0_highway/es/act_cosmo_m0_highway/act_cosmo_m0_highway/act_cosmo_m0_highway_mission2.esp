@@ -14,6 +14,7 @@
 
 act_cosmo_m0_highway_goto_nav obj_m0_phase00_m1
 encounter_handle bundle_ecf574b5
+encounter_handle bundle_fc0e45a3
 trigger_volume tv_ab
 player_trigger pt_ab bind(tv_ab)
 trigger_volume tv_ab_1
@@ -26,5 +27,6 @@ script complete(): pass
 script main():
     obj_m0_phase00_m1.announce()
     bundle_ecf574b5.arm_pigeons()
-    sleep_until(obj_m0_phase00_m1.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(obj_m0_phase00_m1.reached() or bundle_fc0e45a3.entered())
     obj_m0_phase00_m1.finish()

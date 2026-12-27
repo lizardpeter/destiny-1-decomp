@@ -39,19 +39,25 @@ its values are test targets, not constants, and no timing is taken from it (phas
 
 **The phase order is `capture` for the three middle phases; the first and the last are inferred.** The type-60 rows are the breech, hold, deck and defend phases and the outro. The breech phase (`infiltrate_breech_phase`) is placed first from its name and ends at once (it holds the start); the outro phase (`phase_toaster_outro`) is placed last and completes the activity by our choice.
 
-**The squads are the ones one run of the live capture shows change; which phase and objective each belongs to is ours.** The hold's squads in four steps in the order that run shows them after slice 96 is entered; the deck's squads in eleven steps in that order after slice 88 is entered (the guards and intruders, the Taken ultra, the three waves with the first Hive wave's summon). The squads are placed one step at a time, each once the one before is dead (ours). Public-instance content that the same slices serve is not part of the mission script and is not written.
+**The squads are the ones one run of the live capture shows change; which phase and objective each belongs to is ours.** The hold's squads in four steps in the order that run shows them after slice 96 is entered; the deck's squads in eleven steps in that order after slice 88 is entered (the guards and intruders, the Taken ultra, the three waves with the first Hive wave's summon). The squads are placed one step at a time, each once the one before is dead (ours). Public-instance content that the same slices serve is not part of the mission script and is not written, but for the landing zone device.
+
+**The doors are ordered as one run of the live capture orders them** (the command and hull doors' moment is inferred). Closing orders on anything that blocks the way are not written, so that nobody is shut out. They are device rows (type 22), sent only with `D1_AH_SCRIPTS_DEVICE_ROWS=1`.
 
 **No community source was consulted.** Every flow below is read from row names and is labelled ours or inferred.
 
 ## Bundle names
 
-Every group id of the export is the FNV-1 of a file name. The phase bundle is the world's own name; no name was found for the two encounter bundles of the visited slices, so each is a file named for its group id. The dialogue and trigger bundle (`0x24360d4c`, whose triggers that run shows change: hold, deck, hold-to-deck and door-alarm) and the other slices' bundles are not written.
+Every group id of the export is the FNV-1 of a file name. The phase bundle is the world's own name; no name was found for the other bundles written, so each is a file named for its group id. The dialogue and trigger bundle (`0x24360d4c`, whose triggers that run shows change: hold, deck, hold-to-deck and door-alarm) and the other slices' bundles are not written.
 
 | Bundle | Group id | What it holds |
 |---|---|---|
 | `mission_toaster` | `0x6e899d7c` | the phase rows (type 60), their objectives, triggers and volumes (50 rows) |
 | `bundle_438dbb7b` | `0x438dbb7b` | the hold: the guards, the Hive minions and anchors, the officers (114 rows) |
 | `bundle_14ea3af7` | `0x14ea3af7` | the deck: the guards, the intruders, the Taken ultra, the three waves (138 rows) |
+| `bundle_4e8d6ed0` | `0x4e8d6ed0` | public content of slice 8; the landing zone device alone (724 rows) |
+| `bundle_6c4aec54` | `0x6c4aec54` | the stern door device (6 rows) |
+| `bundle_02a9932b` | `0x02a9932b` | the breech, bay, hangar and deck doors (28 rows) |
+| `bundle_f5e6b957` | `0xf5e6b957` | the command and hull doors (13 rows) |
 
 The regions `breech` 8, `hold` 96 and `deck` 88 each equal the region hash of that slice set.
 
@@ -105,13 +111,32 @@ D1_BUNDLES_DIR=<content export> node tools/story-gen/gen.mjs        # regenerate
 
 The compile tests need only BullShcript; the replays skip, saying so, without `D1_BUNDLES_DIR`.
 
+## Waypoints
+
+Where an objective has no navigation point row of its own, the phase scripts set its waypoint from another point row of
+the phase, as listed in `tools/script-host/tools/strike-gen/markers.mjs` (the live capture's, or ours by analogy). Those
+rows are written, whatever the text above says of nav and action points.
+
+## A fight already left behind (ours)
+
+Ours: in phase 2 a wait on a fight, console or flag of an area also ends once every player has been in a later area, one the mission has not used before: the area's own scripts stop running when no player is left there, so the wait could never end. In a fireteam the fight goes on while one player has not been further, and its area's scripts keep running. A squad left behind is not removed. Not covered: bosses, hard-wipe rooms, ways the script itself keeps shut. Offline results only: nothing here says how it plays in game.
+
+## Opening orders taken from a recording of the original
+
+Written by `tools/script-host/tools/strike-gen/recorded.mjs`. This replaces anything above that calls these rows not written. The
+rows and their opening are recorded; the phase or step they are given in is ours. None is closed again: a door the original shuts
+again later stays open, as an open door blocks nothing. Recorded rows that are not ordered, and why: `recorded_data.mjs`
+(`LEFT_OUT`). In all worlds: 90 rows are written this way, in 35 worlds; of 1038 recorded rows, 447 are ordered by a script and 591 are left out.
+
+- start of `infiltrate_breech_phase`: `cabal_screen_a`, `cabal_screen_b`, `hive_console_a`, `hive_console_b`
+
 ## The wait on a squad (ours)
 
 **Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `mission_toaster_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
-- A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap.
+- A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap of its own, but the wait on every ordinary squad (never a boss, a tank or a named mini-boss, nor a one-member squad of a last fight that was reported alive) also goes on once nothing in the fight of its script has changed for 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party is in the area with nobody down, also when the squad was never reported alive; so a stuck or unreachable enemy cannot hold the mission, and a fight left alone for that long goes on too (ours).
 - A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `mission_toaster: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. No squad is carried on until the client has reported at least one squad alive in this world (`reports_flowing()`); until then every wait holds and one line per 60 s says "no squad report from the game yet in this world: waits hold".
-- Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).
-- Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk or cloud; a name with pike, tank, cyclops, minion or anchor never is, nor is a boss that is not a skiff). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
+- Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end unless it is written as squads_spent() (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (a last wait written as squads_spent() is not one of these) (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).
+- Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk, cloud or harvester; a name with pike, tank, cyclops, minion or anchor never is (bar a harvester), nor is a boss that is not a skiff; a name with cloud always is). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
 - Open, not seen: a squad re-placed after a hard wipe at the same count may not be re-reported by the client; a never-carried squad would then hold.
 - Open, not changed: footage of the original shows a mission-end countdown of about 30 s after the complete banner (one observation); ours waits 3 s before set_activity_complete().
-- Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss and transport rules and the carry-on itself are open values of ours. No clock completes a mission or an objective. A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.
+- Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss and transport rules and the carry-on itself are open values of ours. No clock ends a fight in which something still happens; the 180 s idle release above is the one time limit on a squad. A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.

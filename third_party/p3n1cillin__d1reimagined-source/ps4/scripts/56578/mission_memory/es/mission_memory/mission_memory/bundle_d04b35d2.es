@@ -208,6 +208,156 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_memory: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_22.pending() or cw_23.pending():
+            if idle_after([sq_captain_boss_fake, sq_servitors, sq_sniper_near1, sq_sniper_near2, sq_sniper_far1, sq_sniper_far2, sq_fodder_near1, sq_fodder_near2, sq_fodder_far1, sq_fodder_far2, sq_bouncer_near, sq_bouncer_far, sq_pipe_hoppers, sq_fodder_near3, sq_fodder_far3, sq_fodder_far4, sq_fodder_far5, sq_pipe_shanks, sq_servitor_catwalk, sq_servitor_final, sq_captain_boss], []) > 0:
+                cw_0.give_up("sq_captain_boss_fake", sq_captain_boss_fake, true)
+                cw_1.give_up("sq_servitors", sq_servitors, true)
+                cw_2.give_up("sq_sniper_near1", sq_sniper_near1, true)
+                cw_3.give_up("sq_sniper_near2", sq_sniper_near2, true)
+                cw_4.give_up("sq_sniper_far1", sq_sniper_far1, true)
+                cw_5.give_up("sq_sniper_far2", sq_sniper_far2, true)
+                cw_6.give_up("sq_fodder_near1", sq_fodder_near1, true)
+                cw_7.give_up("sq_fodder_near2", sq_fodder_near2, true)
+                cw_8.give_up("sq_fodder_far1", sq_fodder_far1, true)
+                cw_9.give_up("sq_fodder_far2", sq_fodder_far2, true)
+                cw_10.give_up("sq_bouncer_near", sq_bouncer_near, true)
+                cw_11.give_up("sq_bouncer_far", sq_bouncer_far, true)
+                cw_12.give_up("sq_pipe_hoppers", sq_pipe_hoppers, true)
+                cw_15.give_up("sq_fodder_near3", sq_fodder_near3, true)
+                cw_16.give_up("sq_fodder_far3", sq_fodder_far3, true)
+                cw_17.give_up("sq_fodder_far4", sq_fodder_far4, true)
+                cw_18.give_up("sq_fodder_far5", sq_fodder_far5, true)
+                cw_19.give_up("sq_pipe_shanks", sq_pipe_shanks, false)
+                cw_22.give_up("sq_servitor_catwalk", sq_servitor_catwalk, true)
+                cw_23.give_up("sq_servitor_final", sq_servitor_final, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_captain_boss_fake:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_servitors:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper_near1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper_near2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper_far1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper_far2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_fodder_near1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_fodder_near2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_fodder_far1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_fodder_far2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bouncer_near:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bouncer_far:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_pipe_hoppers:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_fodder_near3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_fodder_far3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_fodder_far4:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_fodder_far5:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_servitor_catwalk:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_servitor_final:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_captain_boss:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_captain_boss_fake:
+        return cw_0.still_for()
+    if sq == sq_servitors:
+        return cw_1.still_for()
+    if sq == sq_sniper_near1:
+        return cw_2.still_for()
+    if sq == sq_sniper_near2:
+        return cw_3.still_for()
+    if sq == sq_sniper_far1:
+        return cw_4.still_for()
+    if sq == sq_sniper_far2:
+        return cw_5.still_for()
+    if sq == sq_fodder_near1:
+        return cw_6.still_for()
+    if sq == sq_fodder_near2:
+        return cw_7.still_for()
+    if sq == sq_fodder_far1:
+        return cw_8.still_for()
+    if sq == sq_fodder_far2:
+        return cw_9.still_for()
+    if sq == sq_bouncer_near:
+        return cw_10.still_for()
+    if sq == sq_bouncer_far:
+        return cw_11.still_for()
+    if sq == sq_pipe_hoppers:
+        return cw_12.still_for()
+    if sq == sq_fodder_near3:
+        return cw_15.still_for()
+    if sq == sq_fodder_far3:
+        return cw_16.still_for()
+    if sq == sq_fodder_far4:
+        return cw_17.still_for()
+    if sq == sq_fodder_far5:
+        return cw_18.still_for()
+    if sq == sq_pipe_shanks:
+        return cw_19.still_for()
+    if sq == sq_servitor_catwalk:
+        return cw_22.still_for()
+    if sq == sq_servitor_final:
+        return cw_23.still_for()
+    if sq == sq_captain_boss:
+        return cw_24.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -286,3 +436,7 @@ script sc_ambush():
 
 def ambush_cleared():
     return ambush_done
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_captain_boss_fake.area_passed()

@@ -17,6 +17,7 @@ trigger_volume _trigger_volume
 player_trigger _player_trigger bind(_trigger_volume)
 nav_point _nav_point
 
+bool seq_done = false  # recorded sequences
 def announce():
     _incoming_sequence.start()
     _player_objective.set_incoming()
@@ -30,7 +31,13 @@ def reached():
 
 def finish():
     _player_objective.set_complete()
+    seq_done = true  # recorded sequences
     _player_objective.nav_point_clear()
     _completion_sequence.start()
     sleep_until_timeout(_completion_sequence.is_done(), 15)  # open value (see mars_portal_3_com01_objective.esu)
     _player_objective.clear()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+def seq_is_done():
+    return seq_done
+# end of recorded sequences

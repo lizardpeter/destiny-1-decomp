@@ -10,6 +10,8 @@
 // read from D1_SCRIPTS_DIR at run time and nothing derived from them is
 // written to disk or to this repository. Only names and counts leave here.
 
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { join, sep } from "node:path";
 import {
   BINDER_EXTRA_ROWS,
   BINDER_PLAYER_ROWS,
@@ -36,7 +38,29 @@ export function scriptsDirFromEnv(env = process.env, activity = undefined) {
       }
     }
   }
+  // A main folder that holds a folder per world (ps4/scripts/56578): only the activity's own. Two worlds may script the
+  // same bundle (the Cosmodrome's patrol and Restoration do), and in one set only one of the two scripts would run.
+  const own = activity && env.D1_SCRIPTS_DIR && join(env.D1_SCRIPTS_DIR, activity);
+  if (own && existsSync(join(own, "es"))) return own;
   return env.D1_SCRIPTS_DIR || undefined;
+}
+
+// D1_SCRIPTS_MOD=<the folder of a mod the sandbox exported> (your own local or self-hosted server; hosted shared sets
+// force it empty, ps4/hosting/d1-render-env): for a world the mod holds, its missions/<world> folder replaces the
+// world's scripts. { dir }, or { problem } when the mod cannot be used, or undefined when it says nothing here.
+export function modScripts(activity, env = process.env) {
+  const mod = env.D1_SCRIPTS_MOD?.trim();
+  if (!mod || !activity) return undefined;
+  try {
+    const { missions } = JSON.parse(readFileSync(join(mod, "mod.json"), "utf8"));
+    if (!missions.some((m) => m.world === activity)) return undefined;
+    if (!/^[a-z0-9_]+$/i.test(activity)) return { problem: `${activity} is not a world name` };
+    const dir = join(mod, "missions", activity);
+    if (!realpathSync(join(dir, "es")).startsWith(realpathSync(mod) + sep)) return { problem: `its scripts for ${activity} lie outside it` };
+    return { dir };
+  } catch (error) {
+    return { problem: error.code === "ENOENT" ? `${error.path} is missing` : error.message };
+  }
 }
 
 // A compiled script folder. `files` are BullShcript ScriptFiles (or any

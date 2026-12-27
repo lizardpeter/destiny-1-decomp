@@ -236,6 +236,185 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_microwave: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_21.pending() or cw_22.pending() or cw_25.pending() or cw_26.pending() or cw_27.pending():
+            if idle_after([encounter_c_shadow_squad, encounter_c_centurion_squad, encounter_c_wizard_squads[0], encounter_c_wizard_squads[1], encounter_c_psion_squads[0], encounter_c_psion_squads[1], encounter_d_primary_squads[0], encounter_d_primary_squads[1], encounter_d_primary_squads[2], encounter_d_primary_squads[3], encounter_d_secondary_squads[0], encounter_d_secondary_squads[1], encounter_d_secondary_squads[2], encounter_d_anchor_squads[0], encounter_d_anchor_squads[1], boss_wave_1_squads[0], boss_wave_1_squads[1], boss_wave_2_squads[0], boss_wave_2_squads[1], boss_wave_2_squads[2], boss_quest_squad, boss_wave_3_squads[0], boss_wave_3_squads[1], boss_squad, boss_shadow_squad, boss_minion_squads[0], boss_minion_squads[1], boss_minion_squads[2]], []) > 0:
+                cw_0.give_up("encounter_c_shadow_squad", encounter_c_shadow_squad, true)
+                cw_1.give_up("encounter_c_centurion_squad", encounter_c_centurion_squad, true)
+                cw_2.give_up("encounter_c_wizard_squads[0]", encounter_c_wizard_squads[0], true)
+                cw_3.give_up("encounter_c_wizard_squads[1]", encounter_c_wizard_squads[1], true)
+                cw_4.give_up("encounter_c_psion_squads[0]", encounter_c_psion_squads[0], false)
+                cw_5.give_up("encounter_c_psion_squads[1]", encounter_c_psion_squads[1], true)
+                cw_6.give_up("encounter_d_primary_squads[0]", encounter_d_primary_squads[0], true)
+                cw_7.give_up("encounter_d_primary_squads[1]", encounter_d_primary_squads[1], true)
+                cw_8.give_up("encounter_d_primary_squads[2]", encounter_d_primary_squads[2], true)
+                cw_9.give_up("encounter_d_primary_squads[3]", encounter_d_primary_squads[3], true)
+                cw_10.give_up("encounter_d_secondary_squads[0]", encounter_d_secondary_squads[0], true)
+                cw_11.give_up("encounter_d_secondary_squads[1]", encounter_d_secondary_squads[1], true)
+                cw_12.give_up("encounter_d_secondary_squads[2]", encounter_d_secondary_squads[2], true)
+                cw_13.give_up("encounter_d_anchor_squads[0]", encounter_d_anchor_squads[0], true)
+                cw_14.give_up("encounter_d_anchor_squads[1]", encounter_d_anchor_squads[1], true)
+                cw_15.give_up("boss_wave_1_squads[0]", boss_wave_1_squads[0], false)
+                cw_16.give_up("boss_wave_1_squads[1]", boss_wave_1_squads[1], false)
+                cw_17.give_up("boss_wave_2_squads[0]", boss_wave_2_squads[0], true)
+                cw_18.give_up("boss_wave_2_squads[1]", boss_wave_2_squads[1], true)
+                cw_19.give_up("boss_wave_2_squads[2]", boss_wave_2_squads[2], true)
+                cw_21.give_up("boss_wave_3_squads[0]", boss_wave_3_squads[0], true)
+                cw_22.give_up("boss_wave_3_squads[1]", boss_wave_3_squads[1], true)
+                cw_25.give_up("boss_minion_squads[0]", boss_minion_squads[0], true)
+                cw_26.give_up("boss_minion_squads[1]", boss_minion_squads[1], true)
+                cw_27.give_up("boss_minion_squads[2]", boss_minion_squads[2], true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == encounter_c_shadow_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_c_centurion_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_c_wizard_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_c_wizard_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_c_psion_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_d_primary_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_d_primary_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_d_primary_squads[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_d_primary_squads[3]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_d_secondary_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_d_secondary_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_d_secondary_squads[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_d_anchor_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == encounter_d_anchor_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_wave_2_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_wave_2_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_wave_2_squads[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_quest_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_wave_3_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_wave_3_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_shadow_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_minion_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_minion_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_minion_squads[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == encounter_c_shadow_squad:
+        return cw_0.still_for()
+    if sq == encounter_c_centurion_squad:
+        return cw_1.still_for()
+    if sq == encounter_c_wizard_squads[0]:
+        return cw_2.still_for()
+    if sq == encounter_c_wizard_squads[1]:
+        return cw_3.still_for()
+    if sq == encounter_c_psion_squads[0]:
+        return cw_4.still_for()
+    if sq == encounter_c_psion_squads[1]:
+        return cw_5.still_for()
+    if sq == encounter_d_primary_squads[0]:
+        return cw_6.still_for()
+    if sq == encounter_d_primary_squads[1]:
+        return cw_7.still_for()
+    if sq == encounter_d_primary_squads[2]:
+        return cw_8.still_for()
+    if sq == encounter_d_primary_squads[3]:
+        return cw_9.still_for()
+    if sq == encounter_d_secondary_squads[0]:
+        return cw_10.still_for()
+    if sq == encounter_d_secondary_squads[1]:
+        return cw_11.still_for()
+    if sq == encounter_d_secondary_squads[2]:
+        return cw_12.still_for()
+    if sq == encounter_d_anchor_squads[0]:
+        return cw_13.still_for()
+    if sq == encounter_d_anchor_squads[1]:
+        return cw_14.still_for()
+    if sq == boss_wave_1_squads[0]:
+        return cw_15.still_for()
+    if sq == boss_wave_1_squads[1]:
+        return cw_16.still_for()
+    if sq == boss_wave_2_squads[0]:
+        return cw_17.still_for()
+    if sq == boss_wave_2_squads[1]:
+        return cw_18.still_for()
+    if sq == boss_wave_2_squads[2]:
+        return cw_19.still_for()
+    if sq == boss_quest_squad:
+        return cw_20.still_for()
+    if sq == boss_wave_3_squads[0]:
+        return cw_21.still_for()
+    if sq == boss_wave_3_squads[1]:
+        return cw_22.still_for()
+    if sq == boss_squad:
+        return cw_23.still_for()
+    if sq == boss_shadow_squad:
+        return cw_24.still_for()
+    if sq == boss_minion_squads[0]:
+        return cw_25.still_for()
+    if sq == boss_minion_squads[1]:
+        return cw_26.still_for()
+    if sq == boss_minion_squads[2]:
+        return cw_27.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -293,6 +472,7 @@ def begin_c():
     sc_c.wake()
 
 script sc_c():
+    taken_fx_object.snap_device_position(0.9)
     taken_fx_object.create()
     encounter_c_trigger.reset()
     sleep_until(encounter_c_trigger.is_triggered())
@@ -346,6 +526,10 @@ script sc_boss():
     sleep_until(squads_dead([boss_quest_squad], [boss_wave_3_squads]))
     sleep_until(squads_dead([boss_squad, boss_shadow_squad], [boss_minion_squads]))
     boss_done = true
+    end_fx()  # one recording: as the boss objective ends
 
 def boss_cleared():
     return boss_done
+
+def end_fx():
+    taken_fx_object.set_device_position(0)  # one recording

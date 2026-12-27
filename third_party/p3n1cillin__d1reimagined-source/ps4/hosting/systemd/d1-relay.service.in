@@ -17,7 +17,7 @@ Environment=D1R_MAX_SETS=5
 Environment=RUST_LOG=info
 ExecStart=@RELAY_BIN@ server --listen 127.0.0.1:8475 --keys @KEYS_FILE@ \
   --launch-cmd "sudo @SLOTS_DIR@/d1-slot start" --stop-cmd "sudo @SLOTS_DIR@/d1-slot stop" \
-  --max-sets ${D1R_MAX_SETS} --ready-timeout 300 --idle-stop 120 --store-root @STORE_ROOT@ --log-root @LOG_ROOT@ \
+  --max-sets ${D1R_MAX_SETS} --ready-timeout 300 --idle-stop 120 --store-root @STORE_ROOT@ --log-root @LOG_ROOT@ --seat-dir @ENV_DIR@ \
   --admin-listen 127.0.0.1:7001 --admin-token-file @ADMIN_TOKEN_FILE@ \
   --session-map @SESSION_MAP@ --activities @SLOTS_DIR@/activities.allow@ITEMS_ARGS@
 # Second line of defence after BindsTo in d1set@.service.d/relay.conf: no set outlives the relay.

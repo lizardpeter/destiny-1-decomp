@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { loadWorld, Bundle, L, HDR, OUT, write, wrapComment } from "./lib.mjs";
-import { esus, root, mission, encounter } from "./common.mjs";
+import { esus, root, mission, encounter, deviceOrders } from "./common.mjs";
 const BS = String.fromCharCode(92);
 const W = "strike_kingpin";
 const world = loadWorld(W);
@@ -31,6 +31,13 @@ def used():
     return _use.is_active()
 `);
 
+write(`${OUT}/${W}/es/${W}/${W}_lock.esu`, HDR + `#
+# es${BS}${W}${BS}${W}_lock.esu
+#
+` + wrapComment(`A lock of the wormway's door (rows lock[0..2].lock_device in the wormway bundle). Only its device is declared: the lock's objects, key and interaction are not written. Our name for the class.`) + `
+device lock_device
+`);
+
 { // lower citadel
   const B = new Bundle(world, 0x6795a4ee);
   const landing = B.sq("sq_landing");
@@ -58,8 +65,8 @@ def fight_cleared():
   const entrance = B.sq("sq_entrance_anchor", "sq_entrance_shadow_thrall", "sq_entrance_side.[01].", "sq_entrance_forward.[01].");
   const center = B.sq("sq_center", "sq_center_door", "sq_accelerator.[01].", "sq_sneaky_sniper.[01].", "sq_ramp.[01].");
   const reactor = B.sq("sq_reactor_revenant", "sq_reactor_ripper", "sq_reactor_necromancer.[01].", "sq_reactor_shadow_thrall.[01].");
-  for (const t of ["pt_enter", "pt_center", "pt_center_reactor"]) B.one(t);
-  encounter(W, "strike_kingpin_wisdom", `"strike_kingpin_wisdom"`, `The Hall of Wisdom: the encounter of goto_wisdom, in the bundle strike_kingpin_wisdom (group id 0xfd4a8ee2, slice set 104, region wisdom). The entrance squads at the entrance volume (pt_enter), the centre, accelerator, sniper and ramp squads at the centre volume (pt_center), and the reactor squads at the reactor volume (pt_center_reactor). Only the Taken squads are placed; the bundle holds a Hive twin of each (sq_reactor_hive_*, sq_entrance_hive_*, sq_hive_center and so on) and a second objective for it (obj_hive_wisdom), which of the two the strike plays is open. Authored from the row names; the order of the squads is ours. Not written: the twenty-four blight polyp prefabs, the accelerator monitor and volume (pm_accelerator, tv_accelerator), the kill volumes and the Taken effect object.`,
+  for (const t of ["pt_enter", "pt_center", "pt_center_reactor", "d_reactor_door"]) B.one(t);
+  encounter(W, "strike_kingpin_wisdom", `"strike_kingpin_wisdom"`, `The Hall of Wisdom: the encounter of goto_wisdom, in the bundle strike_kingpin_wisdom (group id 0xfd4a8ee2, slice set 104, region wisdom). The entrance squads at the entrance volume (pt_enter), the centre, accelerator, sniper and ramp squads at the centre volume (pt_center), and the reactor squads at the reactor volume (pt_center_reactor). Only the Taken squads are placed; the bundle holds a Hive twin of each (sq_reactor_hive_*, sq_entrance_hive_*, sq_hive_center and so on) and a second objective for it (obj_hive_wisdom), which of the two the strike plays is open. Authored from the row names; the order of the squads is ours. Not written: the twenty-four blight polyp prefabs, the accelerator monitor and volume (pm_accelerator, tv_accelerator), the kill volumes and the Taken effect object. The reactor door is ordered open as the lower citadel phase starts, as one run of the live capture has it.`,
     B.decls().replace(/^/, "bool fight_done = false\n"), `
 def begin_fight():
     sc_fight.wake()
@@ -75,7 +82,8 @@ script sc_fight():
 
 def fight_cleared():
     return fight_done
-`);
+
+${deviceOrders({ open_reactor_door: [["d_reactor_door", 1]] })}`);
 }
 { // wormway
   const B = new Bundle(world, 0xa773c623);
@@ -94,8 +102,11 @@ def fight_cleared():
   const boss = B.sq("sq_boss");
   const knight = B.pick(2, "sq_boss__knight")[0];
   B.one("pt_boss_intro");
-  encounter(W, "strike_kingpin_wormway", `"strike_kingpin_wormway"`, `The wormway: the encounter of scan_wormway and locked_wormway, in the bundle strike_kingpin_wormway (group id 0xa773c623, slice set 112, region wormway). The thrall waves (the six thralls, the eight floor thralls and eight ceiling thralls), the exploders and the door ogre, the six upper anchors and the four shriekers, the Cabal drop, phalanx and gladiator squads with the upper, floor and psion squads, the goliath tank and the two harvesters, and the knight boss at the boss volume (pt_boss_intro). The objectives of the bundle are obj_wormway, obj_cabal and obj_taken, which are the phases' first three rounds here; which squad answers which objective, and putting the boss in the locked_wormway phase, are ours. Not written: the cheese guards (sq_harvester_cheese, sq_cabal_cheese, sq_cheese_gladiator, which read as protection against skipping the fight), the eight Taken polyp squads and the blight prefabs, the floor and ceiling thrall spawn machines, the cabal turret and doodad prefabs, the locks and keys, the monitors and the kill volume.`,
-    B.decls().replace(/^/, "bool floor_done = false\nbool scan_done = false\nbool cabal_done = false\nbool goliath_done = false\nbool boss_done = false\n"), `
+  const doorLocks = [0, 1, 2, 3].map((i) => `d_door_lock[${i}]`);
+  for (const d of ["d_outer_door", "d_inner_door", ...doorLocks]) B.one(d);
+  const locksAt = (position) => [0, 1, 2].map((i) => [`lock[${i}].lock_device`, position]);
+  encounter(W, "strike_kingpin_wormway", `"strike_kingpin_wormway"`, `The wormway: the encounter of scan_wormway and locked_wormway, in the bundle strike_kingpin_wormway (group id 0xa773c623, slice set 112, region wormway). The thrall waves (the six thralls, the eight floor thralls and eight ceiling thralls), the exploders and the door ogre, the six upper anchors and the four shriekers, the Cabal drop, phalanx and gladiator squads with the upper, floor and psion squads, the goliath tank and the two harvesters, and the knight boss at the boss volume (pt_boss_intro). The objectives of the bundle are obj_wormway, obj_cabal and obj_taken, which are the phases' first three rounds here; which squad answers which objective, and putting the boss in the locked_wormway phase, are ours. Not written: the cheese guards (sq_harvester_cheese, sq_cabal_cheese, sq_cheese_gladiator, which read as protection against skipping the fight), the eight Taken polyp squads and the blight prefabs, the floor and ceiling thrall spawn machines, the cabal turret and doodad prefabs, the locks and keys, the monitors and the kill volume. The doors and the lock devices are ordered at the moments one run of the live capture has them: the outer door and the lock doors as the strike starts, the locks' devices at 0.1 and the last three lock doors open as the scan objective is shown, the inner door shut as the strike starts and open as the beacon and scan phase starts (inferred: the capture opens it during the scan, and the earliest moment shuts nobody out). The capture opens each lock's device to 1 as the party uses that lock; the locks are not written here, so all three go to 1 when our scan is done (inferred). One run of the live capture shuts the inner door again as the party leaves, and opens it two seconds later; the shutting is not written, so that nobody is shut out.`,
+    B.decls().replace(/^/, "bool floor_done = false\nbool scan_done = false\nbool cabal_done = false\nbool goliath_done = false\nbool boss_done = false\n") + "static_array<strike_kingpin_lock, 3> lock\n", `
 def begin_floor():
     sc_floor.wake()
 
@@ -156,7 +167,13 @@ script sc_boss():
 
 def boss_dead():
     return boss_done
-`, { waitFall: true });
+
+${deviceOrders({
+  open_start: [["d_outer_door", 1], [doorLocks[0], 1], ...doorLocks.slice(1).map((d) => [d, 0.1]), ["d_inner_door", 0]],
+  start_scan: [...locksAt(0.1), ...doorLocks.slice(1).map((d) => [d, 1])],
+  open_locks: locksAt(1),
+  open_inner: [["d_inner_door", 1]],
+})}`, { waitFall: true });
 }
 { // reactor
   const B = new Bundle(world, 0x41a5545b);
@@ -168,7 +185,9 @@ def boss_dead():
   const boss = B.sq("sq_kingpin_boss");
   const knight = B.pick(2, "sq_kingpin_boss__knight")[0];
   B.one("pt_enter_bubble");
-  encounter(W, "strike_kingpin_reactor", `"strike_kingpin_reactor"`, `The reactor: the encounter of outer_reactor and boss_reactor, in the bundle strike_kingpin_reactor (group id 0x41a5545b, slice set 72, region reactor). The outer beasts and rings at the bubble volume (pt_enter_bubble) and the trolls after them (the goop trigger pt_outer_goop has no volume row and is not used), the worshipers, the boss's skivers and the boss (sq_kingpin_boss, with its knight actor). Authored from the row names (the bundle's objectives are obj_reactor and the miasma prefab's obj_blights); which squads belong to the destroy-the-blight objective and which to the boss is ours. Not written: the miasma prefab (about a hundred rows: its squads, its blight floors, fences and status volumes), the initial and outer blight prefabs, the six capacitor monitors and volumes, the encounter starter, the ammo crates, the kill volumes and the Taken effect object.`,
+  const capacitors = ["d_capacitor[0]", "d_capacitor[1]"];
+  for (const d of ["d_darkness_door", "d_centerpiece", ...capacitors]) B.one(d);
+  encounter(W, "strike_kingpin_reactor", `"strike_kingpin_reactor"`, `The reactor: the encounter of outer_reactor and boss_reactor, in the bundle strike_kingpin_reactor (group id 0x41a5545b, slice set 72, region reactor). The outer beasts and rings at the bubble volume (pt_enter_bubble) and the trolls after them (the goop trigger pt_outer_goop has no volume row and is not used), the worshipers, the boss's skivers and the boss (sq_kingpin_boss, with its knight actor). Authored from the row names (the bundle's objectives are obj_reactor and the miasma prefab's obj_blights); which squads belong to the destroy-the-blight objective and which to the boss is ours. Not written: the miasma prefab (about a hundred rows: its squads, its blight floors, fences and status volumes), the initial and outer blight prefabs, the six capacitor monitors and volumes, the encounter starter, the ammo crates, the kill volumes and the Taken effect object. The darkness door, the centrepiece and the two capacitor devices are ordered at the moments one run of the live capture has them: at rest on the way to the boss, the door open and the capacitors at 0.75 as the blight objective is shown, and the centrepiece to 1 after the boss (inferred: nothing the capture shows starts it).`,
     B.decls().replace(/^/, "bool outer_done = false\nbool blight_done = false\nbool boss_done = false\n"), `
 def begin_outer():
     sc_outer.wake()
@@ -204,7 +223,12 @@ script sc_boss():
 
 def boss_dead():
     return boss_done
-`, { waitFall: true });
+
+${deviceOrders({
+  close_ways: [["d_darkness_door", 0], ["d_centerpiece", 0], ...capacitors.map((d) => [d, 0])],
+  open_darkness: [...capacitors.map((d) => [d, 0.75]), ["d_darkness_door", 1]],
+  raise_centerpiece: [["d_centerpiece", 1]],
+})}`, { waitFall: true });
 }
 
 const phases = [
@@ -227,11 +251,12 @@ mission(W, 1, 8, phases[0][0], "the wormway's exit, the first phase: once the pa
   `strike_kingpin_goto pf_obj_goto_wormway_exit
 encounter_handle strike_kingpin_wormway`, `
 script main():
-${LIVE}    pf_obj_goto_wormway_exit.announce()
+${LIVE}    strike_kingpin_wormway.open_start()
+    pf_obj_goto_wormway_exit.announce()
     sleep_until(pf_obj_goto_wormway_exit.reached())
     pf_obj_goto_wormway_exit.finish()
 `);
-mission(W, 2, 8, phases[1][0], "the wormway, after the exit phase (inferred, see the root). Four objectives in the order the rows name them: the beacon (pf_beacon_interact, an interaction with the phase's beacon prefab while the thralls come), the scan (pf_obj_scan), the Cabal (pf_obj_cabal) and the goliath (pf_obj_destroy_goliath). What each asks is our reading of its name; ap_plant_beacon is the phase's one nav point and is not used.",
+mission(W, 2, 8, phases[1][0], "the wormway, after the exit phase (inferred, see the root). Four objectives in the order the rows name them: the beacon (pf_beacon_interact, an interaction with the phase's beacon prefab while the thralls come), the scan (pf_obj_scan), the Cabal (pf_obj_cabal) and the goliath (pf_obj_destroy_goliath). What each asks is our reading of its name; ap_plant_beacon is the phase's one nav point.",
   `strike_kingpin_objective pf_beacon_interact
 strike_kingpin_objective pf_obj_scan
 strike_kingpin_objective pf_obj_cabal
@@ -239,6 +264,7 @@ strike_kingpin_objective pf_obj_destroy_goliath
 strike_kingpin_beacon pf_fotc_turret
 encounter_handle strike_kingpin_wormway`, `
 script main():
+    strike_kingpin_wormway.open_inner()
     pf_beacon_interact.announce()
     strike_kingpin_wormway.begin_floor()
     pf_fotc_turret.arm()
@@ -246,8 +272,10 @@ script main():
     sleep_until(strike_kingpin_wormway.floor_cleared())
     pf_beacon_interact.finish()
     pf_obj_scan.announce()
+    strike_kingpin_wormway.start_scan()
     strike_kingpin_wormway.begin_scan()
     sleep_until(strike_kingpin_wormway.scan_cleared())
+    strike_kingpin_wormway.open_locks()
     pf_obj_scan.finish()
     pf_obj_cabal.announce()
     strike_kingpin_wormway.begin_cabal()
@@ -264,8 +292,12 @@ mission(W, 3, 8, phases[2][0], "to the lower citadel. The first objective's trig
   `strike_kingpin_goto_area pf_obj_goto_lowercitadel
 strike_kingpin_goto pf_obj_fight_taken
 location lowercitadel
-encounter_handle strike_kingpin_lowercitadel`, `
+encounter_handle strike_kingpin_lowercitadel
+encounter_handle strike_kingpin_wisdom
+encounter_handle strike_kingpin_wormway`, `
 script main():
+    strike_kingpin_wormway.open_inner()
+    strike_kingpin_wisdom.open_reactor_door()
     pf_obj_goto_lowercitadel.announce()
     sleep_until(pf_obj_goto_lowercitadel.reached())
     pf_obj_goto_lowercitadel.finish()
@@ -284,6 +316,7 @@ strike_kingpin_goto pf_obj_fight_taken
 location wisdom
 encounter_handle strike_kingpin_wisdom`, `
 script main():
+    strike_kingpin_wisdom.open_reactor_door()
     pf_obj_goto_wisdom.announce()
     sleep_until(pf_obj_goto_wisdom.reached())
     pf_obj_goto_wisdom.finish()
@@ -311,6 +344,7 @@ mission(W, 6, 8, phases[5][0], "the outer reactor. The objective ends in its vol
   `strike_kingpin_goto pf_obj_goto_boss
 encounter_handle strike_kingpin_reactor`, `
 script main():
+    strike_kingpin_reactor.close_ways()
     pf_obj_goto_boss.announce()
     strike_kingpin_reactor.begin_outer()
     sleep_until(strike_kingpin_reactor.outer_cleared())
@@ -323,12 +357,14 @@ strike_kingpin_objective pf_kill_boss
 encounter_handle strike_kingpin_reactor`, `
 script main():
     pf_destroy_blight.announce()
+    strike_kingpin_reactor.open_darkness()
     strike_kingpin_reactor.begin_blight()
     sleep_until(strike_kingpin_reactor.blight_cleared())
     pf_destroy_blight.finish()
     pf_kill_boss.announce()
     strike_kingpin_reactor.begin_boss()
     sleep_until(strike_kingpin_reactor.boss_dead())
+    strike_kingpin_reactor.raise_centerpiece()
     pf_kill_boss.finish()
 `);
 mission(W, 8, 8, phases[7][0], "the end of the strike. The phase row carries nothing but its utilities: when the boss is down the strike is complete and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).",

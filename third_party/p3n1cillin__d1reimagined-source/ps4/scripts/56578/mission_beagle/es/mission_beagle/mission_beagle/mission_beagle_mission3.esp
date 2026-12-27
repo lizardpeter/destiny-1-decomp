@@ -12,6 +12,7 @@
 mission_beagle_goto_area_nav obj_goto_graveyard
 location graveyard
 encounter_handle bundle_e5211e7b
+encounter_handle bundle_2abcc44b
 trigger_volume tv_audio_fallen
 player_trigger pt_audio_fallen bind(tv_audio_fallen)
 
@@ -25,5 +26,6 @@ def user_import():
 script main():
     obj_goto_graveyard.announce()
     bundle_e5211e7b.begin_breach()
-    sleep_until(obj_goto_graveyard.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(obj_goto_graveyard.reached() or bundle_2abcc44b.entered())
     obj_goto_graveyard.finish()

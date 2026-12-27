@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Project Tiger launcher - playing on the project's hosted servers (the VPS): which servers a start uses, the tester key (its shape,
@@ -173,8 +173,19 @@ struct RelayDialog {
 };
 RelayDialog relayDialog(const RelayAnswer& a);
 
+// --- "Start over" on a hosted server (POST on the relay's own address, the tester key as the Bearer token) -------------------------
+// The words are linux/d1-launcher.py's and the Servers page's.
+struct ResetResult {
+    bool done = false;
+    std::string text;  // what worked, or why not
+};
+std::string guardianResetBody(bool test);  // {"server":"test"|"ours"}
+// `status` 0 = no answer. A server that does not know the call gives "not available on this server yet" and nothing else.
+ResetResult guardianResetAnswer(bool test, int status, std::string_view body);
+std::string guardianResetAsk(bool test);  // the question before it
+
 // --- exit codes 75 and 76 of the session script ------------------------------------------------------------------------------
-constexpr unsigned long kExitServersFull = 75;  // the relay said "refused: server full"
+constexpr unsigned long kExitServersFull = 75;  // the relay said "refused: server full" (also while Our servers are paused for an update)
 constexpr unsigned long kExitKeyNew = 76;       // the relay said "refused: unknown key": the VPS has not learned a new key yet
 constexpr int kFullWaitSeconds = 30;
 constexpr int kKeyNewWaitSeconds = 15;
@@ -199,6 +210,9 @@ std::string keyNewGaveUpText();
 // and once the emulator has started.
 constexpr int kHostedSlowSeconds = 20;
 std::string hostedWaitDetail(long long secondsSinceStart, bool emulatorStarted);
+// The start screen's line once the boot wrote that the emulator is still preparing its graphics (`bootProgress`: the run's
+// boot-progress.log); "" until then. linux/d1-launcher.py shows the same sentence.
+std::string graphicsWaitDetail(std::string_view bootProgress);
 
 // --- the child's environment -----------------------------------------------------------------------------------------------
 constexpr const wchar_t* kRelayUrlEnv = L"D1_LAUNCHER_RELAY_URL";
@@ -211,15 +225,16 @@ std::wstring childEnvironmentBlock(const std::vector<std::wstring>& current, std
 // --- text from the script's output that a window shows ------------------------------------------------------------------------
 // The start screen's last log line: nothing in hosted mode (the caller shows its own words), the line with the secrets hidden otherwise.
 std::string windowLogLine(std::string_view line, bool hostedMode, const std::vector<std::string>& secrets);
-// The boot script's refusal line "The game's emulator ...", fit to show; "" for any other refusal.
+// The boot script's refusal line "The game's emulator ..." or "Refusing: Windows would not start <program> ..." (a security program blocked
+// it), fit to show; "" for any other refusal.
 std::string emulatorRefusalLine(std::string_view refused, const std::vector<std::string>& secrets);
 // After a failed start in tester mode the Setup screen opens behind the dialog when the boot left a refusal (`refused`, boot-refused.txt) or
-// an error (`bootErr`), except when the refusal starts "The game's emulator ": the emulator ended, and Setup is not the problem.
+// an error (`bootErr`), except when the refusal is one of those two lines: Setup is not the problem.
 bool setupOpensAfterFailure(bool tester, std::string_view refused, std::string_view bootErr);
 // The start-failure dialog. First, when `emulatorLog` (the emulator log of this run, may be empty) has a known fatal line (d1l::fatalExplanation),
-// that table's explanation alone, never the log line, in either mode. Else in hosted mode: the first line of `refused` when it begins "The game's
-// emulator " (the boot script's fixed wording; hidden secrets, 300 characters at most, refused if it holds a path, address or key) and a sentence
-// asking for a bug report, or else one plain sentence and no log text; otherwise startFailureText with the secrets hidden.
+// that table's explanation alone, never the log line, in either mode. Else in hosted mode: the first line of `refused` when it is one of those
+// two (the boot script's fixed wording; hidden secrets, 300 characters at most, 600 for a blocked program, refused if it holds a path, address
+// or key), with a sentence asking for a bug report after the emulator's, or else one plain sentence and no log text; otherwise startFailureText with the secrets hidden.
 std::string windowFailureText(std::string_view refused, std::string_view bootErr, std::string_view logTail, std::string_view logPath,
                               bool tester, bool hostedMode, const std::vector<std::string>& secrets, std::string_view emulatorLog = {});
 // Whether the start script's log tail holds its refusal for a game or servers of this install that are still running (the fixed wording of

@@ -1,0 +1,190 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_moon\ambient_moon_event_crews_3.esu
+#
+# "Defeat the extraction crews" (rows <event>.*), 3 sites. A Ketch passes and its Skiffs look for
+# Glimmer; then a Skiff sets a crew down at one site after the other, and each crew has to be
+# beaten before its clock runs out. Players' notes of 2014: a minute to get there, 90, 60, 60 s
+# for the crews, 6 to 8 enemies each. Capture: about 20 s from the announcement to the start, the
+# tiers. The markers of the Skiffs' ways are the content's. Generated
+# (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
+# Bungie's script.
+
+ambient_moon_event_crews_preset pf_preset
+static_array<ambient_moon_event_crews_site, 3> pf_point
+static_array<ambient_moon_event_crews_skiff, 7> pf_skiffs
+squad_member sq_event_dropship_pilot__pilot
+object o_ketch_intro
+sequence seq_intro
+
+int site = 0
+int turn = 0
+bool passing = false
+bool ship_here = false
+bool ship_goes = false
+
+def arm():
+    for point in pf_point:
+        point.arm()
+    sc_ketch.wake()
+    sc_ship.wake()
+
+command_script cs_comes_0():
+    snap_to(pf_point[0].cps_dropship_point_enter, 0)
+    ability("dropship", "enter_45")
+    move_to(pf_point[0].cps_dropship_point_enter, 1, true)
+    set_channel_scalar("doors", 1)
+
+command_script cs_goes_0():
+    set_channel_scalar("doors", 0)
+    move_to(pf_point[0].cps_dropship_point_exit, 0, false)
+    move_to(pf_point[0].cps_dropship_point_exit, 1, false)
+    ability("dropship", "exit_25")
+
+command_script cs_comes_1():
+    snap_to(pf_point[1].cps_dropship_point_enter, 0)
+    ability("dropship", "enter_45")
+    move_to(pf_point[1].cps_dropship_point_enter, 1, true)
+    set_channel_scalar("doors", 1)
+
+command_script cs_goes_1():
+    set_channel_scalar("doors", 0)
+    move_to(pf_point[1].cps_dropship_point_exit, 0, false)
+    move_to(pf_point[1].cps_dropship_point_exit, 1, false)
+    ability("dropship", "exit_25")
+
+command_script cs_comes_2():
+    snap_to(pf_point[2].cps_dropship_point_enter, 0)
+    ability("dropship", "enter_45")
+    move_to(pf_point[2].cps_dropship_point_enter, 1, false)
+    move_to(pf_point[2].cps_dropship_point_enter, 2, true)
+    set_channel_scalar("doors", 1)
+
+command_script cs_goes_2():
+    set_channel_scalar("doors", 0)
+    move_to(pf_point[2].cps_dropship_point_exit, 0, false)
+    move_to(pf_point[2].cps_dropship_point_exit, 1, false)
+    ability("dropship", "exit_25")
+
+def comes():
+    if site == 0:
+        sq_event_dropship_pilot__pilot.execute(cs_comes_0())
+    elif site == 1:
+        sq_event_dropship_pilot__pilot.execute(cs_comes_1())
+    elif site == 2:
+        sq_event_dropship_pilot__pilot.execute(cs_comes_2())
+
+def goes():
+    if site == 0:
+        sq_event_dropship_pilot__pilot.execute(cs_goes_0())
+    elif site == 1:
+        sq_event_dropship_pilot__pilot.execute(cs_goes_1())
+    elif site == 2:
+        sq_event_dropship_pilot__pilot.execute(cs_goes_2())
+
+def flying():
+    return sq_event_dropship_pilot__pilot.get_command_script_state() == e_command_script_state.executing
+
+script sc_ketch():
+    while true:
+        sleep_until(passing)
+        passing = false
+        o_ketch_intro.create()
+        seq_intro.start()
+        for skiff in pf_skiffs:
+            skiff.seq_dropship_skiff.start()
+            sleep(1)
+        sleep(40)  # open value, ours
+        o_ketch_intro.set_device_position(0.1)
+        sleep(10)
+        o_ketch_intro.delete_object()
+        o_ketch_intro.set_device_position(0)
+
+script sc_ship():
+    while true:
+        sleep_until(ship_goes)
+        ship_goes = false
+        sleep(2)
+        goes()
+        sleep(2)
+        sleep_until_timeout(not flying(), 40)
+        sq_event_dropship_pilot__pilot.remove()
+        ship_here = false
+
+# The Skiff brings a site's crew. The longest waits (40 s for a flight, 12 s for the drop) are ours.
+def land():
+    sleep_until_timeout(not ship_here, 60)
+    ship_here = true
+    sq_event_dropship_pilot__pilot.place()
+    comes()
+    sleep(2)
+    sleep_until_timeout(not flying(), 40)
+    pf_point[site].hold()
+    sq_event_dropship_pilot__pilot.drop_squad(pf_point[site].sq_event_dropship_troops, 7)
+    pf_point[site].set_up()
+    sleep(2)
+    sleep_until_timeout(not sq_event_dropship_pilot__pilot.is_dropping(), 12)
+    ship_goes = true
+
+# A crew's own time: true when it was beaten in it.
+def fight(seconds):
+    pf_point[site].work()
+    pf_preset.clock(seconds)
+    sleep_until_timeout(pf_point[site].beaten(), seconds - 15)
+    if not pf_point[site].beaten():
+        pf_preset.seq_glimmer_ending_time_generic.start()
+        sleep_until_timeout(pf_point[site].beaten(), 15)
+    pf_preset.po_event_dropship_multipoint.timer_clear()
+    return pf_point[site].beaten()
+
+def run():
+    crews = 0
+    number = 0
+    going = true
+    site = turn
+    pf_preset.announce()
+    passing = true
+    sleep(20)
+    while going and number < 3:
+        pf_point[site].mark()
+        land()
+        if number == 0:
+            pf_preset.po_event_dropship_multipoint.progress_activate(0, 3)
+            pf_preset.po_event_dropship_multipoint.set_active()
+            pf_preset.clock(60)
+            sleep_until_timeout(pf_point[site].met() or pf_point[site].beaten(), 60)
+            if pf_point[site].met() or pf_point[site].beaten():
+                pf_preset.seq_glimmer_engage.start()
+                pf_preset.seq_glimmer_music1.start()
+                going = fight(90)
+            else:
+                going = false
+                number = -1
+        else:
+            pf_preset.seq_glimmer_update_wave_generic.start()
+            going = fight(60)
+        pf_point[site].over(not going or number == 2)
+        if going:
+            crews = crews + 1
+            pf_preset.po_event_dropship_multipoint.progress_update(crews)
+            number = number + 1
+            if number < 3:
+                site = site + 1
+                if site == 3:
+                    site = 0
+    if number < 0:  # nobody came: it goes as it came, with no result
+        pf_preset.po_event_dropship_multipoint.timer_clear()
+    else:
+        pf_preset.result(crews)
+        sleep(8)
+    pf_preset.po_event_dropship_multipoint.clear()
+    sleep(30)  # open value, ours: whoever is left goes when the fight is long over
+    for point in pf_point:
+        point.fades()
+    sleep(6)
+    for point in pf_point:
+        point.clear()
+    turn = turn + 1
+    if turn == 3:
+        turn = 0

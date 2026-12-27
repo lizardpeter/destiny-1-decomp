@@ -12,6 +12,7 @@ mission_beagle_goto_area_nav obj_goto_rocketyard
 location rocketyard
 trigger_volume tv_going_to_rocketyard
 player_trigger pt_going_to_rocketyard bind(tv_going_to_rocketyard)
+encounter_handle bundle_9cf102d4
 
 script init(): pass
 
@@ -22,5 +23,6 @@ def user_import():
 
 script main():
     obj_goto_rocketyard.announce()
-    sleep_until(obj_goto_rocketyard.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(obj_goto_rocketyard.reached() or bundle_9cf102d4.entered())
     obj_goto_rocketyard.finish()

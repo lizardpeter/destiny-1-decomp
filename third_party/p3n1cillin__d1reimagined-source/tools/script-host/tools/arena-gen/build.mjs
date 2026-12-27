@@ -27,7 +27,9 @@ export const OURS = {
   wave1AfterCue: 10, // s after the music cue: wave 1 (the capture shows 9.7 to 10.2)
   wave2AfterStart: 4.0, // s after seq_wave_start_<faction>: wave 2 and the twist (the capture shows 4.0 exactly)
   bossAfterCue: 4.5, // s after the music cue: the boss squad
-  addsAfterCue: 11, // s after the music cue: a boss round's adds (the capture shows 10.8 to 12)
+  addsAfterCue: 11, // s after the music cue: a boss round's adds (the capture shows 10.8 to 12), never before the film is over
+  freezeAfterBoss: 3.1, // s after the boss is placed: he is held still (the captures show 2.8 to 3.2)
+  filmLimit: 60, // s: the longest a boss film is waited for when the client never reports it over
   doorBeforeCue: 7, // s after the salutation: the faction's door opens (the capture shows about 7 s), 1 s before the cue
   vipAfterTwist: 5.8, // s after the twist starts: the vip squad is placed
   destroyTimeout: 120, // s: how long the destroy twist waits for its objects to be gone before it ends on its own
@@ -68,6 +70,10 @@ function withOrders(helpers, objective, refs) {
 const base = (ref) => ref.replace(/\[\d+\]$/, "");
 const list = (refs) => `[${refs.join(", ")}]`;
 const fmt = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10));
+
+// A boss film holds the boss still: the captures give his squad temper_freeze about 3 s after he is placed and, at the moment the film
+// is over and the screen fades back in, take it away and give this one (name not found); some bosses get a second one before it (spec).
+const AFTER_FILM = "0x9d133494";
 
 // A timeline of { at, code[] } entries (at: seconds from a start) written as the code of one script body, with the sleeps between.
 function timeline(events, indent) {
@@ -230,9 +236,11 @@ def finish():
       e.decl("object", field);
     }
     for (const t of ["teleport_2", "teleport_3", "teleport_4", "teleport_5"]) e.decl("object", t);
+    // A level that was not played has no captured door steps (steps.mjs): its faction door stands shut from the start of the rounds.
+    if (!spec.played) fn("shut_doors()", [`${door}.create()`]);
     for (const r of mine) {
       const p = `r${r.n}`;
-      fn(`${p}_door()`, [...(field ? [`${field}.create()`, `${field}.set_device_position(1)`] : []), `${door}.create()`, `${door}.set_device_position(1)`]);
+      fn(`${p}_door()`, field ? [`${field}.create()`, `${field}.set_device_position(1)`, `${door}.create()`, `${door}.set_device_position(1)`] : [`${door}.set_device_position(1)`]);
       fn(`${p}_exit()`, ["teleport_2.create()", "teleport_3.create()", "teleport_4.create()", "teleport_5.create()"]);
       if (r.pre) fn(`${p}_pre()`, [place(r.pre)]);
       const twist = r.twist ?? r.boss?.twist;
@@ -245,8 +253,16 @@ def finish():
         const b = r.boss;
         if (b.first) { fn(`${p}_first()`, [place(b.first)]); fn(`${p}_first_down()`, [`return ${dead(b.first)}`]); }
         const cine = inst(cutscene, b.cinematic);
-        fn(`${p}_cinematic()`, [`${cine}.play()`]);
+        e.bools.push(`${p}_adds_due = false`);
+        fn(`${p}_cinematic()`, [`${p}_adds_due = false`, `${cine}.play()`, `${p}_adds_timer.restart()`]);
+        // restart, not wake: a hard wipe builds a faction's script again only if a thread of its own wrote a row, and this one writes
+        // none. Where nothing else did, the timer is still the old one, finished, and wake() would leave the adds never due.
+        defs.push(`script ${p}_adds_timer():\n    sleep(${fmt(b.addsAt ?? OURS.addsAfterCue)})\n    ${p}_adds_due = true`);
+        fn(`${p}_film_over()`, [`return ${cine}.done()`]);
+        fn(`${p}_adds_time()`, [`return ${p}_adds_due`]);
         fn(`${p}_boss()`, [place([b.squad])]);
+        fn(`${p}_boss_freeze()`, [`${b.squad}.activate_temperament("temper_freeze")`]);
+        fn(`${p}_boss_free()`, [`${b.squad}.deactivate_temperament("temper_freeze")`, ...[b.also, AFTER_FILM].filter(Boolean).map((t) => `${b.squad}.activate_temperament("${t}")`)]);
         fn(`${p}_boss_down()`, [`return ${dead([b.squad])}`]);
         fn(`${p}_fade()`, [`${seqDecl("seq_fade_in") && "seq_fade_in"}.start()`]);
         fn(`${p}_adds()`, [place(b.adds)]);
@@ -310,6 +326,7 @@ def enter(n):
   const D = (n) => `sleep_until(${SEQ}.done_${n}())`;
   const play = (n) => [S(n), D(n)];
   const main = spec.played ? ["# the intro ran in pregame (see the intro phase): the rounds run active, and going active spawns the party", "c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)"] : [];
+  if (!spec.played) main.push("# the faction doors stand shut until their round opens them", ...handles.map((h) => `${h}.shut_doors()`));
   const ind = "    ";
   rounds.forEach((r) => {
     const H = handle(r.faction);
@@ -340,10 +357,11 @@ def enter(n):
       if (r.pre) ev.push({ at: OURS.preAfterCue, code: [`${H}.${p}_pre()`] });
       if (b.first) ev.push({ at: 0, code: [`${H}.${p}_first()`] });
       ev.push({ at: b.bossAt ?? OURS.bossAfterCue, code: [`${H}.${p}_boss()`] });
-      const addsAt = b.addsAt ?? OURS.addsAfterCue;
-      ev.push({ at: b.fadeAt ?? addsAt, code: [`${H}.${p}_fade()`] });
-      ev.push({ at: addsAt, code: [`${H}.${p}_adds()`] });
+      ev.push({ at: (b.bossAt ?? OURS.bossAfterCue) + OURS.freezeAfterBoss, code: [`${H}.${p}_boss_freeze()`] });
       L.push(...timeline(ev, ""));
+      // the fade-in waits for the film: at a fixed time it was over before a late film faded out, and the screen stayed black
+      L.push(`sleep_until_timeout(${H}.${p}_film_over(), ${OURS.filmLimit})  # open value: ours, for a client that never reports it over`);
+      L.push(`${H}.${p}_boss_free()`, `${H}.${p}_fade()`, `sleep_until(${H}.${p}_adds_time())`, `${H}.${p}_adds()`);
       if (b.twist) {
         // the twist of a boss round comes late (the captures show it a long way into the fight): ours, once the adds are down
         L.push(`sleep_until(${H}.${p}_adds_down())`, S(TWIST_SEQ[b.twist]), `${H}.${p}_twist_begin()`, `sleep_until(${H}.${p}_twist_done())`, S("seq_success"));
@@ -363,12 +381,12 @@ def enter(n):
 
   mission(1, "phase_prison_intro", `Phase 1, phase_prison_intro: the start of ${spec.title} (level ${spec.level}; the captures' ${spec.capture}). ${spec.played ? "Once the party is ready the intro cinematic plays (the phase holds only that cinematic and its group row), still in pregame, before the party spawns: going active first spawns the party, the cinematic then fades the screen out and nothing in this one-area world lifts the fade. The next phase goes active." : "Once the party is ready the activity goes live and the intro cinematic plays (the phase holds only that cinematic and its group row)."} It is done once every player has watched or skipped it${spec.played ? " (or after 180 s, ours)" : ""}; the lab assist releases it.`, [`${cutscene} intro`], [], ["sleep_until(c_player_script_utilities.all_players_are_ready())", ...(spec.played ? [] : ["c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)"]), "intro.play()", spec.played ? "sleep_until_timeout(intro.done(), 180)  # open value: ours, for a client that never reports it done" : "sleep_until(intro.done())"]);
 
-  mission(2, "phase_prison_main", `Phase 2, phase_prison_main: the ${nRounds} rounds of ${spec.title} in the order the capture of ${spec.capture} shows, then the last airlock. Each round: from round 2 on the airlock objective and seq_airlock and a wait for the players (${AIRLOCK_STANDIN}); then the round's objective; ${OURS.roundSeqAfter} s later the round's opening line, the faction's line and the salutation, the door, the music cue, and about ${OURS.wave1AfterCue} s after the cue wave 1. Waits on squads are the shared rule (carry.mjs: a squad counts as fallen once reported and held at 0 for 3 s; a squad never reported is carried on after 60 s, never a boss or the last fight). Then seq_wave_start_<faction>, wave 2 ${OURS.wave2AfterStart} s later together with the round's twist (destroy, defend or vip; each ends with seq_success), then wave 3, then seq_round_end. Round 1 has no twist. A boss round places the boss squad ${OURS.bossAfterCue} s after the cue and its adds about ${OURS.addsAfterCue} s after it. Which squads come in which wave is the capture's; every offset and wait threshold here is ours. A hard wipe resets this phase (the same annotation the strikes' phases carry) and its squads: the phase starts again from its first line, so each round is guarded by where the party was (a counter in the sequences script, which the reset does not rebuild) and the party resumes in the same round with the same faction, twist and squads, without the airlock (ours). Not written: the step-start incidents and the lifetime value between rounds (client and host details), the airlock's nav point, the hop-ons and the field volumes.`,
+  mission(2, "phase_prison_main", `Phase 2, phase_prison_main: the ${nRounds} rounds of ${spec.title} in the order the capture of ${spec.capture} shows, then the last airlock. Each round: from round 2 on the airlock objective and seq_airlock and a wait for the players (${AIRLOCK_STANDIN}); then the round's objective; ${OURS.roundSeqAfter} s later the round's opening line, the faction's line and the salutation, the door, the music cue, and about ${OURS.wave1AfterCue} s after the cue wave 1. Waits on squads are the shared rule (carry.mjs: a squad counts as fallen once reported and held at 0 for 3 s; a squad never reported is carried on after 60 s, never a boss or the last fight). Then seq_wave_start_<faction>, wave 2 ${OURS.wave2AfterStart} s later together with the round's twist (destroy, defend or vip; each ends with seq_success), then wave 3, then seq_round_end. Round 1 has no twist. A boss round places the boss squad ${OURS.bossAfterCue} s after the cue and holds him still until the film is reported over (then seq_fade_in); its adds come about ${OURS.addsAfterCue} s after the cue, never before the film is over. Which squads come in which wave is the capture's; every offset and wait threshold here is ours. A hard wipe resets this phase (the same annotation the strikes' phases carry) and its squads: the phase starts again from its first line, so each round is guarded by where the party was (a counter in the sequences script, which the reset does not rebuild) and the party resumes in the same round with the same faction, twist and squads, without the airlock (ours). Not written: the step-start incidents and the lifetime value between rounds (client and host details), the airlock's nav point, the hop-ons and the field volumes (but the spawn override, switched off as a recording does it).`,
     [...Array.from({ length: nRounds }, (_, i) => `${obj.cls} round_${i + 1}_objective`), `${obj.cls} airlock_objective`, "trigger_volume airlock_trigger_volume", "player_monitor airlock_player_monitor bind(airlock_trigger_volume)"],
     [...handles, SEQ], main, "", true);
 
   const chest = ["o_chest", "o_chest_1", "o_chest_2"];
-  mission(3, "phase_prison_treasure_room", `Phase 3, phase_prison_treasure_room: the treasure room of ${spec.title}. The treasure room objective starts, the chests are made (o_chest, o_chest_1, o_chest_2; the chest controller, the floor door and the lighting controller are not written), the music cue and seq_treasure_room play. Ours, a stand-in: the room ends when a player stands in its volume or the chest is used (the capture does not show which; the lab assist releases either), and the activity is then complete; the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
+  mission(3, "phase_prison_treasure_room", `Phase 3, phase_prison_treasure_room: the treasure room of ${spec.title}. The treasure room objective starts, the chests are made (o_chest, o_chest_1, o_chest_2; the chest and lighting controllers are only opened), the music cue and seq_treasure_room play. Ours, a stand-in: the room ends when a player stands in its volume or the chest is used (the capture does not show which; the lab assist releases either), and the activity is then complete; the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
     [`${obj.cls} treasure_room`, ...chest.map((c) => `object ${c}`), "trigger_volume tv_treasure_room", "player_monitor pm_treasure_room bind(tv_treasure_room)", "interactable chest_use"],
     [SEQ],
     ["treasure_room.announce()", ...chest.map((c) => `${c}.create()`), "chest_use.enable_all_players()", ...play("music_cue").slice(0, 1), S("seq_treasure_room"), `sleep_until(pm_treasure_room.test_any_inside() or chest_use.is_active())  # ours: a stand-in for what completes the treasure room`, "treasure_room.finish()", "sleep(3)", "set_activity_complete()"],

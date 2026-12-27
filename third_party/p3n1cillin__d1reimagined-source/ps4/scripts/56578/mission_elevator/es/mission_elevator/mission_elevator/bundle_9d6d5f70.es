@@ -13,17 +13,20 @@
 # crosses (the elevator, ambush, mid-section, ring, lift, knight-ring, Taken-ring,
 # remove-elevator-squad and boss triggers and pt_ketch_peace_out), declared; and the shade
 # performance, declared and not driven (its verbs are not in the rows). Not written: the first
-# ambush sniper, the elevator objects, the ball elevators' devices, objects and monitors, the
-# panels and crate devices, the ultra invulnerability hop-on and filters, the Taken fx object, the
-# teleport point, the ketch monitor, the spawn overrides and the squad groups: one run of the live
-# capture does not show them change and what places them is not in the rows. That the squads of a
-# group belong to the trigger named for them is inferred from the row names (open).
+# ambush sniper, the elevator objects, the ball elevators' objects (their devices and the middle
+# one's monitors are used), the outer elevators' other devices, the ultra invulnerability hop-on
+# and filters, the Taken fx object, the teleport point, the ketch monitor, the spawn overrides and
+# the squad groups: one run of the live capture does not show them change and what places them is
+# not in the rows. That the squads of a group belong to the trigger named for them is inferred
+# from the row names (open).
 
 @activity_bundle(0x9d6d5f70)
 bool bridge_done = false
 bool gantry_done = false
 bool ring_done = false
 bool boss_done = false
+device ball_panels_device
+device fallen_crate_device
 trigger_volume elevator_spawn_volume
 player_trigger elevator_spawn_trigger bind(elevator_spawn_volume)
 trigger_volume ambush_volume
@@ -72,6 +75,9 @@ squad psion_boss_squad03
 squad sniper_boss_center_squad
 squad sniper_boss_left_squad
 squad sniper_boss_right_squad
+mission_elevator_elevator_door specops_ball_elevator_a
+mission_elevator_elevator specops_ball_elevator_b
+mission_elevator_elevator_door specops_ball_elevator_c
 mission_elevator_squadwait cw_0
 mission_elevator_squadwait cw_1
 mission_elevator_squadwait cw_2
@@ -136,6 +142,84 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_elevator: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending():
+            if idle_after([taken_mid_squad01, taken_mid_squad02, sniper_mid_lower_squad, sniper_mid_upper_squad, anchor_mid_squad, fallen_mid_squad, boss_squad], []) > 0:
+                cw_0.give_up("taken_mid_squad01", taken_mid_squad01, false)
+                cw_1.give_up("taken_mid_squad02", taken_mid_squad02, true)
+                cw_2.give_up("sniper_mid_lower_squad", sniper_mid_lower_squad, true)
+                cw_3.give_up("sniper_mid_upper_squad", sniper_mid_upper_squad, true)
+                cw_4.give_up("anchor_mid_squad", anchor_mid_squad, false)
+                cw_5.give_up("fallen_mid_squad", fallen_mid_squad, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == taken_mid_squad02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sniper_mid_lower_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sniper_mid_upper_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == fallen_mid_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == taken_mid_squad01:
+        return cw_0.still_for()
+    if sq == taken_mid_squad02:
+        return cw_1.still_for()
+    if sq == sniper_mid_lower_squad:
+        return cw_2.still_for()
+    if sq == sniper_mid_upper_squad:
+        return cw_3.still_for()
+    if sq == anchor_mid_squad:
+        return cw_4.still_for()
+    if sq == fallen_mid_squad:
+        return cw_5.still_for()
+    if sq == boss_squad:
+        return cw_6.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -184,6 +268,25 @@ def fight(squads, groups):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+def open_elevator_doors():
+    specops_ball_elevator_a.open_bottom()
+    specops_ball_elevator_b.open_bottom()
+    specops_ball_elevator_c.open_bottom()
+
+def ride_elevator():
+    specops_ball_elevator_b.open_bottom()
+    specops_ball_elevator_b.ride()
+
+def rest_devices():
+    ball_panels_device.set_device_position(0)
+    fallen_crate_device.set_device_position(0)
+
+def open_ball_panels():
+    ball_panels_device.set_device_position(1)
+
+def open_crate():
+    fallen_crate_device.set_device_position(1)
 
 def begin_bridge():
     sc_bridge.wake()
@@ -249,3 +352,17 @@ script sc_boss():
 
 def boss_cleared():
     return boss_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return elevator_squad.area_entered()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    specops_ball_elevator_a.o_elevator.create()
+    specops_ball_elevator_b.o_elevator.create()
+    specops_ball_elevator_c.o_elevator.create()
+
+@startup()
+script sc_area():
+    make_area()

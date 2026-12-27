@@ -10,6 +10,8 @@
 mars_portal_2_goto_area_nav pf_obj_gatehouse_outer_goto
 location gatehouse_outer
 encounter_handle enc_gatehouse_outer_portal2
+encounter_handle enc_tank_portal2
+encounter_handle bundle_83f52850  # recorded sequences
 
 script init(): pass
 
@@ -21,5 +23,13 @@ def user_import():
 script main():
     pf_obj_gatehouse_outer_goto.announce()
     enc_gatehouse_outer_portal2.begin_garage()
-    sleep_until(pf_obj_gatehouse_outer_goto.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_obj_gatehouse_outer_goto.reached() or enc_tank_portal2.entered())
     pf_obj_gatehouse_outer_goto.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_obj_gatehouse_outer_goto.seq_is_up())
+    bundle_83f52850.mss02_010_040_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

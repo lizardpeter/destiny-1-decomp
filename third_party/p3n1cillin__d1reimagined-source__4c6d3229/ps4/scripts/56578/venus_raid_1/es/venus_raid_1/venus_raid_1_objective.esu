@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\venus_raid_1\venus_raid_1_objective.esu
+#
+# The raid's phase objective: the player objective and the two lines (sequences)
+# the bundle keeps beside it (rows <phase>.<name>._player_objective,
+# ._incoming_sequence and ._completion_sequence). It is announced, stands a moment
+# later, and is taken off when the phase is done with it. Neither line is played:
+# nothing we know of the raid in play starts them. Our name for the class; the
+# seconds are an open value.
+
+sequence _completion_sequence
+sequence _incoming_sequence
+player_objective _player_objective
+int incoming_seconds = 2
+
+def announce():
+    _player_objective.set_incoming()
+    sleep(incoming_seconds)
+    _player_objective.set_active()
+
+def finish():
+    _player_objective.clear()
+
+# Taken off without a word: another objective takes its place.
+def hide():
+    _player_objective.clear()

@@ -31,9 +31,12 @@
 #include <unistd.h>
 
 #include "d1.h"
+#include "d1mods.h"
 
 enum { PT_REQUEST = 0, PT_REPLY = 1, PT_NOTIFY = 2, PT_SERVERINFO = 3 };
-enum { CMD_LOGIN = 0, CMD_TERMINATE = 1, CMD_GET_TOKEN = 39 };
+enum { CMD_LOGIN = 0, CMD_TERMINATE = 1, CMD_GET_TOKEN = 39, CMD_MOD = 500 };
+// ModMessage (mods' chat): the request and its notification; an older server answers Unsupported
+enum { N_MOD = 50, E_UNSUPPORTED = 33 };
 enum { N_FRIEND_QUERY = 5, N_FRIEND_NEW = 6, N_FRIEND_LOST = 7, N_FRIEND_STATUS = 8,
        N_PUSH = 17, N_SERVICE_UNAVAILABLE = 18, N_CLIENT_REJECTED = 19 };
 #define HDR 15
@@ -49,6 +52,7 @@ static char g_token[256], g_npid[17], g_state[160] = "not started";
 static u64 g_user_id;
 static int g_signed_in, g_fd = -1;
 static u64 g_next_id = 1;
+static pthread_mutex_t g_send = PTHREAD_MUTEX_INITIALIZER; // one packet at a time; taken before g_lock
 
 // ---- protobuf, the little we need ------------------------------------------------------------------------------
 typedef struct { u8* p; size_t n, cap; } Buf;
@@ -164,7 +168,7 @@ static int recv_all(int fd, void* p, size_t n) {
     return 1;
 }
 
-static int send_request(int fd, u16 cmd, const Buf* proto, int with_length) {
+static int write_packet(int fd, u16 cmd, const Buf* proto, int with_length) {
     Buf b = {0};
     u8 h[HDR] = {PT_REQUEST};
     u32 total = HDR + (with_length ? 4 : 0) + (proto ? (u32)proto->n : 0);
@@ -185,6 +189,24 @@ static int send_request(int fd, u16 cmd, const Buf* proto, int with_length) {
     return ok;
 }
 
+static int send_request(int fd, u16 cmd, const Buf* proto, int with_length) {
+    pthread_mutex_lock(&g_send);
+    int ok = write_packet(fd, cmd, proto, with_length);
+    pthread_mutex_unlock(&g_send);
+    return ok;
+}
+
+int d1_shadnet_mod_send(const char* json, size_t n) {
+    Buf b = {(u8*)json, n, n};
+    pthread_mutex_lock(&g_send);
+    pthread_mutex_lock(&g_lock);
+    int fd = g_signed_in ? g_fd : -1;
+    pthread_mutex_unlock(&g_lock);
+    int ok = fd >= 0 && n <= 4096 && write_packet(fd, CMD_MOD, &b, 1);
+    pthread_mutex_unlock(&g_send);
+    return ok;
+}
+
 // "host:port" -> a connected socket, or -1
 static int dial(const char* spec) {
     char host[64] = "127.0.0.1";
@@ -201,6 +223,7 @@ static int dial(const char* spec) {
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((u16)port)};
     if (!strcmp(host, "localhost")) strcpy(host, "127.0.0.1");
     if (inet_pton(AF_INET, host, &a.sin_addr) != 1) return -1;
+    a.sin_port = htons(d1_net_moved_port(a.sin_addr.s_addr, (u16)port)); // where the relay moved it, if it did
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     struct timeval tv = {5, 0};
@@ -269,6 +292,7 @@ static void on_notification(u16 kind, const u8* p, size_t n) {
     u32 l;
     memcpy(&l, p, 4);
     if (l > n - 4) return;
+    if (kind == N_MOD) { d1_mods_net(p + 4, l); return; }
     Rd r = {p + 4, p + 4 + l};
     int f, wt;
     u64 v;
@@ -343,6 +367,10 @@ static int session(int fd) {
         body = realloc(body, n ? n : 1);
         if (n && !recv_all(fd, body, n)) break;
         if (h[0] == PT_NOTIFY) { on_notification(cmd, body, n); continue; }
+        if (h[0] == PT_REPLY && cmd == CMD_MOD) { // an error code only
+            if (n && body[0] == E_UNSUPPORTED) d1_mods_unavailable();
+            continue;
+        }
         if (h[0] != PT_REPLY || n < 5) continue;
         u8 err = body[0];
         u32 l;
@@ -398,9 +426,11 @@ static int session(int fd) {
             g_signed_in = tok[0] != 0;
             pthread_mutex_unlock(&g_lock);
             d1_log("[shadnet] web API token received%s%s", who[0] ? " for " : "", who);
+            d1_mods_net_state(tok[0] != 0);
         }
     }
     free(body);
+    d1_mods_net_state(0);
     pthread_mutex_lock(&g_lock);
     g_signed_in = 0;
     g_token[0] = 0;
@@ -428,10 +458,12 @@ static void* client_thread(void* arg) {
         pthread_mutex_unlock(&g_lock);
         d1_log("[shadnet] connected to %s", spec && *spec ? spec : "127.0.0.1:31313");
         int refused = session(fd);
+        pthread_mutex_lock(&g_send);
         pthread_mutex_lock(&g_lock);
         g_fd = -1;
         pthread_mutex_unlock(&g_lock);
         close(fd);
+        pthread_mutex_unlock(&g_send);
         d1_log("[shadnet] disconnected%s", refused ? "" : "; reconnecting");
         if (!refused) {
             pthread_mutex_lock(&g_lock);

@@ -81,3 +81,7 @@ script sc_fortress():
 
 def fortress_cleared():
     return fortress_done
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return outside_inf01_squad.area_passed()

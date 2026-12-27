@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\raid_epiphany\raid_epiphany_gateway.esu
+#
+# The Portal in the Hall of Souls' court (row gateway.o_core_gateway): away while it
+# is shut, and there with its device at 0 once it is open, as in the one run of the
+# original seen. Our name for the class.
+
+object o_core_gateway
+
+def close():
+    o_core_gateway.delete_object()
+
+def open():
+    o_core_gateway.snap_device_position(0)
+    o_core_gateway.create()

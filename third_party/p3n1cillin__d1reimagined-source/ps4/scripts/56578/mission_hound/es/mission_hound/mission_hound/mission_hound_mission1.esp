@@ -12,6 +12,7 @@
 
 mission_hound_goto_nav rocketyard_goto_foundry_obj
 encounter_handle bundle_79d0106b
+encounter_handle bundle_9d3694b6
 
 script init(): pass
 
@@ -22,5 +23,6 @@ script main():
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     rocketyard_goto_foundry_obj.announce()
     bundle_79d0106b.begin_rocketyard()
-    sleep_until(rocketyard_goto_foundry_obj.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(rocketyard_goto_foundry_obj.reached() or bundle_9d3694b6.entered())
     rocketyard_goto_foundry_obj.finish()

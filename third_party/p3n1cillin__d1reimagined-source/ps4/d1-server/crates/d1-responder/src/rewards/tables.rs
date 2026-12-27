@@ -38,6 +38,8 @@ pub struct ItemDef {
 
 /// The manifest's Attack and Defense: the primary stat of a weapon, and of a piece of armour.
 const GEAR_STATS: [u32; 2] = [368_428_387, 3_897_883_278];
+/// The manifest's bucket of ships.
+const SHIP_BUCKET: u32 = 284_967_655;
 /// The manifest's two activity types of a raid: Crota's End has one of its own.
 const RAID_TYPES: [u32; 2] = [2_043_403_989, 837_773_392];
 
@@ -49,6 +51,12 @@ impl ItemDef {
     /// A weapon or a piece of armour with a Light of its own: no ship, Sparrow, shader or emblem.
     pub fn is_gear(&self) -> bool {
         self.instanced && GEAR_STATS.contains(&self.primary_stat)
+    }
+
+    /// What the results screen shows: a weapon, a piece of armour (with [`Self::is_gear`], so a Ghost shell or an artifact too) or
+    /// a ship.
+    pub fn is_shown_as_reward(&self) -> bool {
+        !self.is_engram() && (self.is_gear() || self.bucket == SHIP_BUCKET)
     }
 
     pub fn fits_class(&self, class_type: u32) -> bool {

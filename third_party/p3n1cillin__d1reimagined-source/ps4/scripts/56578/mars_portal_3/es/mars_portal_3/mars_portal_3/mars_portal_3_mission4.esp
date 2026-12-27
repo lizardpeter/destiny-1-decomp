@@ -8,6 +8,7 @@
 
 mars_portal_3_goto_nav pf_objective_gate
 encounter_handle enc_hypogeum_portal3
+encounter_handle bundle_26b38439  # recorded sequences
 
 script init(): pass
 
@@ -18,3 +19,10 @@ script main():
     enc_hypogeum_portal3.begin_entry()
     sleep_until(pf_objective_gate.reached() or enc_hypogeum_portal3.entry_cleared())
     pf_objective_gate.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_gate.seq_is_done())
+    bundle_26b38439.seq_mars_portal3_cue1.cue_stop()
+# end of recorded sequences

@@ -12,6 +12,7 @@
 act_mars_m06_subway_objective_nav pf_objective_subway_interact
 object m06_subway_ghost_pulse
 act_mars_m06_subway_interact pf_placement_subway_interact
+encounter_handle bundle_04e6ac69  # recorded sequences
 
 script init(): pass
 
@@ -20,6 +21,11 @@ script complete():
 
 def user_import():
     pf_placement_subway_interact.bind_listener("0xB0327A81")
+
+# one recording: the conflux (made with the area, position 1) goes to 0 about 10 s after the scan's end
+script sc_vexblock_gone():
+    sleep(10)
+    act_mars_m06_subway.o_m06_subway_vexblock_a.set_device_position(0)
 
 script main():
     sleep(5)  # the 56578 reference notes' wait before the Ghost's pulse
@@ -32,5 +38,19 @@ script main():
     pf_placement_subway_interact._object.set_device_position(0.1)
     sleep(3)
     pf_placement_subway_interact._object.set_device_position(1)
+    sc_vexblock_gone.wake()
     pf_objective_subway_interact.finish()
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_subway_interact.seq_is_done())
+    bundle_04e6ac69.seq_d_subway_clear_s02.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_placement_subway_interact.used())
+    sleep(1.1)
+    bundle_04e6ac69.seq_d_subway_obj_s01.cue_start()
+# end of recorded sequences

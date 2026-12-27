@@ -170,6 +170,76 @@ class Baseline(unittest.TestCase):
 PWSH = shutil.which('pwsh')
 
 
+class HostMoves(unittest.TestCase):
+    def test_each_move_is_from_one_phase_of_the_script_to_the_next_ones_area(self):
+        areas = {}
+        for line in (REPO / 'ps4/fixtures/56578/worlds/slice-sets.tsv').read_text(encoding='utf-8').splitlines():
+            p = line.split('\t')
+            if len(p) > 5 and p[3] == '1':
+                areas.setdefault((p[0], int(p[5], 16)), int(p[1]))
+
+        def fnv1(name):
+            h = 0x811C9DC5
+            for byte in name.encode():
+                h = (h * 0x01000193 & 0xFFFFFFFF) ^ byte
+            return h
+        moves = re.search(r'^D1_AH_SCRIPTS_HOST_MOVES=(.*)$', (PROFILES / 'full-game.env').read_text(encoding='utf-8'), re.M)[1].split(',')
+        self.assertGreater(len(moves), 1)
+        for move in moves:
+            world, a, b = move.split(':')
+            root = REPO / f'ps4/scripts/56578/{world}/es/{world}/{world}.es'
+            names = re.findall(r'^@phase\("[^"]+", "([^"]+)"', root.read_text(encoding='utf-8'), re.M)
+            sets = [areas[world, fnv1(n)] for n in names]
+            self.assertIn((int(a), int(b)), list(zip(sets, sets[1:])), move)
+
+
+class SharedDefaults(unittest.TestCase):
+    """What a mission gets must not depend on where it is played."""
+
+    def test_story_and_quest_knobs_reach_every_way_to_start(self):
+        names = ("D1_QUEST_STARTER", "D1_STORY_FRONTIER")
+        sessions = REPO / "ps4" / "hosting" / "sessions"
+        linux, mac = REPO / "linux" / "d1-linux.sh", REPO / "macos" / "d1-mac.sh"
+        windows = (REPO / "tools" / "launcher" / "Start-D1Session.ps1").read_text(encoding="utf-8")
+        # This PC, Orbit (Play) on Windows, Linux and macOS: session-base.env.
+        orbit = read_profile(REPO / "tools" / "launcher" / "session-base.env")
+        for name in names:
+            self.assertEqual(orbit[name][1], "1", name)
+            # This PC, Mission 1 (and the tester Tower) on Windows: the server knobs of the script itself.
+            self.assertIn(f"'{name}=1'", windows)
+        for script in (linux, mac):
+            text = script.read_text(encoding="utf-8")
+            self.assertIn('orbit) profile="$D1_SRC/tools/launcher/session-base.env"', text, script.name)
+            self.assertIn("D1_QUEST_STARTER=1 D1_STORY_FRONTIER=1", text, script.name)  # This PC, Mission 1
+        # Hosted: every session reads base.env first (orbit, mission1, activity, tower, together); no session file turns a knob off.
+        for path in (REPO / "macos" / "mission1.env", sessions / "base.env"):
+            for name in names:
+                self.assertIn(f"{name}=1", path.read_text(encoding="utf-8").splitlines(), path.name)
+        for path in sessions.glob("*.env"):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.startswith(names):
+                    self.assertTrue(line.endswith("=1"), f"{path.name}: {line}")
+
+    def test_our_servers_have_every_script_setting_of_the_profile(self):
+        section = (PROFILES / 'full-game.env').read_text(encoding='utf-8').split('\n[sidecar]\n')[1].split('\n[')[0]
+        want = {line for line in section.splitlines() if re.fullmatch(r'D1_SCRIPTS_\w+=[^$]+', line)}
+        self.assertIn('D1_SCRIPTS_KNOWN_ORDERS=1', want)
+        for name in ('mission1', 'orbit', 'tower'):       # the others are laid over one of these
+            path = REPO / 'ps4' / 'hosting' / 'sessions' / f'{name}.env'
+            with self.subTest(session=name):
+                self.assertEqual(want - set(path.read_text(encoding='utf-8').splitlines()), set())
+
+    def test_every_place_a_mission_starts_from_waits_the_same(self):
+        found = {}
+        for top in ('ps4/profiles', 'ps4/hosting', 'tools/launcher', 'linux', 'macos', 'native'):
+            for path in (p for p in (REPO / top).rglob('*') if p.is_file() and p.suffix in ('', '.env', '.sh', '.py')):
+                text = path.read_text(encoding='utf-8', errors='replace')
+                values = re.findall(r"^[^#\n]*D1_AH_SCRIPTS_START_DELAY'?\s*[=:]\s*'?([0-9.]+)", text, re.M)
+                found.update({(path.relative_to(REPO).as_posix(), v): v for v in values})
+        self.assertEqual(set(found.values()), {'10'}, found)
+        self.assertIn('ps4/profiles/full-game.env', {p for p, _ in found})
+
+
 @unittest.skipUnless(PWSH, 'pwsh is not installed')
 class DryRun(unittest.TestCase):
     def run_dry(self, *args):

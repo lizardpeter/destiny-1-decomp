@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_tracker\strike_tracker_rec_vex_mega_warpgate.esu
+#
+# The rows vex_mega_warpgate.* that are written only to be opened.
+object warpgate_large_animated

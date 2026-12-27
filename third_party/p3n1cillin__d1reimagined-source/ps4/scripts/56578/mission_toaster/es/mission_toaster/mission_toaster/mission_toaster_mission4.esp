@@ -8,10 +8,13 @@
 # its squads in the eleven steps that run shows them change (the guards and intruders, the Taken
 # ultra, then three waves of Fallen, Cabal and Hive), each once the one before is dead (ours: that
 # the steps are sequential is not observed); the objective is done once the last is dead (ours:
-# what counts as defending is not observed). The phase's navigation point is not written.
+# what counts as defending is not observed).
 
 mission_toaster_objective defend_ghost
+nav_point defend_navpoint
 encounter_handle bundle_14ea3af7
+encounter_handle bundle_02a9932b
+encounter_handle bundle_f5e6b957
 
 script init(): pass
 
@@ -19,6 +22,11 @@ script complete(): pass
 
 script main():
     defend_ghost.announce()
+    defend_ghost._player_objective.nav_point_activate(defend_navpoint)  # waypoint: the live capture's
+    bundle_f5e6b957.open_deck()  # again, for a start at this phase
+    bundle_02a9932b.open_deck_door()
+    # One run of the live capture shuts the command door again as this objective starts; not written, so that nobody is shut out.
     bundle_14ea3af7.begin_defence()
     sleep_until(bundle_14ea3af7.defence_cleared())
+    defend_ghost._player_objective.nav_point_clear()  # waypoint: the live capture's
     defend_ghost.finish()

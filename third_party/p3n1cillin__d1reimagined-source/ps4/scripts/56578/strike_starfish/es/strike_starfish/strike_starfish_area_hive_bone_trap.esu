@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_starfish\strike_starfish_area_hive_bone_trap.esu
+#
+# A prefab's hive_bone_trap row, placed by the encounter it stands in. Our name for the class.
+
+object hive_bone_trap

@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\act_mars_m05_warbase\act_mars_m05_warbase_rec_specops_warbase_key.esu
+#
+# The rows specops_warbase_key.* that are written only to be opened.
+object o_minotaur_eye

@@ -108,6 +108,22 @@ fn unix_now() -> UnixSeconds {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// The items of a loot list the grant can place: those in the responder's item table (the others are progress and markers,
+/// not items), less those a reward list of any of `activities` names with a value. Only the completion's grant pays those:
+/// each difficulty its own list, once a week, so a chest holding both difficulties' items pushes neither's.
+fn real_items(activities: &[u32], items: &[u32]) -> Vec<u32> {
+    const ITEMS: &str = include_str!("../../d1-responder/src/rewards/tables/items.tsv");
+    const REWARDS: &str = include_str!("../../d1-responder/src/rewards/tables/activities.tsv");
+    let first = |l: &str| l.split('\t').next().and_then(|c| c.parse::<u32>().ok());
+    let listed: Vec<u32> = REWARDS
+        .lines()
+        .filter(|l| first(l).is_some_and(|a| activities.contains(&a)))
+        .flat_map(|l| l.split('\t').nth(5).unwrap_or_default().split(','))
+        .filter_map(|r| r.split_once(':').filter(|(_, v)| *v != "0")?.0.parse().ok())
+        .collect();
+    items.iter().copied().filter(|h| !listed.contains(h) && ITEMS.lines().any(|l| first(l) == Some(*h))).collect()
+}
+
 /// One activity instance's run.
 pub struct RunDriver {
     run: ActivityRun,
@@ -269,13 +285,15 @@ impl RunDriver {
 
     /// `D1_RAID_LOOT_PUSH`: each [`Effect::Rewards`] becomes one `items=` grant line for its
     /// character (`source=encounter:<id>`; `source=chest` for the raid's chest, whose encounter id
-    /// is empty). The loot lists are the definition's labelled community stand-ins. A locked
+    /// is empty). The loot lists are the definition's labelled community stand-ins, less what cannot be
+    /// placed or a completion pays from its own list ([`real_items`]). A locked
     /// encounter ([`Effect::RewardsLocked`]) sends nothing.
     fn push_loot(&self, fx: &[Effect]) {
         let Some(f) = &self.loot_push else { return };
         let page = self.run.definition().community_page.clone();
         for e in fx {
             let Effect::Rewards { character, encounter, items } = e else { continue };
+            let items = &real_items(&self.run.definition().activity_hashes, items);
             let Some(c) = self.players.get(character) else {
                 tracing::warn!("activity framework: loot for character {character:#018x}, who is not in the run");
                 continue;
@@ -357,6 +375,15 @@ mod tests {
     }
 
     #[test]
+    fn pseudo_rewards_are_not_loot() {
+        // XP, a reputation, XP Bonus and House of Judgment name no item.
+        assert_eq!(real_items(&[], &[3_006_793_116, 1_904_384_474, 1_315_532_320, 3_110_575_382, 2_759_745_988]), [1_904_384_474]);
+        // Machine Wrath's list is both difficulties': what either's completion pays is not pushed as well.
+        let cores = [1_904_384_474, 2_990_972_208, 3_109_888_176];
+        assert!(real_items(&[1_208_087_916, 1_208_087_919], &cores).is_empty(), "nothing is forwarded");
+    }
+
+    #[test]
     fn a_host_driven_run_follows_the_clients_reports_and_grants_once() {
         let lib = lib();
         let Some(def) = host_driven(&lib) else { panic!("the library has a capture-driven definition") };
@@ -398,6 +425,9 @@ mod tests {
         assert!(!def.encounters[0].rewards.is_empty() && !def.rewards.is_empty(), "stand-in loot lists");
         let loot0: Vec<u32> = def.encounters[0].rewards.iter().flat_map(|r| r.items.iter().copied()).collect();
         let chest: Vec<u32> = def.rewards.iter().flat_map(|r| r.items.iter().copied()).collect();
+        // The chest's other three lines are progress, not items.
+        assert!(chest.contains(&3_974_974_481) && chest.len() == 4, "{chest:?}");
+        let chest = vec![3_974_974_481];
         let join = |v: &[u32]| v.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         let dir = std::env::temp_dir().join(format!("d1-raid-loot-drv-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

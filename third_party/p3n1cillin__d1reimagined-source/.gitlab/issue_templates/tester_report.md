@@ -27,7 +27,7 @@ account ids, keys, your IP address or personal paths. Reports that include them 
 ```
 
 ### Logs
-<!-- Attach the emulator log and the launcher log (%LOCALAPPDATA%\d1reimagined\destiny-launcher.log) by dragging the files here.
+<!-- Attach the emulator log and the launcher log (%LOCALAPPDATA%\ProjectTiger\destiny-launcher.log) by dragging the files here.
 Remove your IP address, user name and any path with your name in it first. Never attach the run folder, the data folder's files, or anything from your dump. -->
 
 ### Screenshots (optional)

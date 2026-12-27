@@ -59,6 +59,7 @@ moon_portal_2_squadwait cw_11
 moon_portal_2_squadwait cw_12
 moon_portal_2_squadwait cw_13
 moon_portal_2_squadwait cw_14
+encounter_handle bundle_62b032e4  # recorded sequences
 
 # The wait on a squad (ours, see moon_portal_2_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
 def carry_mark(sq):
@@ -153,6 +154,102 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("moon_portal_2: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending():
+            if idle_after([sq_wave_left01, sq_wave_left02, sq_wave_left03, sq_wave_left_sustain01, sq_wave_left_sustain02, sq_wave_right01, sq_wave_right02, sq_wave_right03, sq_wave_right_sustain01, sq_wave_right_sustain02, sq_wave_rear01, sq_wave_rear02, sq_wave_rear03, sq_wave_rear04, sq_wave_boss], []) > 0:
+                cw_0.give_up("sq_wave_left01", sq_wave_left01, false)
+                cw_1.give_up("sq_wave_left02", sq_wave_left02, true)
+                cw_2.give_up("sq_wave_left03", sq_wave_left03, false)
+                cw_3.give_up("sq_wave_left_sustain01", sq_wave_left_sustain01, false)
+                cw_4.give_up("sq_wave_left_sustain02", sq_wave_left_sustain02, false)
+                cw_5.give_up("sq_wave_right01", sq_wave_right01, true)
+                cw_6.give_up("sq_wave_right02", sq_wave_right02, false)
+                cw_7.give_up("sq_wave_right03", sq_wave_right03, false)
+                cw_8.give_up("sq_wave_right_sustain01", sq_wave_right_sustain01, false)
+                cw_9.give_up("sq_wave_right_sustain02", sq_wave_right_sustain02, false)
+                cw_10.give_up("sq_wave_rear01", sq_wave_rear01, false)
+                cw_11.give_up("sq_wave_rear02", sq_wave_rear02, false)
+                cw_12.give_up("sq_wave_rear03", sq_wave_rear03, false)
+                cw_13.give_up("sq_wave_rear04", sq_wave_rear04, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_wave_left02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_wave_right01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_wave_left01:
+        return cw_0.still_for()
+    if sq == sq_wave_left02:
+        return cw_1.still_for()
+    if sq == sq_wave_left03:
+        return cw_2.still_for()
+    if sq == sq_wave_left_sustain01:
+        return cw_3.still_for()
+    if sq == sq_wave_left_sustain02:
+        return cw_4.still_for()
+    if sq == sq_wave_right01:
+        return cw_5.still_for()
+    if sq == sq_wave_right02:
+        return cw_6.still_for()
+    if sq == sq_wave_right03:
+        return cw_7.still_for()
+    if sq == sq_wave_right_sustain01:
+        return cw_8.still_for()
+    if sq == sq_wave_right_sustain02:
+        return cw_9.still_for()
+    if sq == sq_wave_rear01:
+        return cw_10.still_for()
+    if sq == sq_wave_rear02:
+        return cw_11.still_for()
+    if sq == sq_wave_rear03:
+        return cw_12.still_for()
+    if sq == sq_wave_rear04:
+        return cw_13.still_for()
+    if sq == sq_wave_boss:
+        return cw_14.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -353,3 +450,16 @@ def first_roar():
 
 def second_roar():
     return pt_ogreroar02.is_triggered()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_i_door_placement.used())
+    sleep(2.9)
+    bundle_62b032e4.mns01_020_020_trigger._dialog_sequence.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(o_scan_sphere_1.get_device_position() == 1)
+    bundle_62b032e4.mns01_030_010_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

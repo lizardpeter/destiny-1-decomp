@@ -119,6 +119,8 @@ export function analyseAst(path, ast, text) {
           : undefined;
         steps.push({
           class: cls,
+          // the step is closed in this method (finished, or the next one starts): a caller cannot be the one waiting
+          ended: j < evs.length,
           file: path,
           line: s.line,
           method: m.name,

@@ -18,6 +18,7 @@ mission_hound_objective bunker_goto_shield_obj
 mission_hound_objective bunker_destroy_generators_generic_obj
 mission_hound_goto_nav bunker_go_to_trenches_obj
 encounter_handle bundle_7aae6008
+encounter_handle bundle_56182075
 
 script init(): pass
 
@@ -30,12 +31,15 @@ script main():
     bunker_go_to_gun_obj.finish()
     bunker_goto_shield_obj.announce()
     bundle_7aae6008.begin_interior()
-    sleep_until(bundle_7aae6008.interior_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_7aae6008.interior_cleared() or bundle_56182075.passed())
     bunker_goto_shield_obj.finish()
     bunker_destroy_generators_generic_obj.announce()
+    bundle_7aae6008.place_area_4()
     bundle_7aae6008.begin_top()
-    sleep_until(bundle_7aae6008.top_cleared())
+    sleep_until(bundle_7aae6008.top_cleared() or bundle_56182075.passed() or bundle_7aae6008.targets_gone_4())
     bunker_destroy_generators_generic_obj.finish()
     bunker_go_to_trenches_obj.announce()
-    sleep_until(bunker_go_to_trenches_obj.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(bunker_go_to_trenches_obj.reached() or bundle_56182075.entered())
     bunker_go_to_trenches_obj.finish()

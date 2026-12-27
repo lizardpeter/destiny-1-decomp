@@ -21,6 +21,9 @@
 # STAND-INS (ours): once the party is at the entrance, each of the two volumes is waited on 30 s at most.
 
 mars_portal_1_com01_goto_nav pf_tv_entrance
+encounter_handle enc_penthouse_portal1_com01
+encounter_handle enc_atrium_portal1_com01
+encounter_handle bundle_66ee139c  # recorded sequences
 
 script init(): pass
 
@@ -31,12 +34,27 @@ player_trigger pt_atrium_initialize01 bind(tv_atrium_initialize01)
 trigger_volume tv_atrium_entrance01
 player_trigger pt_atrium_entrance01 bind(tv_atrium_entrance01)
 script main():
+    enc_atrium_portal1_com01.open_recorded_1()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     pt_atrium_initialize01.reset()
     pt_atrium_entrance01.reset()
     pf_tv_entrance.announce()
-    sleep_until(pf_tv_entrance.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_tv_entrance.reached() or enc_penthouse_portal1_com01.entered())
     pf_tv_entrance.finish()
     sleep_until_timeout(pt_atrium_initialize01.is_triggered(), 30)  # stand-in, ours: capped
     sleep_until_timeout(pt_atrium_entrance01.is_triggered(), 30)  # stand-in, ours: capped
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_tv_entrance.seq_is_up())
+    bundle_66ee139c.cue_intro.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_tv_entrance.seq_is_done())
+    sleep(1.1)
+    bundle_66ee139c.mss01_010_020_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

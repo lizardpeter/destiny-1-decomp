@@ -142,12 +142,14 @@ fn cast_frames(
     Ok(Some(d1_activity_host::state::CastFrames { authority, team0: build(0)?, team_minus1: build(-1)?, personal: personal(&bare) }))
 }
 
-/// One `D1_AH_WORLD_TABLE` line: `index world sensor_group sensor_file [start_region]`.
+/// One `D1_AH_WORLD_TABLE` line: `index world sensor_group sensor_file [start_region]`. With `xur` the
+/// world as it is on Xûr's weekend, `None` when that is no different.
 fn hand_row(
     path: &str,
     line: &str,
     params: &d1_oracle::sensor::SensorPhaseUpdate,
-) -> anyhow::Result<(u16, d1_activity_host::state::ServedWorld)> {
+    xur: bool,
+) -> anyhow::Result<Option<(u16, d1_activity_host::state::ServedWorld)>> {
     let f: Vec<&str> = line.split_whitespace().collect();
     if f.len() != 4 && f.len() != 5 {
         anyhow::bail!("D1_AH_WORLD_TABLE line {line:?}: want `index world sensor_group sensor_file [start_region]`");
@@ -165,6 +167,12 @@ fn hand_row(
         .ok_or_else(|| anyhow::anyhow!("D1_AH_WORLD_TABLE: bad sensor group {:?}", f[2]))?;
     let list = std::fs::read_to_string(d1_activity_host::sensor_list::listed_path(path, f[3]))
         .map_err(|e| anyhow::anyhow!("D1_AH_WORLD_TABLE {}: {e}", f[3]))?;
+    let list = if xur {
+        let Some(list) = d1_activity_host::sensor_list::for_xur(&list) else { return Ok(None) };
+        list
+    } else {
+        list
+    };
     let mut world_params = params.clone();
     if world_params.authority.is_none() {
         world_params.authority = d1_activity_host::generated::sensor_authority(Some(index));
@@ -192,11 +200,17 @@ fn hand_row(
         personal: d1_activity_host::generated::named_frames(&world_params, group, &list),
         cast,
     };
-    Ok((index, world))
+    Ok(Some((index, world)))
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    // Every world's destination from the world table: most story and quest names carry no planet.
+    if let Some(dir) = std::env::var("D1_AH_WORLDS").ok().filter(|d| !d.is_empty()) {
+        let table = d1_activity_host::generated::read_destinations(std::path::Path::new(&dir))
+            .map_err(|e| anyhow::anyhow!("D1_AH_WORLDS {dir}: {e:#}"))?;
+        d1_activity_host::open_world::set_world_destinations(table);
+    }
     match cli.command {
         Command::Controls => std::process::exit(d1_activity_host::controls::main()),
         Command::CheckScripts { activity, jobs, budget, worlds, strict } => {
@@ -741,6 +755,8 @@ fn main() -> anyhow::Result<()> {
             let mut sensor_phase_file = None;
             let mut sensor_team_frames: Option<(Vec<u8>, Vec<u8>, std::collections::HashSet<u16>)> = None;
             let mut world_table: std::collections::HashMap<u16, d1_activity_host::state::ServedWorld> = std::collections::HashMap::new();
+            // The worlds of the table that are different while Xûr is there.
+            let mut xur_worlds = world_table.clone();
             let mut mission_steps: std::collections::HashMap<u16, Vec<d1_activity_host::state::MissionStep>> = std::collections::HashMap::new();
             let mut control_builder: Option<d1_activity_host::state::ControlBuilder> = None;
             let mut script_config: Option<std::sync::Arc<d1_activity_host::script_bridge::ScriptConfig>> = None;
@@ -869,8 +885,8 @@ fn main() -> anyhow::Result<()> {
                         let text = std::fs::read_to_string(&path)
                             .map_err(|e| anyhow::anyhow!("D1_AH_WORLD_TABLE {path}: {e}"))?;
                         for line in text.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()) {
-                            let (index, world) = hand_row(&path, line, &params)?;
-                            world_table.insert(index, world);
+                            world_table.extend(hand_row(&path, line, &params, false)?);
+                            xur_worlds.extend(hand_row(&path, line, &params, true)?);
                         }
                     }
                     // ⭐ D1_AH_WORLDS=<folder>: the generated world tables (ps4/fixtures/56578/worlds,
@@ -1269,6 +1285,10 @@ fn main() -> anyhow::Result<()> {
                 Default::default()
             };
 
+            if d1_activity_host::state::public_ambient() {
+                tracing::info!("⭐ D1_AH_PUBLIC_AMBIENT=1 - the patrols {:?} count as listed playlists", d1_activity_host::state::PATROL_PLAYLISTS);
+            }
+
             // ── stream G ── D1_AH_PUBLIC_HOST=1: serve a connection whose join names a mission host
             // as that public region's own host (d1_activity_host::public_host), with the region
             // lists in D1_AH_PUBLIC_TABLE (default ps4/fixtures/56578/public/public-table.txt).
@@ -1369,7 +1389,25 @@ fn main() -> anyhow::Result<()> {
                     // D1_AH_PUBLIC_GROW: with the knob off the grown lists are empty and nothing changes.
                     .with_grown(&lists);
                     match ambient_factory {
-                        Some(f) => host.with_ambient_scripts(f),
+                        Some(f) => {
+                            // Their chests and material nodes, from the same export as the patrols' (script_bridge.rs, `Patrols`).
+                            use d1_activity_host::{open_world::Destination, public_host::ambient_world_of, world_loot};
+                            let set = |k: &str| std::env::var(k).ok().filter(|d| !d.trim().is_empty());
+                            let dir = set("D1_AH_PUBLIC_PATROL_CONTENT").or_else(|| set("D1_BUNDLES_DIR")).unwrap_or_default();
+                            let worlds: Vec<_> = Destination::ALL.into_iter().filter_map(ambient_world_of).collect();
+                            let sites = world_loot::load(std::path::Path::new(&dir), &worlds).unwrap_or_else(|e| {
+                                tracing::warn!("⚠ no chests or material nodes in the public areas: {e}");
+                                Default::default()
+                            });
+                            match sites.values().map(|s| s.len()).sum::<usize>() {
+                                0 => tracing::warn!(
+                                    "⚠ no chests or material nodes in the public areas: {dir:?} has no <world>.places.json \
+                                     (lab/script-runner/tools/worldexport.py)"
+                                ),
+                                n => tracing::info!("⭐ D1_AH_PUBLIC_AMBIENT=1 - {n} chests and material nodes in the public areas of {} worlds", sites.len()),
+                            }
+                            host.with_ambient_scripts(f).with_world_loot(sites)
+                        }
                         None => host,
                     }
                 })
@@ -1409,7 +1447,12 @@ fn main() -> anyhow::Result<()> {
                         if let Some((a, b, set)) = sensor_team_frames.clone() {
                             i.set_sensor_team_frames(a, b, set);
                         }
-                        i.set_world_table(world_table.clone());
+                        let mut worlds = world_table.clone();
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                        if now.is_ok_and(|t| d1_activity_host::sensor_list::xur_present(t.as_secs())) {
+                            worlds.extend(xur_worlds.clone());
+                        }
+                        i.set_world_table(worlds);
                         i.set_mission_steps(mission_steps.clone());
                         // ⭐ D1_AH_HOLD_STEPS_IN_SLICE_LOAD=1: hold due mission steps while the client loads
                         // a slice set; D1_AH_HOLD_STEPS_MAX_S (default 60) releases them if it never arrives.
@@ -1516,7 +1559,7 @@ mod tests {
             if ![0, 1, 165].contains(&index) {
                 continue;
             }
-            let (index, world) = hand_row(path, line, &params).unwrap();
+            let (index, world) = hand_row(path, line, &params, false).unwrap().unwrap();
             assert_eq!(world.cast.is_some(), index != 165, "activity {index}");
             if let Some(cast) = world.cast {
                 assert_ne!(cast.team_minus1, world.team_minus1, "without the table");

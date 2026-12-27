@@ -401,7 +401,7 @@ impl GlobalActivityState {
     /// (the entry of that activity's list). 56578 eboot address, unverified: the client's copy of
     /// this state keeps them at `+0x191A` / `+0x191C`, read at `0x817841` and passed to `0x7DD170`
     /// (the mode, and with it the scoreboard definition). Only `state.rs`'s `name_playlist` calls
-    /// it, and only for an activity `D1_AH_PLAYLIST_ACTIVITIES` lists.
+    /// it, for an activity `D1_AH_PLAYLIST_ACTIVITIES` lists and, with `D1_AH_OWN_RULES=1`, with `0xFFFF` (none) for the others.
     pub fn set_playlist(&mut self, index: u16, entry: i32) {
         let at = Self::ACTIVITY_INDEX + 2;
         self.blob[at..at + 2].copy_from_slice(&index.to_le_bytes());
@@ -888,6 +888,34 @@ impl ReplicateMembership {
         self.image[o + 4] = 0;
         self.image[o + 8..o + 12].copy_from_slice(&index.to_le_bytes());
         self.image[o + 12..o + 16].copy_from_slice(&name_hash.to_le_bytes());
+        Ok(())
+    }
+
+    /// The world restart of a wipe: group block `+0x2E48` field `+0x21C0`, type `0x80800C93` = {u8 epoch, u3 state,
+    /// i32 tick}. The client's world takes its row generation from the epoch when it starts (56578 `0x2A0DF2`) and drops
+    /// every row frame of another generation (`0x2A1E88`); state 0 is normal play (`0x10BA00`).
+    pub const WORLD_RESTART: usize = 0x2E48 + 0x21C0;
+
+    /// In a member's properties (and at the same place in its udt 21 report): the token of the slice-set request its
+    /// game took up. After a request with a token of its own the client loads nothing until every member's copy in this
+    /// list carries it (56578 `0x7825F7`, "Waiting on PAH peer mask").
+    pub const MEMBER_REQUEST_TOKEN: usize = 0x1F9;
+    /// The client's own teleport state in its udt 21 (56578 `0x7898C4`): 0 = none, 3 = arrived, waits for the host's 3.
+    pub const CLIENT_TELEPORT_STATE: usize = 0x208;
+
+    /// Write the restart, and with `slice` the area it starts in (over [`Self::GROUP_SLICE_REQUEST`]).
+    pub fn set_world_restart(&mut self, r: &crate::script_bridge::WorldRestart, slice: bool) -> Result<(), String> {
+        let o = Self::WORLD_RESTART;
+        if self.image.len() < Self::GROUP_SLICE_REQUEST + 0x10 {
+            return Err(format!("membership image is {} bytes, too short for +0x{o:X}", self.image.len()));
+        }
+        self.image[o] = r.epoch;
+        self.image[o + 1] = r.state();
+        self.image[o + 4..o + 8].copy_from_slice(&r.tick.to_le_bytes());
+        if let Some((set, name)) = r.area.filter(|_| slice) {
+            self.set_slice_request(r.request, set, name)?;
+            self.image[Self::GROUP_SLICE_REQUEST + 4] = if r.step == 0 { r.epoch.wrapping_sub(1) } else { r.epoch };
+        }
         Ok(())
     }
 

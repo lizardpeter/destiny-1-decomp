@@ -4,14 +4,15 @@
 # es\mission_paradox\mission_paradox\bundle_795379bc.es
 #
 # The vault: the bundle 0x795379bc (slice set 224; no name found for it). Written: its gate
-# trigger (gate_trigger, with its volume gate_volume). That reaching it is what opens the vault is
-# read from the row names; one run of the live capture does not show it change. Not written: the
-# gate device (warp_ruins_gate_device: a device row with no object row, and nothing is sent for
-# one), the squads, the gate performance, the kill volumes, the AI objective and the firing areas.
+# trigger (gate_trigger, with its volume gate_volume) and its gate (warp_ruins_gate_device). That
+# reaching it is what opens the vault is read from the row names; one run of the live capture does
+# not show it change. Not written: the squads, the gate performance, the kill volumes, the AI
+# objective and the firing areas.
 
 @activity_bundle(0x795379bc)
 trigger_volume gate_volume
 player_trigger gate_trigger bind(gate_volume)
+device warp_ruins_gate_device
 
 def arm_squad(sq):
     pass
@@ -57,6 +58,9 @@ def fight(squads, groups):
 def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
+
+def open_gate():
+    warp_ruins_gate_device.set_device_position(1)
 
 def arm_gate():
     gate_trigger.reset()

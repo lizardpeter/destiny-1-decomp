@@ -14,15 +14,21 @@
 trigger_volume destination_volume
 player_trigger destination_trigger bind(destination_volume)
 mission_deja_objective goto_selection_objective
+nav_point selection_nav_point
 encounter_handle bundle_72133705
+encounter_handle bundle_f3b33635
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_72133705.create_boss_door()
     goto_selection_objective.announce()
+    goto_selection_objective._player_objective.nav_point_activate(selection_nav_point)  # waypoint: the live capture's
     bundle_72133705.begin_ambient()
     destination_trigger.reset()
-    sleep_until(destination_trigger.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(destination_trigger.is_triggered() or bundle_f3b33635.entered())
+    goto_selection_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     goto_selection_objective.finish()

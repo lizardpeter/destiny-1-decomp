@@ -841,6 +841,7 @@ async fn drive(
     tracing::info!("AH connection from {peer}");
     let mut last_tick = Instant::now();
     loop {
+        conn.instance.note_presence(&peer);
         let n = match tokio::time::timeout(poll, sock.read(&mut chunk)).await {
             Ok(r) => r?,
             // ⭐⭐ Nothing arrived. The client's liveness test is OUR transmit idle time, so this
@@ -958,6 +959,7 @@ pub async fn serve(
     match bind {
         AhBind::Listen(addr) => {
             let listener = tokio::net::TcpListener::bind(addr).await?;
+            crate::discord_status::serve_queries(listener.local_addr()?).await;
             let push_id = crate::push::push_bap_message_id();
             tracing::info!(
                 "activity-host listening on {} - codec: {}",

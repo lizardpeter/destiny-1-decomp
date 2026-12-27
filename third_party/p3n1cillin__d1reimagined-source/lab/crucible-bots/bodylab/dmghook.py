@@ -8,8 +8,7 @@ of member-function pointers in the eboot's data: [eboot+0x19A5278] = 0x73F3D0 ('
 points each entry at a cave that copies the 0x100-byte event record into a ring buffer, then jumps to the original.
 Ring: data + 0 = u32 count, entries at data + 0x40 + (n % 256) * 0x108: u32 tag (1 caused / 2 received), u32 n,
 then 0x100 bytes of the event."""
-import ctypes, struct
-from ctypes import wintypes as wt
+import struct
 
 # 18:58: patching the member-pointer table did nothing (0 events while you died): it is copied at start-up. So the
 # code is patched instead: the first bytes of each handler (up to and including 'call 0x3283F0') jump to a cave that
@@ -51,11 +50,8 @@ def _cave(data, ev_fn, ret, prologue, tag):
 class DamageTap:
     def __init__(self, game):
         self.g, self.p, self.base = game, game.p, game.base
-        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        k32.VirtualAllocEx.restype = ctypes.c_void_p
-        k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
-        self.data = k32.VirtualAllocEx(self.p.h, None, 0x40 + RING * ESIZE + 0x100, 0x3000, 0x04)
-        self.code = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x40)
+        self.data = self.p.alloc(0x40 + RING * ESIZE + 0x100)
+        self.code = self.p.alloc(0x1000, code=True)
         self.p.write(self.data, b'\x00' * 0x40)
         self.saved = []
         self.seen = 0

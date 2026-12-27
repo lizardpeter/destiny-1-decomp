@@ -93,7 +93,7 @@ Order is `capture` except the first and last phases, which are inferred (above).
 | # | Phase row | Region (slice set) | Objectives (row group) | Encounter | The phase |
 |---|---|---|---|---|---|
 | 1 | `phase_shattered_coast_intro` | `shattered_coast` (161, the start) | none | none | ready, then the intro cinematic until it is done (inferred first) |
-| 2 | `phase_shattered_coast_sensors` | `0x8E80D8BE` (24) | sensor 1, sensor 2 | `bundle_22859cf8` | each terminal is armed as its objective is announced and the objective waits for a player to use it (the interact prompt; the activity-flag filter form, as the conflux), then the Ghost's scan wait, 54 s and 40 s (the 56578 reference timing; stand-in: that the scan follows the use and whether the player must stay are not observed), then the objective's completion line |
+| 2 | `phase_shattered_coast_sensors` | `0x8E80D8BE` (24) | sensor 1, sensor 2 | `bundle_22859cf8` | each terminal is armed as its objective is announced and the objective waits for a player to use it (the interact prompt; the activity-flag filter form, as the conflux), then the Ghost's scan (the object at 0.3, then 1 after 18 s and 11 s; the sensor's cage opens 2 s later; one run of the live capture; stand-in: whether the player must stay is not observed), then the objective's completion line |
 | 3 | `phase_entrance_goto` | `shattered_coast` (160) | enter the academy | none | the phase's trigger (`pt_entrance`) |
 | 4 | `phase_entrance_vex_conflux` | `entrance` (64) | Vex block, Kill the Vex | `enc_entrance_m01` | Place the model and dummies with the scan. Use starts the two lines and the fight. Announce Kill the Vex after the second line and keep it active into defence. |
 | 5 | `phase_entrance_resist_vex` | `entrance` (64) | Resist the Vex | `enc_entrance_m01` | Start the objective with the first defensive group. Finish both combat objectives after clearance, then play the closing dialogue. |
@@ -111,7 +111,7 @@ The test also checks that every declared member (60 of them) is a row of its bun
 - 15 s: how long an objective's incoming and completion lines may hold it (`*_objective*.esu`, `*_goto*.esu`). Open value, placeholder of ours.
 There is no boss gate in the entrance.
 - Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). The two 20 s waits on a trigger are the reference's; no other wait on a trigger, a health reading or a line is capped. Not seen in game yet.
-- 54 s and 40 s: how long the Ghost's scan runs after a sensor terminal is used, the 56578 reference notes' timing (one reference). Stand-in: that the scan follows the use, and whether the player must stay for it, are not observed; each wait starts after the objective's incoming line has finished (up to 15 s), so completion is a little later than in the reference. An optional reminder line before the second sensor and a closing line are not rows of this bundle and are not written.
+- 18 s and 11 s: how long the Ghost's scan runs after a sensor terminal is used, one run of the live capture (the 56578 reference notes have 54 s and 40 s). Stand-in: that the part position marks the use, and whether the player must stay for the scan, are not observed. An optional reminder line before the second sensor and a closing line are not rows of this bundle and are not written.
 - The Vex block is done by a player using the conflux (the reference completes it on the block's interactable); the marching squads no longer end it. Ours: the interaction is the activity-flag filter form (an object, a filter and an interactable).
 - 3 s: the wait before the activity completes. Open value, ours.
 - Ours, inferred from names and the prompt without a model. Create `o_vex_block_network_a` when arming the block. The dummy placement and mapping of captured squads to waves are also ours.
@@ -139,3 +139,13 @@ D1_BUNDLES_DIR=<content export> node tools/story-gen/gen.mjs        # regenerate
 ```
 
 The compile tests need only BullShcript; the replays skip, saying so, without `D1_BUNDLES_DIR`.
+
+## Waypoints
+
+Where an objective has no navigation point row of its own, the phase scripts set its waypoint from another point row of
+the phase, as listed in `tools/script-host/tools/strike-gen/markers.mjs` (the live capture's, or ours by analogy). Those
+rows are written, whatever the text above says of nav and action points.
+
+## A fight already left behind (ours)
+
+Ours: in phase 2 a wait on a fight, console or flag of an area also ends once every player has been in a later area, one the mission has not used before: the area's own scripts stop running when no player is left there, so the wait could never end. In a fireteam the fight goes on while one player has not been further, and its area's scripts keep running. A squad left behind is not removed. Not covered: bosses, hard-wipe rooms, ways the script itself keeps shut. Offline results only: nothing here says how it plays in game.

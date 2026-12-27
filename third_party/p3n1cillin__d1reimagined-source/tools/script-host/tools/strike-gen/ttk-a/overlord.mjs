@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { loadWorld, Bundle, L, HDR, OUT, write, wrapComment } from "./lib.mjs";
-import { esus, root, mission, encounter } from "./common.mjs";
+import { esus, root, mission, encounter, deviceOrders, doorEncounter } from "./common.mjs";
 const BS = String.fromCharCode(92);
 const W = "strike_overlord";
 const world = loadWorld(W);
@@ -51,7 +51,9 @@ def used():
   B.one("pt_anchor_back");
   const door = "objective_overlord_door_to_tank";
   const bayOrders = B.orders(door, bay), hallOrders = B.orders(door, hall);
-  encounter(W, "enc_hold_overlord", "0xEFF1B0C8", `The hold: the encounter of hold_goto, hold_door and hold_tank, in the bundle whose group id is 0xeff1b0c8 (slice set 96, region hold; its name was not found, so the file name is ours and the bundle is written as its hash). The engine bay squads, the hall squads and the firing line, then the tank with its guards, its three rounds of adds and the two named squads. The Taken variants (names ending in _taken) and the Taken turrets and goto-deck squads are not placed. Authored from the row names (the bundle's objectives are objective_overlord_hold, _door_to_tank and _goto_deck, in this order); the order of the squads is ours. Not written: the vents, the mines, the ammo crates, the fx objects and the volumes pt_deck and tv_deck (the walk to the deck is the deck phase's own).`,
+  const vents = B.pick(22, "d_vent0[1-6]");
+  const ventsAt = (position) => vents.map((v) => [v, position]);
+  encounter(W, "enc_hold_overlord", "0xEFF1B0C8", `The hold: the encounter of hold_goto, hold_door and hold_tank, in the bundle whose group id is 0xeff1b0c8 (slice set 96, region hold; its name was not found, so the file name is ours and the bundle is written as its hash). The engine bay squads, the hall squads and the firing line, then the tank with its guards, its three rounds of adds and the two named squads. The six vent devices are closed as the party sets out, opened as the hall objective is shown and closed again when the tank is down (one run of the live capture). The Taken variants (names ending in _taken) and the Taken turrets and goto-deck squads are not placed. Authored from the row names (the bundle's objectives are objective_overlord_hold, _door_to_tank and _goto_deck, in this order); the order of the squads is ours. Not written: the mines, the ammo crates, the fx objects and the volumes pt_deck and tv_deck (the walk to the deck is the deck phase's own).`,
     B.decls().replace(/^/, "bool bay_done = false\nbool hall_done = false\nbool tank_done = false\n"), `
 def begin_bay():
     sc_bay.wake()
@@ -77,13 +79,13 @@ def hall_cleared():
 def begin_tank():
     sc_tank.wake()
 
-# The tank's guards first; the rear guard and the named squads when the party is at the back
-# (pt_anchor_back); the tank comes with its adds in three rounds.
+# The tank with its first guards, as in the recording; the rear guard and the named squads when the party is at the back
+# (pt_anchor_back), then the adds in three rounds.
 script sc_tank():
+    place_group(${L(tank)})
     fight(${L(guard)})
     sleep_until(pt_anchor_back.is_triggered())
     fight(${L(back)})
-    place_group(${L(tank)})
     fight(${L(adds1)})
     fight(${L(adds2)})
     fight(${L(adds3)})
@@ -92,8 +94,22 @@ script sc_tank():
 
 def tank_dead():
     return tank_done
-`, { waitFall: true });
+
+${deviceOrders({ close_vents: ventsAt(0), open_vents: ventsAt(1) })}`, { waitFall: true });
 }
+doorEncounter(W, "enc_bow_overlord", "0x3FB99687", `The ship's bow door (bundle 0x3fb99687; its name was not found, so the file name is ours). The capture creates it open, before anything the party does, so it is ordered open as the strike starts (that it is the start is inferred).`,
+  { open_bow: [["bow_door_device", 1]] });
+doorEncounter(W, "enc_doors_overlord", "0x02A9932B", `The doors of the hold and the deck (bundle 0x02a9932b; its name was not found, so the file name is ours). The wall door is created open right after the hold objective is shown; the engine bay and hangar doors open right after the hall objective is shown; the deck door opens right after the deck objective is shown (capture). The three that open later are first ordered closed as the strike starts (ours).`,
+  {
+    close_ways: [["bay1_door_device", 0], ["hanger1_door_device", 0], ["deck_door_device", 0]],
+    open_wall: [["wall_door_device", 1]],
+    open_bay: [["bay1_door_device", 1], ["hanger1_door_device", 1]],
+    open_deck: [["deck_door_device", 1]],
+  });
+doorEncounter(W, "enc_hull_overlord", "0xF5E6B957", `The hull and crux doors (bundle 0xf5e6b957; its name was not found, so the file name is ours). The capture opens the hull door right after the first fodder squad of the deck reports, and the crux door later, right after a performance squad of the deck reports. Our deck fight can be walked past, so the hull door is opened as the deck objective is shown and the crux door as the way to the crux is the objective (inferred: the earliest moments that shut nobody out). The command door of the bundle is not ordered (the capture does not show it).`,
+  { close_ways: [["crux_door_device", 0]], open_hull: [["hull_door_device", 1]], open_crux: [["crux_door_device", 1]] });
+doorEncounter(W, "enc_arena_overlord", "0x74C2D39E", `The doors of the crux arena (bundle 0x74c2d39e; its name was not found, so the file name is ours). The capture opens the arena door a few seconds after the turret objective is shown, and the boss door as the first control is used; both are opened as the boss phase starts (inferred: the earliest moment that shuts nobody out). One run of the live capture shuts the arena door again at that same moment; not written, so that nobody is shut out.`,
+  { open_arena: [["arena1_door_device", 1], ["boss1_door_device", 1]] });
 { // deck
   const B = new Bundle(world, 0xce021118);
   const perf = B.sq("sq_performance0[123]");
@@ -177,9 +193,15 @@ root(W, {
 mission(W, 1, 7, phases[0][0], "to the hold. Once the party is ready the activity goes live. The objective's trigger has no volume row and is bound to the phase's location row (hold); the engine bay squads (enc_hold_overlord) are fought while it is shown. The phase plays in the public slice set 152 and ends on entering the hold, slice set 96 (capture, Xbox 360, build 51539); slice set 0, the block, is never visited.",
   `strike_overlord_goto_area pf_enter_hold
 location hold
-encounter_handle enc_hold_overlord`, `
+encounter_handle enc_hold_overlord
+encounter_handle enc_bow_overlord
+encounter_handle enc_doors_overlord`, `
 script main():
-${LIVE}    pf_enter_hold.announce()
+${LIVE}    enc_bow_overlord.open_bow()
+    enc_doors_overlord.close_ways()
+    enc_hold_overlord.close_vents()
+    pf_enter_hold.announce()
+    enc_doors_overlord.open_wall()
     enc_hold_overlord.begin_bay()
     sleep_until(enc_hold_overlord.bay_cleared())
     sleep_until(pf_enter_hold.reached())
@@ -190,9 +212,12 @@ def user_import():
 `);
 mission(W, 2, 7, phases[1][0], "the door of the hold. The objective ends in its volume; the hall squads and the firing line (enc_hold_overlord) are fought first.",
   `strike_overlord_goto pf_hold_door
-encounter_handle enc_hold_overlord`, `
+encounter_handle enc_hold_overlord
+encounter_handle enc_doors_overlord`, `
 script main():
     pf_hold_door.announce()
+    enc_hold_overlord.open_vents()
+    enc_doors_overlord.open_bay()
     enc_hold_overlord.begin_hall()
     sleep_until(enc_hold_overlord.hall_cleared())
     sleep_until(pf_hold_door.reached())
@@ -201,21 +226,29 @@ script main():
 mission(W, 3, 7, phases[2][0], "the tank. The objective is announced and the tank's guards come when the party reaches the tank's volume (pt_tank); the phase ends when the tank is down. sv_spawn_override_hold_tank is a volume with no use here.",
   `strike_overlord_objective pf_destroy_tank
 encounter_handle enc_hold_overlord
+encounter_handle enc_doors_overlord
 trigger_volume tv_tank
 player_trigger pt_tank bind(tv_tank)`, `
 script main():
+    enc_doors_overlord.open_bay()
     pf_destroy_tank.announce()
     sleep_until(pt_tank.is_triggered())
     enc_hold_overlord.begin_tank()
     sleep_until(enc_hold_overlord.tank_dead())
+    enc_hold_overlord.close_vents()
     pf_destroy_tank.finish()
 `);
 mission(W, 4, 7, phases[3][0], "to the deck. The objective's trigger has no volume row and is bound to the phase's location row (deck); the deck's squads (enc_deck_overlord) are fought while it is shown.",
   `strike_overlord_goto_area pf_enter_deck
 location deck
-encounter_handle enc_deck_overlord`, `
+encounter_handle enc_deck_overlord
+encounter_handle enc_doors_overlord
+encounter_handle enc_hull_overlord`, `
 script main():
     pf_enter_deck.announce()
+    enc_doors_overlord.open_deck()
+    enc_hull_overlord.close_ways()
+    enc_hull_overlord.open_hull()
     enc_deck_overlord.begin_deck()
     sleep_until(enc_deck_overlord.deck_cleared())
     sleep_until(pf_enter_deck.reached())
@@ -226,9 +259,12 @@ def user_import():
 `);
 mission(W, 5, 7, phases[4][0], "to the crux. The objective's trigger has no volume row and is bound to the phase's location row (crux).",
   `strike_overlord_goto_area pf_enter_crux
-location crux`, `
+location crux
+encounter_handle enc_hull_overlord`, `
 script main():
     pf_enter_crux.announce()
+    enc_hull_overlord.open_hull()
+    enc_hull_overlord.open_crux()
     sleep_until(pf_enter_crux.reached())
     pf_enter_crux.finish()
 `, `
@@ -241,9 +277,13 @@ strike_overlord_placement pf_interact_boss_placement
 strike_overlord_objective pf_kill_bosses
 strike_overlord_objective pf_disable_turrets
 encounter_handle enc_crux_overlord
+encounter_handle enc_arena_overlord
+encounter_handle enc_hull_overlord
 trigger_volume tv_open_arena
 player_trigger pt_open_arena bind(tv_open_arena)`, `
 script main():
+    enc_hull_overlord.open_crux()
+    enc_arena_overlord.open_arena()
     pf_interact_boss_objective.announce()
     pf_interact_boss_placement.arm()
     sleep_until(pf_interact_boss_placement.used())

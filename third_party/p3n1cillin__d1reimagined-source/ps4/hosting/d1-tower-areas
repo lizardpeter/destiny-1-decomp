@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # d1-tower-areas [OUT_DIR]: the world tables that serve ALL the Tower's areas (the sessions' D1_AH_WORLD_TABLE points
 # at ${PRIVATE}/tower-areas/...). Built from the current release's own fixtures with tools/ps4_setup/d1-tower-npcs.py
-# (a diagnostic stand-in list: see that tool). Writes into OUT_DIR (default <D1H_PRIVATE>/tower-areas):
+# (each record with its recorded value: see that tool). Writes into OUT_DIR (default <D1H_PRIVATE>/tower-areas):
 #   sensor-clients-city_tower_all-areas.txt           the extended Tower list
 #   world-table-tower-all-areas.txt                   tower sessions (world-table-tower.txt, Tower rows retargeted)
 #   world-table-cine-live-tower-all-areas.txt         orbit and mission1 sessions (world-table-cine-live.txt, Tower rows retargeted)

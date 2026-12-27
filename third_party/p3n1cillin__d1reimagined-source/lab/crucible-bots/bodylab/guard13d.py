@@ -8,8 +8,7 @@ index: entry i of obj+0xA60, its handle resolved, then a 16-byte vector from tha
 with supers out). The read at 0x13D203 now checks the address is a plausible user pointer; if not the getter returns a
 zero vector and counts it. The getter is a leaf (vmovaps; ret), so the cave returns for it.
     guard13d.py install | status | remove"""
-import os, sys, struct, ctypes, json
-from ctypes import wintypes as wt
+import os, sys, struct, json
 HERE = os.path.dirname(os.path.abspath(__file__)); MOD = os.path.dirname(HERE)
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(MOD, 'lab'))
 import lab
@@ -39,12 +38,9 @@ def install(g, say=print):
     if any(pad):
         say(f'guard 0x13D203: not installed, padding 0x18D46C0 is not free ({pad.hex()})')
         return None
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.VirtualAllocEx.restype = ctypes.c_void_p
-    k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
-    cave = k32.VirtualAllocEx(p.h, None, 0x1000, 0x3000, 0x40)
+    cave = p.alloc(0x1000, code=True)
     if not cave:
-        say('guard 0x13D203: VirtualAllocEx failed'); return None
+        say('guard 0x13D203: no memory in the game'); return None
     p.write(cave, CAVE)
     g.g['patch_code'](p, base + TRAMP, b'\xff\x25\x00\x00\x00\x00' + struct.pack('<Q', cave))
     g.g['patch_code'](p, base + SITE, b'\xe9' + struct.pack('<i', base + TRAMP - (base + SITE + 5)) + b'\x90' * 3)

@@ -63,7 +63,7 @@ WORLD_TAG = {}  # content index -> its definition's content tag (art-arrangement
 # elements at marker+8): Vex #7371 {5: 4046, 6: 4047}, Lightmail helmet {0: 549, 1: 550, 2: 551},
 # Generalist Shell {15: 2493}. Our entries carried six zero pairs, i.e. "channel 0 = dye 0".
 DYES_AT, DYE_SLOTS, DYE_LIST = 0x28, 6, 0x8080101C
-TAGS = os.path.join(m.WORK, "tags")
+TAGS = os.path.join(m.WORK, "definitions")  # not "tags": up to 0.1.39 that could hold another package's entries
 
 
 def definition(tag):

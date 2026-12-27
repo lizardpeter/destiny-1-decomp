@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Phase 4, phase_dock_defend: open the door, defend the Ghost. The first objective is the
-# door terminal of the dock (used by a player, then the phase's door o_fallen_door
-# opens); the second is the Ghost's defence against the dock's three waves, a
-# second-tier wave and the cloud squads. Which of the waves answer which part is
+# door terminal of the dock (used by a player); the second is the Ghost's defence
+# against the dock's three waves, a second-tier
+# wave and the cloud squads, after which the phase's door o_fallen_door opens. Which of the waves answer which part is
 # ours.
 
 venus_portal_2_objective_nav pf_open_door
 venus_portal_2_objective pf_defend_ghost
 object o_fallen_door
 encounter_handle enc_fallen_dock_portal2
+encounter_handle bundle_989f44bc  # recorded sequences
 
 script init(): pass
 
@@ -20,10 +21,23 @@ script main():
     pf_open_door.announce()
     enc_fallen_dock_portal2.arm_terminal()
     sleep_until(enc_fallen_dock_portal2.terminal_used())
-    o_fallen_door.create()  # a position written to a device that was never created does not open it
-    o_fallen_door.set_device_position(1)
+    enc_fallen_dock_portal2.terminal_scan()
     pf_open_door.finish()
     pf_defend_ghost.announce()
     enc_fallen_dock_portal2.begin_defend()
     sleep_until(enc_fallen_dock_portal2.defend_cleared())
+    enc_fallen_dock_portal2.terminal_scanned()
     pf_defend_ghost.finish()
+    o_fallen_door.set_device_position(1)  # a recording of the original opens it as the defence ends, not at the scan
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_open_door.seq_is_done())
+    bundle_989f44bc.md_vns02_020_30.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_defend_ghost.seq_is_done())
+    bundle_989f44bc.md_vns02_020_40.cue_start()
+# end of recorded sequences

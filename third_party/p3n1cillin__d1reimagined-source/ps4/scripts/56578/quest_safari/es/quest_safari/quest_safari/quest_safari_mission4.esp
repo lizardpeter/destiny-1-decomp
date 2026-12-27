@@ -11,6 +11,7 @@
 
 quest_safari_objective kill_all_generic_objective
 encounter_handle bundle_f300fb1f
+encounter_handle quest_safari  # recorded sequences
 
 script init(): pass
 
@@ -23,3 +24,11 @@ script main():
     sleep_until(bundle_f300fb1f.is_captains_cleared())
     sleep(5)
     kill_all_generic_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(kill_all_generic_objective.seq_is_done())
+    sleep(1.6)
+    quest_safari.mission_done_dialog.cue_start()
+# end of recorded sequences

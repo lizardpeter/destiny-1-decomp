@@ -13,14 +13,16 @@
 # squad never reported is carried on after 60 s, never a boss or the last fight). Then
 # seq_wave_start_<faction>, wave 2 4 s later together with the round's twist (destroy, defend or
 # vip; each ends with seq_success), then wave 3, then seq_round_end. Round 1 has no twist. A boss
-# round places the boss squad 4.5 s after the cue and its adds about 11 s after it. Which squads
-# come in which wave is the capture's; every offset and wait threshold here is ours. A hard wipe
-# resets this phase (the same annotation the strikes' phases carry) and its squads: the phase
-# starts again from its first line, so each round is guarded by where the party was (a counter in
-# the sequences script, which the reset does not rebuild) and the party resumes in the same round
-# with the same faction, twist and squads, without the airlock (ours). Not written: the step-start
-# incidents and the lifetime value between rounds (client and host details), the airlock's nav
-# point, the hop-ons and the field volumes.
+# round places the boss squad 4.5 s after the cue and holds him still until the film is reported
+# over (then seq_fade_in); its adds come about 11 s after the cue, never before the film is over.
+# Which squads come in which wave is the capture's; every offset and wait threshold here is ours.
+# A hard wipe resets this phase (the same annotation the strikes' phases carry) and its squads:
+# the phase starts again from its first line, so each round is guarded by where the party was (a
+# counter in the sequences script, which the reset does not rebuild) and the party resumes in the
+# same round with the same faction, twist and squads, without the airlock (ours). Not written: the
+# step-start incidents and the lifetime value between rounds (client and host details), the
+# airlock's nav point, the hop-ons and the field volumes (but the spawn override, switched off as
+# a recording does it).
 
 @hard_wipe()
 arena_champion_l35_objective round_1_objective
@@ -37,12 +39,20 @@ encounter_handle arena_champion_l35_vex
 encounter_handle arena_champion_l35_cabal
 encounter_handle arena_champion_l35_fallen
 encounter_handle arena_champion_l35_sequences
+trigger_volume field_spawn_override_volume
+trigger_group field_spawn_override_volume_toggle bind(field_spawn_override_volume)
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    field_spawn_override_volume_toggle.deactivate()
+    # the faction doors stand shut until their round opens them
+    arena_champion_l35_hive.shut_doors()
+    arena_champion_l35_vex.shut_doors()
+    arena_champion_l35_cabal.shut_doors()
+    arena_champion_l35_fallen.shut_doors()
     # ---- round 1: hive
     if arena_champion_l35_sequences.round_at() <= 1:
         arena_champion_l35_sequences.enter(1)
@@ -205,8 +215,12 @@ script main():
         arena_champion_l35_sequences.start_seq_fallen_boss()
         sleep(4.5)
         arena_champion_l35_fallen.r5_boss()
-        sleep(6.5)
+        sleep(3.1)
+        arena_champion_l35_fallen.r5_boss_freeze()
+        sleep_until_timeout(arena_champion_l35_fallen.r5_film_over(), 60)  # open value: ours, for a client that never reports it over
+        arena_champion_l35_fallen.r5_boss_free()
         arena_champion_l35_fallen.r5_fade()
+        sleep_until(arena_champion_l35_fallen.r5_adds_time())
         arena_champion_l35_fallen.r5_adds()
         sleep_until(arena_champion_l35_fallen.r5_adds_down())
         sleep_until(arena_champion_l35_fallen.r5_boss_down())
@@ -231,9 +245,12 @@ script main():
         arena_champion_l35_fallen.r6_first()
         sleep(4.3)
         arena_champion_l35_fallen.r6_boss()
-        sleep(7.5)
+        sleep(3.1)
+        arena_champion_l35_fallen.r6_boss_freeze()
+        sleep_until_timeout(arena_champion_l35_fallen.r6_film_over(), 60)  # open value: ours, for a client that never reports it over
+        arena_champion_l35_fallen.r6_boss_free()
         arena_champion_l35_fallen.r6_fade()
-        sleep(20.1)
+        sleep_until(arena_champion_l35_fallen.r6_adds_time())
         arena_champion_l35_fallen.r6_adds()
         sleep_until(arena_champion_l35_fallen.r6_adds_down())
         arena_champion_l35_sequences.start_seq_defend_twist()

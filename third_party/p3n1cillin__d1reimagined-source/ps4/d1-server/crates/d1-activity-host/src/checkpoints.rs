@@ -218,6 +218,20 @@ pub fn state_file_for(control: &std::path::Path) -> std::path::PathBuf {
     control.with_extension("state.json")
 }
 
+/// The file the responder names the items of its last completed grants in, beside the state file
+/// (`d1-responder`'s `player_store::granted_file_for`): `store-control.txt` -> `store-control.granted`.
+/// One line per grant: the grant's target word, the activity hash, the item's decoded element in hex.
+pub fn granted_file_for(control: &std::path::Path) -> std::path::PathBuf {
+    control.with_extension("granted")
+}
+
+/// [`granted_file_for`] with the store and its rewards on.
+pub fn granted_file_from_env() -> Option<std::path::PathBuf> {
+    let on = |k: &str| std::env::var(k).is_ok_and(|v| v.trim() == "1");
+    let control = std::env::var("D1_STORE_CONTROL").ok().filter(|p| !p.trim().is_empty() && on("D1_STORE") && on("D1_REWARDS"))?;
+    Some(granted_file_for(std::path::Path::new(&control)))
+}
+
 /// What the store's state file says about one character: `(checkpoints by index, lockouts by
 /// index then encounter)`.
 pub type StoreState = (HashMap<u16, String>, HashMap<u16, HashMap<String, u64>>);
@@ -243,6 +257,19 @@ pub fn read_store_state(path: &std::path::Path, character: CharacterId) -> Optio
             .collect()
     });
     Some((checkpoints.unwrap_or_default(), lockouts.unwrap_or_default()))
+}
+
+/// The class (0 Titan, 1 Hunter, 2 Warlock) the store's state file has for a member's 40-byte identity; one that names nobody
+/// in it (a key alone) has the one class the file knows, if it is one.
+pub fn store_class(path: &std::path::Path, identity: &[u8]) -> Option<u8> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let classes = v.get("classes")?.as_object()?;
+    let class = |v: &serde_json::Value| v.as_u64().and_then(|c| u8::try_from(c).ok()).filter(|c| *c < 3);
+    if let Some(m) = d1_mp::identity::MemberIdentity::parse(identity) {
+        return class(classes.get(&format!("{:#018x}", m.character.0))?);
+    }
+    let known: std::collections::BTreeSet<u8> = classes.values().filter_map(class).collect();
+    known.first().copied().filter(|_| known.len() == 1)
 }
 
 /// The character the store's state file names (the signed-on one).
@@ -432,6 +459,17 @@ mod tests {
         assert_eq!(state, dir.join("store-control.state.json"));
         std::fs::write(&state, r#"{"schema":1,"character":"0x0000000000000007","checkpoints":{"15":"1 the-bridge week=2965"},"lockouts":{"15":{"the-abyss":2965}}}"#).unwrap();
         assert_eq!(store_character(&state), Some(7));
+        assert_eq!(store_class(&state, &[0; 40]), None, "an older file has no classes");
+        let classes = dir.join("classes.json");
+        std::fs::write(&classes, r#"{"classes":{"0x0000000000000007":1,"0x0000000000000008":1,"0x0000000000000009":2}}"#).unwrap();
+        let member = |character: u8| { let mut id = [0u8; 40]; id[0x18] = character; id };
+        assert_eq!([7, 8, 9, 10].map(|c| store_class(&classes, &member(c))), [Some(1), Some(1), Some(2), None]);
+        assert_eq!(store_class(&classes, &[7; 8]), None, "a key alone, two classes");
+        std::fs::write(&classes, r#"{"classes":{"0x0000000000000007":1,"0x0000000000000008":1}}"#).unwrap();
+        assert_eq!(store_class(&classes, &[7; 8]), Some(1));
+        // A file with classes reads as before where they are not asked for (an older host ignores the field).
+        std::fs::write(&classes, r#"{"character":"0x0000000000000007","checkpoints":{"15":"1 the-bridge week=2965"},"classes":{"0x0000000000000007":1}}"#).unwrap();
+        assert!(read_store_state(&classes, 7).is_some_and(|(c, _)| c.contains_key(&15)));
         let fresh = ControlFileCheckpointStore::new(&path, 7, table());
         assert_eq!(fresh.load(KEY), Some(Checkpoint { key: KEY, encounter_index: 1, encounter_id: "the-bridge".into(), week: 2965 }));
         assert!(fresh.is_looted(KEY, "the-abyss", 2965));

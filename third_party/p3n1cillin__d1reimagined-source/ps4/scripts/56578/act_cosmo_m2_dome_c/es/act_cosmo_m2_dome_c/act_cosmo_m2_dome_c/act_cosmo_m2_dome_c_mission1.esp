@@ -20,7 +20,9 @@ location delta_n
 encounter_handle bundle_a2f66e1a
 encounter_handle bundle_51f665ba
 encounter_handle bundle_6071a5f0
+encounter_handle bundle_96268dc5
 player_monitor pm_delta_n
+encounter_handle bundle_82945a01  # recorded sequences
 
 script init(): pass
 
@@ -33,6 +35,15 @@ script main():
     bundle_a2f66e1a.arm_grid()
     bundle_51f665ba.place_tank()
     bundle_6071a5f0.place_road()
-    sleep_until(bundle_a2f66e1a.grid_used() or pm_delta_n.test_any_inside())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_a2f66e1a.grid_used() or pm_delta_n.test_any_inside() or bundle_96268dc5.passed())
     bundle_a2f66e1a.disarm_grid()
     obj_m2_o1.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_m2_o1.seq_is_up())
+    sleep(1.1)
+    bundle_82945a01.seq_d_o1_s01.cue_start()
+# end of recorded sequences

@@ -5,10 +5,14 @@
 #
 # A New Den (256). Phase and wave order are ours, inferred from 56578 names and slice membership.
 # Fight the outer boss and then the gatehouse boss. The dropships and reinforcement prefabs are
-# not scripted.
+# not scripted. The outer door (gate_outer_prox_door, a device): one run of the live capture opens
+# it as the goto to the gatehouse is announced, right after the second wave's last squad report
+# (capture). Ours: it opens as the second wave is placed, so that nothing that follows is behind a
+# shut door (inferred).
 
 @activity_bundle(0x5b08155e)
 bool attack_done = false
+device gate_outer_prox_door
 squad boss
 quest_oxygen_wave00 quest_encounter_wave00
 quest_oxygen_wave01 quest_encounter_wave01
@@ -90,13 +94,18 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+def open_gate():
+    gate_outer_prox_door.set_device_position(1)
+
 def begin_attack():
+    gate_outer_prox_door.set_device_position(0)
     sc_attack.wake()
 
 script sc_attack():
     quest_encounter_wave00.place_all()
     sleep_until(quest_encounter_wave00.dead())
     quest_encounter_wave01.place_all()
+    open_gate()
     sleep_until(quest_encounter_wave01.dead())
     quest_encounter_wave03.place_all()
     sleep_until(quest_encounter_wave03.dead())
@@ -105,3 +114,7 @@ script sc_attack():
 
 def attack_cleared():
     return attack_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return boss.area_entered()

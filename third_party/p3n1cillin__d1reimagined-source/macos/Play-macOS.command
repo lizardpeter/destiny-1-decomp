@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+# SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Play-macOS.command: double-click to start Project Tiger on a Mac (Apple Silicon, or an Intel Mac that runs macOS 26: experimental).
+# Play-macOS.command: double-click to start Project Tiger on a Mac with an Apple chip and macOS 26 or newer.
 # A small menu around macos/d1-mac.sh: your game folder once, your tester key once, then play on our servers (the VPS).
 # Nothing here prints or logs your tester key or the servers' address.
 set +x
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 SH="$ROOT/macos/d1-mac.sh"
-CONF_DIR="$HOME/.config/d1reimagined"
+[[ -f "$SH" ]] || SH="$ROOT/d1-mac.sh"   # started from inside macos/
+# The folders under their new names (moved from the old ones once), before anything is read from them.
+FOLDERS="$(dirname "$SH")/d1-folders.sh"; [[ -f "$FOLDERS" ]] || FOLDERS="$(dirname "$SH")/../linux/d1-folders.sh"
+. "$FOLDERS"; d1_move_old_folders
+CONF_DIR="$(d1_folder "$HOME/.config/ProjectTiger" "$HOME/.config/d1reimagined")"
 CONF="$CONF_DIR/mac.env"
 KEY="$CONF_DIR/tester-key"
-[[ -f "$SH" ]] || SH="$ROOT/d1-mac.sh"   # started from inside macos/
 # A downloaded zip is quarantined; the program inside is not signed. Clear the mark on this folder (harmless when it is not set).
 xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
 cd "$ROOT" || exit 1
@@ -18,15 +21,10 @@ say() { printf '%s\n' "$*"; }
 pause() { read -r -p "Press Return to go back to the menu. " _; }
 
 if [[ "$(uname -s)" != Darwin ]]; then say "This starter is for macOS."; exit 1; fi
-if [[ "$(uname -m)" == x86_64 ]]; then
-    # an Intel Mac runs the x86_64 emulator natively (no Rosetta 2) and draws through the bundled MoltenVK
-    say "Intel Mac: experimental and untested. It needs macOS 26 (not every Intel Mac can run it); graphics go through MoltenVK."
-else
-    # Apple Silicon: the emulator is an x86_64 program, so it runs through Rosetta 2
-    if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-        say "Installing Rosetta 2 (the emulator needs it; it asks for your password once)..."
-        softwareupdate --install-rosetta --agree-to-license || say "Rosetta 2 did not install. Later: softwareupdate --install-rosetta --agree-to-license"
-    fi
+# the emulator is an x86_64 program, so it runs through Rosetta 2 (an Intel Mac passes this test; d1-mac.sh refuses it at Play)
+if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+    say "Installing Rosetta 2 (the emulator needs it; it asks for your password once)..."
+    softwareupdate --install-rosetta --agree-to-license || say "Rosetta 2 did not install. Later: softwareupdate --install-rosetta --agree-to-license"
 fi
 
 # The same launcher window as Windows and Linux (the React screen in Qt's web engine); the text menu below is the fallback without it.
@@ -60,7 +58,14 @@ need_setup() {
 }
 play() { # $1.. = arguments of: d1-mac.sh hosted
     need_setup || { pause; return; }
-    "$SH" hosted "$@"; pause
+    local out rc re='d1-mac: Drive (.+) is almost full: .* there (for its data|to run)\.'
+    out="$("$SH" pre-start 2>&1)"; rc=$?
+    say "$out"
+    [[ "$out" != *"-> ok"* ]] || unset D1_DRIVE_ANYWAY
+    # a drive is almost full: the next Play starts anyway, for that one
+    if (( rc == 77 )) && [[ "$out" =~ $re ]]; then export D1_DRIVE_ANYWAY="${D1_DRIVE_ANYWAY:-;}${BASH_REMATCH[1]}|${BASH_REMATCH[2]};"; fi
+    (( rc != 0 )) || "$SH" hosted "$@"
+    pause
 }
 
 while true; do

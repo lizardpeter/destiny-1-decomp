@@ -3,11 +3,14 @@
 #
 # es\ambient_hiveship\ambient_hiveship\bundle_189e3872.es
 #
-# The Dreadnaught, slice set 72: ambient bundle 0x189e3872, 18 groups, 22 squads. Generated
-# (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
-# Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 120 s (a group
-# with a monitor row: and no player is in its volume). Open: both numbers. Not Bungie's script.
+# The Dreadnaught, slice set 72: ambient bundle 0x189e3872, 18 groups, 22 squads, 3 patrol
+# beacons. Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and
+# squad counts. Inferred from the row names: a group's squads take its objective and its monitor
+# opens it. Ours: place on a player or after 20 s, and again once the whole group has been dead
+# 120 s (a group with a monitor row: and no player is in its volume). Open: both numbers. Not
+# Bungie's script. The beacons are there from the start, as the original's were in recorded
+# missions of these areas (act_mars_m01_valley). They are the posts alone: what a player uses at
+# one is the patrol's own (patrol_*).
 
 @activity_bundle(0x189e3872)
 ambient_hiveship_group_3 sp_amb_chamber_a
@@ -28,6 +31,13 @@ ambient_hiveship_group_1 sp_amb_tb_plat_a
 ambient_hiveship_group_1 sp_amb_tw_bridge_a
 ambient_hiveship_group_1 sp_amb_tw_ent_a
 ambient_hiveship_group_1 sp_amb_tw_ent_b
+static_array<object, 3> patrol_beacons
+
+@startup()
+script sc_patrol_beacons():
+    patrol_beacons[0].create()
+    patrol_beacons[1].create()
+    patrol_beacons[2].create()
 
 @startup()
 script sc_ambient():

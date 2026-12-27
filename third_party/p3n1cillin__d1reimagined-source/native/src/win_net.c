@@ -4,6 +4,8 @@
 #ifdef _WIN32
 #define D1N_IMPL
 #include "netcompat.h"
+#include "guest_time.h"
+#include <mswsock.h>
 #include <errno.h>
 #include <pthread.h>
 #include <string.h>
@@ -45,6 +47,15 @@ static int map_err(int e) {
 }
 static int fail(void) {
     errno = map_err(WSAGetLastError());
+    return -1;
+}
+
+// a transfer that ran into the socket's own time limit: "try again", as on Linux
+static int io_fail(SOCKET s, int limit) {
+    int e = WSAGetLastError(), n = sizeof(DWORD);
+    DWORD ms = 0;
+    if (e == WSAETIMEDOUT && !getsockopt(s, SOL_SOCKET, limit, (char*)&ms, &n) && ms) e = WSAEWOULDBLOCK;
+    errno = map_err(e);
     return -1;
 }
 
@@ -94,8 +105,16 @@ int d1n_close(int fd) {
 
 int d1n_socket(int af, int type, int proto) {
     d1n_init();
-    SOCKET s = WSASocketW(af, type & ~SOCK_NONBLOCK, proto, NULL, 0, 0);
+    // Overlapped, as socket() makes them: on any other kind a send waits until the recv of another thread has ended.
+    SOCKET s = WSASocketW(af, type & ~SOCK_NONBLOCK, proto, NULL, 0, WSA_FLAG_OVERLAPPED);
     if (s == INVALID_SOCKET) return fail();
+    if ((type & ~SOCK_NONBLOCK) == SOCK_DGRAM) {
+        // Otherwise a datagram to a port that isn't open yet makes a later recvfrom fail with ECONNRESET, which
+        // the game takes for a broken socket. The console never does that for UDP.
+        BOOL report = FALSE;
+        DWORD n = 0;
+        WSAIoctl(s, SIO_UDP_CONNRESET, &report, sizeof report, NULL, 0, &n, NULL, NULL);
+    }
     int fd = add(s);
     if (fd >= 0 && (type & SOCK_NONBLOCK)) d1n_nonblock(fd, 1);
     return fd;
@@ -143,20 +162,20 @@ long long d1n_send(int fd, const void* b, size_t n, int flags) {
     if (s == INVALID_SOCKET) return fail();
     if ((flags & MSG_DONTWAIT) && not_ready(s, POLLWRNORM)) { errno = EAGAIN; return -1; }
     int r = send(s, b, (int)(n > 0x7fffffff ? 0x7fffffff : n), flags & ~MSG_DONTWAIT);
-    return r < 0 ? fail() : r;
+    return r < 0 ? io_fail(s, SO_SNDTIMEO) : r;
 }
 long long d1n_recv(int fd, void* b, size_t n, int flags) {
     SOCKET s = get(fd);
     if (s == INVALID_SOCKET) return fail();
     if ((flags & MSG_DONTWAIT) && not_ready(s, POLLRDNORM)) { errno = EAGAIN; return -1; }
     int r = recv(s, b, (int)(n > 0x7fffffff ? 0x7fffffff : n), flags & ~MSG_DONTWAIT);
-    return r < 0 ? fail() : r;
+    return r < 0 ? io_fail(s, SO_RCVTIMEO) : r;
 }
 long long d1n_sendto(int fd, const void* b, size_t n, int flags, const struct sockaddr* a, socklen_t l) {
     SOCKET s = get(fd);
     if (s == INVALID_SOCKET) return fail();
     int r = sendto(s, b, (int)n, flags & ~MSG_DONTWAIT, a, l);
-    return r < 0 ? fail() : r;
+    return r < 0 ? io_fail(s, SO_SNDTIMEO) : r;
 }
 long long d1n_recvfrom(int fd, void* b, size_t n, int flags, struct sockaddr* a, socklen_t* l) {
     SOCKET s = get(fd);
@@ -165,7 +184,7 @@ long long d1n_recvfrom(int fd, void* b, size_t n, int flags, struct sockaddr* a,
     int al = l ? (int)*l : 0;
     int r = recvfrom(s, b, (int)n, flags & ~MSG_DONTWAIT, a, l ? &al : NULL);
     if (l) *l = (socklen_t)al;
-    return r < 0 ? fail() : r;
+    return r < 0 ? io_fail(s, SO_RCVTIMEO) : r;
 }
 long long d1n_sendmsg(int fd, const struct msghdr* m, int flags) {
     SOCKET s = get(fd);
@@ -174,7 +193,7 @@ long long d1n_sendmsg(int fd, const struct msghdr* m, int flags) {
     int n = m->msg_iovlen > 16 ? 16 : m->msg_iovlen;
     for (int i = 0; i < n; i++) { wb[i].buf = m->msg_iov[i].iov_base; wb[i].len = (ULONG)m->msg_iov[i].iov_len; }
     DWORD sent = 0;
-    if (WSASendTo(s, wb, n, &sent, 0, m->msg_name, m->msg_namelen, NULL, NULL)) return fail();
+    if (WSASendTo(s, wb, n, &sent, 0, m->msg_name, m->msg_namelen, NULL, NULL)) return io_fail(s, SO_SNDTIMEO);
     return sent;
 }
 int d1n_setsockopt(int fd, int level, int opt, const void* v, socklen_t l) {
@@ -183,8 +202,7 @@ int d1n_setsockopt(int fd, int level, int opt, const void* v, socklen_t l) {
     DWORD ms;
     struct linger lg;
     if (level == SOL_SOCKET && (opt == SO_SNDTIMEO || opt == SO_RCVTIMEO) && l == sizeof(struct timeval)) {
-        const struct timeval* tv = v; // Winsock wants milliseconds
-        ms = (DWORD)(tv->tv_sec * 1000 + tv->tv_usec / 1000);
+        ms = tv_ms(*(const struct timeval*)v); // Winsock wants milliseconds
         v = &ms; l = sizeof ms;
     } else if (level == SOL_SOCKET && opt == SO_LINGER && l == 8) {
         lg.l_onoff = (u_short)((const int*)v)[0]; lg.l_linger = (u_short)((const int*)v)[1];
@@ -196,6 +214,13 @@ int d1n_getsockopt(int fd, int level, int opt, void* v, socklen_t* l) {
     SOCKET s = get(fd);
     if (s == INVALID_SOCKET) return fail();
     int n = l ? (int)*l : 0;
+    if (level == SOL_SOCKET && (opt == SO_SNDTIMEO || opt == SO_RCVTIMEO) && n == sizeof(struct timeval)) {
+        DWORD ms;
+        n = sizeof ms;
+        if (getsockopt(s, level, opt, (char*)&ms, &n)) return fail();
+        *(struct timeval*)v = (struct timeval){ms / 1000, ms % 1000 * 1000};
+        return 0;
+    }
     if (getsockopt(s, level, opt, v, &n)) return fail();
     if (l) *l = (socklen_t)n;
     if (level == SOL_SOCKET && opt == SO_ERROR && n == 4) *(int*)v = map_err(*(int*)v);

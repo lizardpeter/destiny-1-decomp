@@ -11,6 +11,8 @@
 # rubicon bundle's encounter and boss are not placed: no phase row names them (ours).
 
 quest_lithium_goto_nav lithium_goto_rubicon_objective
+encounter_handle bundle_75bb76f0
+encounter_handle bundle_525631ef  # recorded sequences
 
 script init(): pass
 
@@ -20,5 +22,13 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     lithium_goto_rubicon_objective.announce()
-    sleep_until(lithium_goto_rubicon_objective.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(lithium_goto_rubicon_objective.reached() or bundle_75bb76f0.entered())
     lithium_goto_rubicon_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(lithium_goto_rubicon_objective.seq_is_done())
+    bundle_525631ef.msm_lit_020_010_seq.cue_start()
+# end of recorded sequences

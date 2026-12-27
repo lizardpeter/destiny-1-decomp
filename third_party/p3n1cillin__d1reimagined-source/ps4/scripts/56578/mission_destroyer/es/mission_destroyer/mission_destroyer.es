@@ -23,7 +23,8 @@
 # The encounters are the mission's own bundles; none has a name found, so each is a file named for
 # its group id. Which phase and objective a squad belongs to is ours; that one run of the live
 # capture serves it, and in which order, is capture (see the README). The other slice bundles
-# (0x92fe2532, 0xeb839ccf and the rest) are not written.
+# (0xeb839ccf and the rest) are not written. Doors that are device rows (type 22) are sent only
+# with D1_AH_SCRIPTS_DEVICE_ROWS=1.
 
 @activity_bundle("mission_destroyer")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes: breech is

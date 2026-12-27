@@ -1,0 +1,95 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors -->
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mission sandbox</title>
+<link rel="stylesheet" href="/page.css">
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js"}}</script>
+</head>
+<body>
+<header>
+  <label>World <select id="world"></select></label>
+  <button id="open">Open</button>
+  <label><input type="checkbox" id="live"> Live</label>
+  <select id="liveof" aria-label="Running mission" hidden></select>
+  <span id="livenote" role="status"></span>
+  <span class="group">
+    <button id="play">Play</button>
+    <label>Speed <select id="speed"><option value="1">1x</option><option value="4">4x</option><option value="16">16x</option></select></label>
+    <button data-advance="1">+1 s</button>
+    <button data-advance="10">+10 s</button>
+    <button id="restart">Restart</button>
+  </span>
+  <label><input type="checkbox" id="auto"> Auto player</label>
+  <label><input type="checkbox" id="fight" checked> Fight</label>
+  <label>Party <input type="number" id="party" min="1" max="12" value="1"></label>
+  <button id="wipe">Wipe</button>
+  <label>Step <select id="phase"></select></label>
+  <button id="copy">Copy findings</button>
+  <button id="makemap" hidden>Make the map</button>
+  <span class="group">
+    <span id="draftname"></span>
+    <button id="takeapart">Take apart</button>
+    <select id="drafts" aria-label="Drafts"></select>
+    <button id="undo">Undo</button>
+    <button id="redo">Redo</button>
+    <button id="playdraft">Play draft</button>
+    <button id="export">Export as mod</button>
+    <button id="checkchange">Check my change</button>
+    <button id="exportpatch">Export patch</button>
+  </span>
+  <output id="status" aria-live="polite">nothing open</output>
+</header>
+<div id="setup" hidden><p id="setupline" role="status"></p><button id="retry" hidden>Try again</button></div>
+<main>
+  <section id="left" aria-label="Rows">
+    <div class="bar">
+      <select id="kind" aria-label="Kind"></select>
+      <input type="search" id="search" placeholder="Search" aria-label="Search">
+      <label><input type="checkbox" id="near"> Near</label>
+    </div>
+    <div class="bar">
+      <button id="nearby">Tick nearby</button>
+      <button id="thisstep">Tick this step</button>
+      <button id="untick">Untick</button>
+    </div>
+    <ul id="list"></ul>
+  </section>
+  <section id="middle" aria-label="World">
+    <div class="stage">
+      <div id="view3d"></div>
+    <canvas id="map" hidden tabindex="0" aria-label="Map from above. Click walks there, shift-click puts the player there. Arrow keys pan, plus and minus zoom."></canvas>
+      <div id="captions" aria-live="polite"></div>
+    </div>
+    <div class="bar">
+      <label>View <select id="view"><option value="3d">3D</option><option value="map">Flat map</option></select></label>
+      <label>Camera <select id="camera"><option value="orbit">Orbit</option><option value="follow">Follow player</option><option value="walk">Walk like the player</option><option value="top">From above</option></select></label>
+      <label>Show <select id="layer"><option value="level">Level</option><option value="walk">Walk map</option><option value="both">Both</option></select></label>
+      <label>Area <select id="area"><option value="all">All</option></select></label>
+      <label><input type="checkbox" id="slice"> Cut above</label>
+      <input type="range" id="height" aria-label="Slice height" disabled>
+      <button id="centre">Centre on player</button>
+      <span id="nomap"></span>
+    </div>
+  </section>
+  <section id="right" aria-label="Mission">
+    <div id="inspect"></div>
+    <h2 id="step">No step</h2>
+    <h3>The scripts wait for</h3>
+    <ul id="waits"></ul>
+    <h3>Findings <small>observations of this simulation, not proof</small></h3>
+    <ul id="findings"></ul>
+    <h3>Problems <small>each says how sure it is; none is proof of anything in game</small></h3>
+    <p><button id="check">Check this mission</button> <button id="checkall">All missions</button> <span id="checknote" role="status"></span></p>
+    <ul id="problems"></ul>
+    <h3>Timeline</h3>
+    <ol id="timeline"></ol>
+  </section>
+</main>
+<footer aria-label="Mission steps"><ol id="strip"></ol></footer>
+<script type="module" src="/main.js"></script>
+</body>
+</html>

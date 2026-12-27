@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Phase 5, phase04: the last of Dome C. The dialogue volume (pt_dialog_30) is
-# the party arriving; the first objective is the last Fallen squad, with the
+# Phase 5, phase04: the last of Dome C. The first objective is the last Fallen squad, with the
 # Hive trash that comes at the two trash volumes in the capture (690 s and
 # 740 s); the second sends the party on to the dome (pt_strike2_phase04).
 # Whether this phase plays in Dome C or already in the Hive dome is not shown
 # by the capture (its slice change comes 56 s after the second trash volume).
+# No recording and no server log of ours shows the dialogue volume (pt_dialog_30) or pt_strike2_phase04 firing, so neither
+# is waited on alone. The 56578 recording shows no first objective at all: it offers the second one, the way to the dome,
+# as the array is left, has the party at the console, then starts phase05 and moves the arena doors and the gate.
 # STAND-IN (ours): the objective ends with the Ghost's scan of its console (rows pf_strike_ghost02, the identifier the
 # objective's own object carries), offered as the objective is; a console not used counts as used 45 s after the place.
 
@@ -25,15 +27,18 @@ trigger_volume tv_strike2_phase04
 player_trigger pt_strike2_phase04 bind(tv_strike2_phase04)
 script main():
     pt_dialog_30.reset()
-    sleep_until(pt_dialog_30.is_triggered())
+    # or the party is in the dome already; a party still in Dome C gets the last squad and its way on after 10 s (ours)
+    sleep_until_timeout(pt_dialog_30.is_triggered() or enc_dome_hive_portal2.entered(), 10)
     obj_r1_s2_strike2_phase04_m1.announce()
     enc_dome_c_portal2.begin_end()
-    sleep_until(enc_dome_c_portal2.end_cleared())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(enc_dome_c_portal2.end_cleared() or enc_dome_hive_portal2.entered())
     obj_r1_s2_strike2_phase04_m1.finish()
     obj_r1_s2_strike2_phase04_m2.announce()
+    enc_dome_hive_portal2.open_recorded_5()
     enc_dome_hive_portal2.arm_console()
     pt_strike2_phase04.reset()
-    sleep_until(enc_dome_hive_portal2.console_used() or pt_strike2_phase04.is_triggered())
+    sleep_until(enc_dome_hive_portal2.console_used() or pt_strike2_phase04.is_triggered() or enc_dome_hive_portal2.entered())
     sleep_until_timeout(enc_dome_hive_portal2.console_used(), 45)  # stand-in, ours: at most this long when no prompt shows
     enc_dome_hive_portal2.disarm_console()
     obj_r1_s2_strike2_phase04_m2.finish()

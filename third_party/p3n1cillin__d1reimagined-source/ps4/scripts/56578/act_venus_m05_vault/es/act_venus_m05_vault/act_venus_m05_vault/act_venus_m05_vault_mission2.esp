@@ -7,32 +7,102 @@
 # order: kill the Fallen (wait for the downstairs squads, the vault's anchors and the back squad;
 # place the upper sniper without gating progress on it, our stand-in for a sniper the party may be
 # unable to reach) and open the door (the open-door interaction, an object with an interactable
-# bound to it). The vault door object (o_vault_door) changes in the capture when the door is
-# opened: the script creates it and moves it to device position 1 once the open-door interaction
-# has been used (stand-in, ours: the position is the sibling missions' value for a door that is
-# open; what the original moves, and how far, is not in our data). The script clears the
-# interaction's flag (disarm) once it has seen the use, so the Ghost's scan ends. The phase's two
-# action points are not written.
+# bound to it). The vault door object (o_vault_door) stands shut from the start and is moved to
+# device position 1 once the open-door interaction has been used, as in two recordings of the
+# original. The script clears the interaction's flag (disarm) once it has seen the use, so the
+# Ghost's scan ends. The phase's two action points are not written.
 
 act_venus_m05_vault_objective pf_po_kill_fallen
+nav_point ap_kill_fallen
 act_venus_m05_vault_objective_nav pf_po_open_door
 object o_vault_door
 act_venus_m05_vault_interact pf_ia_open_door
 encounter_handle enc_archive_m05
+encounter_handle act_venus_m05_vault
+encounter_handle bundle_a7fdba00  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
+script sc_open_scan():
+    pf_ia_open_door._object.set_device_position(0.2)
+    sleep(2)
+    pf_ia_open_door._object.set_device_position(0.4)
+    sleep(1)
+    pf_ia_open_door._object.set_device_position(0.2)
+    sleep(1)
+    pf_ia_open_door._object.set_device_position(0.4)
+    sleep(1)
+    pf_ia_open_door._object.set_device_position(0.5)
+    sleep(1)
+    pf_ia_open_door._object.set_device_position(1)
+
 script main():
+    act_venus_m05_vault.make_recorded_2()
+    o_vault_door.create()  # stands shut until the interaction is used
+    o_vault_door.set_device_position(0)
     pf_po_kill_fallen.announce()
+    pf_po_kill_fallen._player_objective.nav_point_activate(ap_kill_fallen)  # waypoint: the live capture's
     enc_archive_m05.begin_fight()
     sleep_until(enc_archive_m05.cleared())
+    pf_po_kill_fallen._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_po_kill_fallen.finish()
     pf_po_open_door.announce()
+    act_venus_m05_vault.open_recorded_2()
     pf_ia_open_door.arm()
     sleep_until(pf_ia_open_door.used())
     pf_ia_open_door.disarm()
-    o_vault_door.create()
-    o_vault_door.set_device_position(1)  # stand-in (ours): open, the sibling missions' value
+    sc_open_scan.wake()
+    o_vault_door.set_device_position(1)
     pf_po_open_door.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_ia_open_door.used())
+    sleep(1.6)
+    bundle_a7fdba00.seq_act_venus_m5_cue1_music.cue_mask(1)
+    bundle_a7fdba00.seq_act_venus_m5_cue1_music.cue_start()
+    bundle_a7fdba00.seq_act_venus_m5_cue1_music.cue_mask(3)
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_po_kill_fallen.seq_is_done())
+    sleep(2.8)
+    bundle_a7fdba00.seq_vn05_010_s030.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(pf_po_open_door.seq_is_up())
+    bundle_a7fdba00.seq_vn05_010_s050.cue_start()
+
+@startup()
+script seq_cue_4():
+    sleep_until(pf_ia_open_door.used())
+    sleep(1.1)
+    bundle_a7fdba00.seq_vn05_010_s070.cue_start()
+
+@startup()
+script seq_cue_5():
+    sleep_until(bundle_a7fdba00.seq_vn05_010_s070.is_done())
+    sleep(2.1)
+    bundle_a7fdba00.seq_vn05_010_s080.cue_start()
+
+@startup()
+script seq_cue_6():
+    sleep_until(bundle_a7fdba00.seq_act_venus_m5_cue1_music.is_done())
+    bundle_a7fdba00.seq_vn05_020_s010.cue_start()
+
+@startup()
+script seq_cue_7():
+    sleep_until(bundle_a7fdba00.seq_vn05_020_s010.is_done())
+    sleep(2)
+    bundle_a7fdba00.seq_vn05_020_s020.cue_start()
+
+@startup()
+script seq_cue_8():
+    sleep_until(bundle_a7fdba00.seq_vn05_020_s020.is_done())
+    sleep(1.1)
+    bundle_a7fdba00.seq_vn05_020_s030.cue_start()
+# end of recorded sequences

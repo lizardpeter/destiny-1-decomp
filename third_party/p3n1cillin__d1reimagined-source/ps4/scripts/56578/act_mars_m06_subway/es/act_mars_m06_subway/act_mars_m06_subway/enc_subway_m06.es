@@ -202,7 +202,7 @@ def squad_gone(sq):
     if sq == sq_warpgate4_support2:
         return cw_20.gone(sq_warpgate4_support2, "sq_warpgate4_support2", false, "")
     if sq == sq_warpgate5_support_infinite:
-        return cw_21.gone(sq_warpgate5_support_infinite, "sq_warpgate5_support_infinite", true, "in the last fight of this world, before its end")
+        return cw_21.gone(sq_warpgate5_support_infinite, "sq_warpgate5_support_infinite", false, "")
     return sq.alive_count() == 0
 
 @startup()
@@ -231,12 +231,165 @@ script carry_clock():
         held = cw_18.observe(sq_warpgate3_support2, "sq_warpgate3_support2", false, "") or held
         held = cw_19.observe(sq_warpgate5_support2, "sq_warpgate5_support2", false, "") or held
         held = cw_20.observe(sq_warpgate4_support2, "sq_warpgate4_support2", false, "") or held
-        held = cw_21.observe(sq_warpgate5_support_infinite, "sq_warpgate5_support_infinite", true, "in the last fight of this world, before its end") or held
+        held = cw_21.observe(sq_warpgate5_support_infinite, "sq_warpgate5_support_infinite", false, "") or held
         if held:
             n = n + 1
             if n >= 60:
                 n = 0
                 print("act_mars_m06_subway: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_20.pending() or cw_21.pending():
+            if idle_after([sq_plat_wide_support4, sq_plat_wide_support1, sq_plat_wide_support2, sq_plat_wide_support3, sq_plat_thin_support1, sq_plat_thin_support2, sq_warpgate1_support1, sq_warpgate1_support3, sq_warpgate1_support4, sq_warpgate2_support1, sq_warpgate2_support4, sq_warpgate2_support2, sq_warpgate2_support3, sq_warpgate3_support1, sq_warpgate4_major_anchor1, sq_warpgate4_support1, sq_warpgate5_support1, sq_warpgate3_support2, sq_warpgate5_support2, sq_warpgate4_support2, sq_warpgate5_support_infinite], []) > 0:
+                cw_0.give_up("sq_plat_wide_support4", sq_plat_wide_support4, true)
+                cw_1.give_up("sq_plat_wide_support1", sq_plat_wide_support1, true)
+                cw_2.give_up("sq_plat_wide_support2", sq_plat_wide_support2, true)
+                cw_3.give_up("sq_plat_wide_support3", sq_plat_wide_support3, true)
+                cw_5.give_up("sq_plat_thin_support1", sq_plat_thin_support1, true)
+                cw_6.give_up("sq_plat_thin_support2", sq_plat_thin_support2, true)
+                cw_7.give_up("sq_warpgate1_support1", sq_warpgate1_support1, true)
+                cw_8.give_up("sq_warpgate1_support3", sq_warpgate1_support3, true)
+                cw_9.give_up("sq_warpgate1_support4", sq_warpgate1_support4, true)
+                cw_10.give_up("sq_warpgate2_support1", sq_warpgate2_support1, true)
+                cw_11.give_up("sq_warpgate2_support4", sq_warpgate2_support4, true)
+                cw_12.give_up("sq_warpgate2_support2", sq_warpgate2_support2, true)
+                cw_13.give_up("sq_warpgate2_support3", sq_warpgate2_support3, true)
+                cw_14.give_up("sq_warpgate3_support1", sq_warpgate3_support1, true)
+                cw_15.give_up("sq_warpgate4_major_anchor1", sq_warpgate4_major_anchor1, true)
+                cw_16.give_up("sq_warpgate4_support1", sq_warpgate4_support1, true)
+                cw_17.give_up("sq_warpgate5_support1", sq_warpgate5_support1, true)
+                cw_18.give_up("sq_warpgate3_support2", sq_warpgate3_support2, true)
+                cw_19.give_up("sq_warpgate5_support2", sq_warpgate5_support2, true)
+                cw_20.give_up("sq_warpgate4_support2", sq_warpgate4_support2, true)
+                cw_21.give_up("sq_warpgate5_support_infinite", sq_warpgate5_support_infinite, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_plat_wide_support4:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_plat_wide_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_plat_wide_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_plat_wide_support3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_plat_thin_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_plat_thin_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate1_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate1_support3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate1_support4:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate2_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate2_support4:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate2_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate2_support3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate3_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate4_major_anchor1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate4_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate5_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate3_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate5_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate4_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_warpgate5_support_infinite:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_plat_wide_support4:
+        return cw_0.still_for()
+    if sq == sq_plat_wide_support1:
+        return cw_1.still_for()
+    if sq == sq_plat_wide_support2:
+        return cw_2.still_for()
+    if sq == sq_plat_wide_support3:
+        return cw_3.still_for()
+    if sq == sq_plat_thin_support1:
+        return cw_5.still_for()
+    if sq == sq_plat_thin_support2:
+        return cw_6.still_for()
+    if sq == sq_warpgate1_support1:
+        return cw_7.still_for()
+    if sq == sq_warpgate1_support3:
+        return cw_8.still_for()
+    if sq == sq_warpgate1_support4:
+        return cw_9.still_for()
+    if sq == sq_warpgate2_support1:
+        return cw_10.still_for()
+    if sq == sq_warpgate2_support4:
+        return cw_11.still_for()
+    if sq == sq_warpgate2_support2:
+        return cw_12.still_for()
+    if sq == sq_warpgate2_support3:
+        return cw_13.still_for()
+    if sq == sq_warpgate3_support1:
+        return cw_14.still_for()
+    if sq == sq_warpgate4_major_anchor1:
+        return cw_15.still_for()
+    if sq == sq_warpgate4_support1:
+        return cw_16.still_for()
+    if sq == sq_warpgate5_support1:
+        return cw_17.still_for()
+    if sq == sq_warpgate3_support2:
+        return cw_18.still_for()
+    if sq == sq_warpgate5_support2:
+        return cw_19.still_for()
+    if sq == sq_warpgate4_support2:
+        return cw_20.still_for()
+    if sq == sq_warpgate5_support_infinite:
+        return cw_21.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -463,9 +616,13 @@ script lane_clear():
     carry_mark(sq_warpgate5_support_infinite)
     sq_warpgate5_support_infinite.place()
     placed_sq_warpgate5_support_infinite = true
-    sleep_until(placed_sq_warpgate5_support_infinite and squads_dead([sq_warpgate5_support_infinite], []))
+    sleep_until_timeout(placed_sq_warpgate5_support_infinite and squads_dead([sq_warpgate5_support_infinite], []), 60)  # ours: it refills, so the clear does not wait for its end
     sleep(3)
     clear_done = true
 
 def clear_cleared():
     return clear_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_plat_wide_support1.area_entered()

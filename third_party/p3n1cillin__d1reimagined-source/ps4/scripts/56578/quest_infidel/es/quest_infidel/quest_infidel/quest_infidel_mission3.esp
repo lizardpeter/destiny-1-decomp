@@ -21,9 +21,11 @@
 
 quest_infidel_goto_nav cliff_trigger_volume_objective
 quest_infidel_objective kill_captain_generic_objective
+nav_point cliff_nav_point
 quest_infidel_objective final_wave
 encounter_handle bundle_bf1d6e1a
 encounter_handle bundle_bd3354e6
+encounter_handle quest_infidel  # recorded sequences
 
 script init(): pass
 
@@ -35,10 +37,19 @@ script main():
     sleep_until(cliff_trigger_volume_objective.reached())
     cliff_trigger_volume_objective.finish()
     kill_captain_generic_objective.announce()
+    kill_captain_generic_objective._player_objective.nav_point_activate(cliff_nav_point)  # waypoint: the live capture's
     bundle_bd3354e6.begin_assault()
     sleep_until(bundle_bd3354e6.assault_cleared())
+    kill_captain_generic_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     kill_captain_generic_objective.finish()
     final_wave.announce()
     bundle_bd3354e6.begin_final()
     sleep_until(bundle_bd3354e6.final_cleared())
     final_wave.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(final_wave.seq_is_done())
+    quest_infidel.fang_dialog.cue_start()
+# end of recorded sequences

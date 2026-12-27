@@ -21,16 +21,32 @@ typedef int i32;
 #define BODY_HANDLES 0x2647B88
 #define PLAYER_STRIDE 0x2AF0
 
+/* What the game does when Square was held long enough beside a weapon that lies there (0x661130): it asks whether this unit may
+ * have it, and asks the unit's action system for "weapon_pickup" (0x26 in the table of actions at 0x1935910). */
+#define ACTIVE_THINGS 0x267FE58     /* one bit for each thing that is in the world */
+#define HELD_THING 0xBD5960         /* (unit) -> the thing in its hands */
+#define CARRIED 0xBC9AF0            /* (thing) -> is it one that is carried (a relic), not a gun */
+#define LET_GO 0xBD7440             /* (unit, 3, 0, 0): puts away what it carries */
+#define MAY_PICK_UP 0xBD6C90        /* (unit, thing, -1, u8[2]) -> bool; [0] as 3, [1] as 4 */
+#define UNIT_THING 0x6ED930         /* (player) -> his unit's thing */
+#define ACTIONS_OF 0x3B5D30         /* (thing, out) -> bool: its action system */
+#define ASK_FOR 0x353610            /* (that, the request, a word) */
+#define PICK_UP_WORD 0x19B28E8      /* -> -> the word the game sends along */
+#define WEAPON_PICKUP 0x26
+
 #define AT(t, a) (*(volatile t *)(u64)(a))
 
-enum { PUT = 1, SHIFT = 2, SPEED_Z = 3, RESERVE = 4, MAGAZINE = 5 };
-enum { SLOTS = 80, FIRST = 0x100 };
+enum { PUT = 1, SHIFT = 2, SPEED_Z = 3, RESERVE = 4, MAGAZINE = 5, TAKE = 6 };
+enum { SLOTS = 96, FIRST = 0x100 };
 
 struct slot {            /* 32 bytes */
     u32 state;           /* 0 free, 1 to do, 2 done, 3 not done (why) */
     u32 what, player;
     i32 why;
-    float v[3];
+    union {
+        float v[3];
+        u32 w[3];
+    };
     u32 gun;             /* only while this one is in its hands (0: whichever is) */
 };
 
@@ -51,6 +67,41 @@ static void add(u64 a, const float *d)
         AT(float, a + 4 * k) = AT(float, a + 4 * k) + d[k];
 }
 
+/* This player takes that weapon from the ground: the request his console would send. gun: the thing; w[0]: the handle of one of its parts
+ * (is it still that thing?). What the game said goes into w[1] (may he: two bytes) and w[2] (what the request returned). */
+static i32 take(u64 base, struct slot *s, u32 unit)
+{
+    u32 thing = s->gun, part = s->w[0], held, me, word;
+    u64 o = object(base, part);
+    u8 may[8] = {0}, kind;
+    u8 of[0x40] __attribute__((aligned(16))) = {0}, ask[0x40] __attribute__((aligned(32))) = {0};
+
+    if (!o || AT(u32, o + 0x2C) != thing)
+        return 12;                                  /* it is gone */
+    if (!(AT(u32, base + ACTIVE_THINGS + 4 * (u64)((thing >> 5) & 0xFF)) >> (thing & 31) & 1))
+        return 12;
+    if (!((u8 (*)(u32, u32, i32, u8 *))(base + MAY_PICK_UP))(unit, thing, -1, may))
+        return 13;                                  /* the game does not let him */
+    held = ((u32 (*)(u32))(base + HELD_THING))(unit);
+    if (held != ~0u && ((u8 (*)(u32))(base + CARRIED))(held)) {
+        ((void (*)(u32, u32, u32, u32))(base + LET_GO))(unit, 3, 0, 0);
+        may[0] |= may[1];
+    }
+    s->w[1] = may[0] | may[1] << 8;
+    kind = may[0] ? 3 : 4;
+    if (!may[0] && !may[1])
+        return 13;
+    me = ((u32 (*)(u32))(base + UNIT_THING))(s->player);
+    if (me == ~0u || !((u8 (*)(u32, u8 *))(base + ACTIONS_OF))(me, of))
+        return 14;                                  /* no action system */
+    ask[0] = WEAPON_PICKUP;
+    *(u32 *)&ask[4] = thing;
+    ask[8] = kind;
+    word = AT(u32, AT(u64, base + PICK_UP_WORD));
+    s->w[2] = ((u32 (*)(u8 *, u8 *, u32 *))(base + ASK_FOR))(of, ask, &word);
+    return 0;
+}
+
 static i32 run(u64 base, struct slot *s)
 {
     u64 pool = AT(u64, base + PLAYER_POOL), data = pool ? AT(u64, pool + 8) : 0, unit, pe, ents, rb, T;
@@ -64,6 +115,8 @@ static i32 run(u64 base, struct slot *s)
     unit = object(base, h);
     if (!unit)
         return 2;                                   /* no body */
+    if (s->what == TAKE)
+        return take(base, s, h);
     if (s->what == RESERVE || s->what == MAGAZINE) {
         u32 g = AT(u32, unit + 0x83C);
         u64 w = object(base, g), a;
@@ -103,7 +156,7 @@ static i32 run(u64 base, struct slot *s)
     if (s->what != PUT && s->what != SHIFT)
         return 10;
     for (k = 0; k < 3; k++)
-        d[k] = s->what == PUT ? s->v[k] - AT(float, rb + 0x1C0 + 4 * k) : s->v[k];
+        d[k] = s->what == PUT ? s->v[k] - AT(float, T + 0xE0 + 4 * k) : s->v[k];     /* (the feet: the place at rb is the middle of the body) */
     add(rb + 0x1C0, d);
     add(T + 0xC0, d);
     add(T + 0xE0, d);

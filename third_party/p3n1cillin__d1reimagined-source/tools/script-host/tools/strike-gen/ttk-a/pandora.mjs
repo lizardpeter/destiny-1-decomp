@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { loadWorld, Bundle, L, HDR, OUT, write, wrapComment } from "./lib.mjs";
 const BS = String.fromCharCode(92);
-import { esus, root, mission, encounter } from "./common.mjs";
+import { esus, root, mission, encounter, deviceOrders, doorEncounter } from "./common.mjs";
 const W = "strike_pandora";
 const world = loadWorld(W);
 esus(W);
@@ -30,6 +30,9 @@ def arm():
     _use0.enable_all_players()
     _use1.enable_all_players()
 
+def one_used():
+    return _use0.is_active() or _use1.is_active()
+
 def used():
     if not _use0.is_active():
         return false
@@ -37,6 +40,12 @@ def used():
 `);
 
 // ---- encounters
+doorEncounter(W, "enc_bow_pandora", "0x3FB99687", `The ship's bow door (bundle 0x3fb99687; its name was not found, so the file name is ours). The capture creates it open, before anything the party does, so it is ordered open as the strike starts (that it is the start is inferred).`,
+  { open_bow: [["bow_door_device", 1]] });
+doorEncounter(W, "enc_gates_pandora", "0x92FE2532", `The catacomb gate and the tower door (bundle 0x92fe2532; its name was not found, so the file name is ours). The capture creates the gate open right after the block objective is shown. It opens the tower door to 0.65 as the party walks up to it; our script opens it as the way to the tower is the objective (inferred: the capture's monitor at the door is not used here). One run of the live capture shuts it again about ten seconds later; not written, so that nobody is shut out.`,
+  { close_ways: [["tower_door_device", 0]], open_gate: [["catacomb_gate_device", 1]], open_tower: [["tower_door_device", 0.65]] });
+doorEncounter(W, "enc_cell_doors_pandora", "0x916A0D4F", `The cell's left door (bundle 0x916a0d4f; its name was not found, so the file name is ours). The capture opens it right after the cell's guard objective is shown. The right door of the bundle is not ordered (the capture does not show it).`,
+  { close_ways: [["cell_left_door_device", 0]], open_cell: [["cell_left_door_device", 1]] });
 { // block
   const B = new Bundle(world, 0x62f33e56);
   const first = B.sq("sq_initial_lower", "sq_initial_thrall0[12]");
@@ -77,7 +86,10 @@ def block_cleared():
   const clean1 = B.sq("sq_stormers_(weak|strong)", "sq_after_door_(fodder|enforcer|anchor|turret)");
   const sweep = B.sq("sq_sweeper[123]");
   for (const t of ["pt_players_advanced", "pt_back_platform"]) B.one(t);
-  encounter(W, "enc_tower_pandora", "0x36BEFB56", `The tower: the encounter of tower_defeat_taken and tower_open_cell, in the bundle whose group id is 0x36befb56 (slice set 136, region tower; its name was not found, so the file name is ours). Hive fodder, shriekers, sentinels, the balconies, cutters, wizards and the terrace first; then the door guards, and after the door the stormers, the after-door squads and the sweepers. The Taken variants (names ending in _taken, and the blight prefabs' squads) are not placed. Authored from the row names; which squads answer which of the phases and their order are ours. Not written: the scanners' devices (scan_left, scan_right), the cutters' objects, the Taken mines, the blight and transmat prefabs, the door devices and the ammo crates.`,
+  const arena = "pandora_tower_arena_door_device", cell = "pandora_cell_door_device";
+  const scans = ["d_scan_left", "d_scan_right", "d_glow_left", "d_glow_right"];
+  for (const d of [arena, cell, ...scans]) B.one(d);
+  encounter(W, "enc_tower_pandora", "0x36BEFB56", `The tower: the encounter of tower_defeat_taken and tower_open_cell, in the bundle whose group id is 0x36befb56 (slice set 136, region tower; its name was not found, so the file name is ours). Hive fodder, shriekers, sentinels, the balconies, cutters, wizards and the terrace first; then the door guards, and after the door the stormers, the after-door squads and the sweepers. The Taken variants (names ending in _taken, and the blight prefabs' squads) are not placed. Authored from the row names; which squads answer which of the phases and their order are ours. The arena door goes to 0.1, 0.2 and 0.3 and the cell door to 1 at the moments one run of the live capture has them (that 0.1 and 0.2 belong to the first and second use of the two-part interaction is inferred); the scan and glow devices go to 1 when both are used (inferred: the capture has each side at its own use, and which object is which side is open). Not written: the cutter devices (the capture cycles them on a timer through the tower's fights), the transmat countdown devices, the Taken mines, the blight and transmat prefabs and the ammo crates.`,
     B.decls().replace(/^/, "bool taken_done = false\nbool door_done = false\nbool cleanup_done = false\n"), `
 def begin_taken():
     sc_taken.wake()
@@ -115,7 +127,14 @@ script sc_cleanup():
 
 def cleanup_cleared():
     return cleanup_done
-`);
+
+${deviceOrders({
+  close_ways: [[arena, 0], [cell, 0]],
+  arena_first: [[arena, 0.1]],
+  arena_second: [...scans.map((d) => [d, 1]), [arena, 0.2]],
+  arena_third: [[arena, 0.3]],
+  open_cell_door: [[cell, 1]],
+})}`);
 }
 { // cell
   const B = new Bundle(world, 0xc6b5b997);
@@ -195,9 +214,14 @@ root(W, {
 mission(W, 1, 8, phases[0][0], "to the block. Once the party is ready the activity goes live. The phase plays in the public slice set 152 and is done by a trigger volume on entering the block, slice set 0 (capture, Xbox 360, build 51539). The first objective's trigger has no volume row and is bound to the phase's location row (block); the squads of the start (enc_block_pandora, a bundle of slice set 0) are fought while it is shown, and the phase ends once they are dead and the party is at the block. Whether those squads are fought before the party leaves the public slice is open: the capture does not say.",
   `strike_pandora_goto_area pf_objective_block
 location block
-encounter_handle enc_block_pandora`, `
+encounter_handle enc_block_pandora
+encounter_handle enc_bow_pandora
+encounter_handle enc_gates_pandora`, `
 script main():
-${LIVE}    pf_objective_block.announce()
+${LIVE}    enc_bow_pandora.open_bow()
+    enc_gates_pandora.close_ways()
+    pf_objective_block.announce()
+    enc_gates_pandora.open_gate()
     enc_block_pandora.begin_block()
     sleep_until(enc_block_pandora.block_cleared())
     sleep_until(pf_objective_block.reached())
@@ -208,9 +232,12 @@ def user_import():
 `);
 mission(W, 2, 8, phases[1][0], "to the tower. A goto whose trigger has no volume row: it is bound to the phase's location row (tower).",
   `strike_pandora_goto_area pf_goto_tower
-location tower`, `
+location tower
+encounter_handle enc_gates_pandora`, `
 script main():
+    enc_gates_pandora.open_gate()
     pf_goto_tower.announce()
+    enc_gates_pandora.open_tower()
     sleep_until(pf_goto_tower.reached())
     pf_goto_tower.finish()
 `, `
@@ -221,12 +248,18 @@ mission(W, 3, 8, phases[2][0], "open the cell, the first phase in the tower (cap
   `strike_pandora_multi_interact pf_multi_interact_tower
 strike_pandora_objective pf_obj_open_door
 strike_pandora_objective pf_obj_cleanup
-encounter_handle enc_tower_pandora`, `
+encounter_handle enc_tower_pandora
+encounter_handle enc_gates_pandora`, `
 script main():
+    enc_gates_pandora.open_tower()
+    enc_tower_pandora.close_ways()
     pf_obj_open_door.announce()
     pf_multi_interact_tower.arm()
     enc_tower_pandora.begin_door()
+    sleep_until(pf_multi_interact_tower.one_used())
+    enc_tower_pandora.arena_first()
     sleep_until(pf_multi_interact_tower.used())
+    enc_tower_pandora.arena_second()
     sleep_until(enc_tower_pandora.door_cleared())
     pf_obj_open_door.finish()
     pf_obj_cleanup.announce()
@@ -239,15 +272,20 @@ mission(W, 4, 8, phases[3][0], "the Hive of the tower (the objective's rows are 
 encounter_handle enc_tower_pandora`, `
 script main():
     pf_obj_crypt_keepers.announce()
+    enc_tower_pandora.arena_third()
     enc_tower_pandora.begin_taken()
     sleep_until(enc_tower_pandora.taken_cleared())
     pf_obj_crypt_keepers.finish()
 `);
 mission(W, 5, 8, phases[4][0], "to the cell. A goto whose trigger has no volume row: it is bound to the phase's location row (cell).",
   `strike_pandora_goto_area pf_goto_cell
-location cell`, `
+location cell
+encounter_handle enc_tower_pandora
+encounter_handle enc_cell_doors_pandora`, `
 script main():
+    enc_cell_doors_pandora.close_ways()
     pf_goto_cell.announce()
+    enc_tower_pandora.open_cell_door()
     sleep_until(pf_goto_cell.reached())
     pf_goto_cell.finish()
 `, `
@@ -257,12 +295,16 @@ def user_import():
 mission(W, 6, 8, phases[5][0], "the cell's guards and bridge. The objective is shown as the party goes in; the guards come in three rounds (enc_cell_pandora), the party walks the bridge (pt_bridge01), the bridge squads and the blademasters follow, and the phase ends at the boss pit (pt_enter_bosspit).",
   `strike_pandora_objective pf_generic_cell_intro
 encounter_handle enc_cell_pandora
+encounter_handle enc_cell_doors_pandora
+encounter_handle enc_tower_pandora
 trigger_volume tv_enter_bosspit
 player_trigger pt_enter_bosspit bind(tv_enter_bosspit)
 trigger_volume tv_bridge01
 player_trigger pt_bridge01 bind(tv_bridge01)`, `
 script main():
+    enc_tower_pandora.open_cell_door()
     pf_generic_cell_intro.announce()
+    enc_cell_doors_pandora.open_cell()
     enc_cell_pandora.begin_guard()
     sleep_until(enc_cell_pandora.guard_cleared())
     sleep_until(pt_bridge01.is_triggered())
@@ -275,9 +317,11 @@ mission(W, 7, 8, phases[6][0], "the pit and the boss. The first objective (pf_ge
   `strike_pandora_objective pf_generic_pandora_boss
 strike_pandora_objective pf_generic_kill_watcher
 encounter_handle enc_cell_pandora
+encounter_handle enc_cell_doors_pandora
 trigger_volume tv_descended_into_pit01
 player_trigger pt_descended_into_pit01 bind(tv_descended_into_pit01)`, `
 script main():
+    enc_cell_doors_pandora.open_cell()
     pf_generic_pandora_boss.announce()
     sleep_until(pt_descended_into_pit01.is_triggered())
     pf_generic_pandora_boss.finish()

@@ -67,6 +67,75 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("strike_kingpin: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending():
+            if idle_after([sq_landing, sq_taken[0], sq_taken[1], sq_taken[2], sq_taken[3]], []) > 0:
+                cw_0.give_up("sq_landing", sq_landing, true)
+                cw_1.give_up("sq_taken[0]", sq_taken[0], true)
+                cw_2.give_up("sq_taken[1]", sq_taken[1], false)
+                cw_3.give_up("sq_taken[2]", sq_taken[2], true)
+                cw_4.give_up("sq_taken[3]", sq_taken[3], false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_landing:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_taken[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_taken[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_landing:
+        return cw_0.still_for()
+    if sq == sq_taken[0]:
+        return cw_1.still_for()
+    if sq == sq_taken[1]:
+        return cw_2.still_for()
+    if sq == sq_taken[2]:
+        return cw_3.still_for()
+    if sq == sq_taken[3]:
+        return cw_4.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -91,10 +160,21 @@ def begin_fight():
 script sc_fight():
     pt_lc_enter.reset()
     sleep_until(pt_lc_enter.is_triggered())
-    fight([sq_landing])
-    fight([sq_taken[0], sq_taken[1]])
+    place_group([sq_landing])
+    place_group([sq_taken[1]])
+    sleep_until(group_dead([sq_landing]))
+    place_group([sq_taken[0]])
+    sleep_until(group_dead([sq_taken[0], sq_taken[1]]))
     fight([sq_taken[2], sq_taken[3]])
     fight_done = true
 
 def fight_cleared():
     return fight_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_taken[0].area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_taken[0].area_passed()

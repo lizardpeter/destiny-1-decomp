@@ -24,9 +24,10 @@
 # in 136; no other slice set of the world serves either); no name was found for either, so each is
 # a file named for its group id. Which phase a squad belongs to and the order of the waves is ours
 # (inferred from the row names; see the README). The mission's second bundle (0x1a6154a3: three
-# music and light sequences, Rasputin's hall trigger and four volumes), the door bundle of slice
-# set 144 (0xbc9a36c7), the action point of slice set 80 (0xe30bffb4) and the bundles the world's
-# other slice sets serve (the public events) are not written.
+# music and light sequences, Rasputin's hall trigger and four volumes), the placement console of
+# the door bundle of slice set 144 (0xbc9a36c7; its door is written), the action point of slice
+# set 80 (0xe30bffb4) and the bundles the world's other slice sets serve (the public events) are
+# not written.
 
 @activity_bundle(0x869be095)
 # The regions are the slice sets' own (FNV-1 of the name equals the region hash: ball is slice set
@@ -44,8 +45,16 @@
 quest_radium_mission1 phase_radium_intro
 quest_radium_mission2 phase_radium_main
 quest_radium_mission3 phase_radium_boss
+encounter_handle bundle_1a6154a3  # recorded sequences
 
 @startup()
 script ss_quest_radium():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_1a6154a3.seq_music_outro.cue_start()
+# end of recorded sequences

@@ -3,7 +3,7 @@
 //
 // A client that reports ONE squad alive once (the first squad with members that gets bodies, never a transport), takes it down to 0 30 s
 // later and says nothing else: the world's reports flow, so every plain squad may be carried on 60 s after its placement, but the squads of
-// the world's last kill wait are never carried on and no world may reach activity_complete by the clock. Offline, synthetic: every world is
+// the world's last kill wait are never carried on and no world may reach activity_complete by a squad's own age (only once its whole last fight is idle, its boss never given up). Offline, synthetic: every world is
 // replayed for up to 7200 s with the lab assist answering triggers, interactions, cinematics and readiness (never squads).
 //
 // The worlds with no tracked final squads are listed here and nowhere else (NO_KILL_WAIT), each with the reason; a world that gains or loses
@@ -18,7 +18,7 @@ import { findBullshcript, loadBullshcript } from "../src/bullshcript.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
-import { transportTest } from "../tools/strike-gen/carry.mjs";
+import { bossName, transportTest } from "../tools/strike-gen/carry.mjs";
 
 const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../ps4/scripts/56578");
 const SECONDS = 7200;
@@ -26,7 +26,11 @@ const SECONDS = 7200;
 //  - act_cosmo_m1_dome_a: the last kill wait is wizard_dead(), a direct count read (alive_count() == 0) of one squad after wizard_seen(); it is not a
 //    squads_dead()/fight() wait, so it has no wait instance (the count is read as it is).
 //  - moon_portal_2: the last kill wait is boss_dead(), a flag the ogre's own flow sets, not a squads_dead() wait.
-const NO_KILL_WAIT = new Set(["act_cosmo_m1_dome_a", "moon_portal_2"]);
+//  - mars_portal_2, mars_portal_3_com01, venus_portal_2, venus_portal_2_redux: the last kill wait is wait_fall() on the boss's own member, not a
+//    squad wait.
+//  - moon_raid_1, raid_promise: the last fight is the raid boss and what its mechanics count; no raid mechanic has a wait instance.
+//  - strike_vampire: the dregs before the end are waited on with squads_spent() (ours: carried on if never reported, or once idle).
+const NO_KILL_WAIT = new Set(["act_cosmo_m1_dome_a", "act_mars_m06_subway", "mars_portal_2", "mars_portal_3_com01", "moon_portal_2", "moon_raid_1", "raid_promise", "strike_vampire", "venus_portal_2", "venus_portal_2_redux"]);
 
 const walk = (dir) => readdirSync(dir, { recursive: true }).map((f) => join(dir, String(f))).filter((f) => /\.(es|esu|esp)$/.test(f));
 const worlds = existsSync(SCRIPTS)
@@ -61,14 +65,14 @@ async function once(bs, world) {
   const isTransport = transportTest();
   const rows = new Map();
   for (const b of bundles.bundles) for (const r of b.rows) if (r.typeId === 1) rows.set(`${b.bundle >>> 0}:${r.typeIndex}`, r);
-  const carried = [];
+  const carried = [], gaveUp = [];
   let complete;
   let key;
   let down;
   const send = (k, count) => { const [bundle, typeIndex] = k.split(":").map(Number); return session.handle({ bundle, count, type: "squad_alive", type_index: typeIndex }); };
   const take = (out) => {
     for (const m of out) {
-      if (m.type === "log") { const c = /never reported (\S+) alive within 60 s of placing it, carrying on$/.exec(m.text); if (c) carried.push(c[1]); }
+      if (m.type === "log") { const c = /never reported (\S+) alive within 60 s of placing it, carrying on$/.exec(m.text); if (c) carried.push(c[1]); const g = /going on without (\S+)$/.exec(m.text); if (g) gaveUp.push(g[1]); }
       if (m.type === "activity_complete" && complete === undefined) complete = session.runtime.now;
       if (m.type !== "rows" || key !== undefined) continue;
       for (const c of m.changes) {
@@ -89,7 +93,7 @@ async function once(bs, world) {
     take(session.handle({ now: tick, type: "tick" }));
     if (!sent && key !== undefined && session.runtime.now >= down) { sent = true; take(send(key, 0)); }
   }
-  return { carried, complete, reported: key !== undefined };
+  return { carried, gaveUp, complete, reported: key !== undefined };
 }
 
 // Node schedules files independently. Keep the full per-tick simulation for each world.
@@ -110,7 +114,8 @@ export function register(part) {
         const bad = r.carried.filter((c) => fin.has(c));
         assert.deepEqual(bad, [], "a squad of the last kill wait was carried on");
         if (process.env.D1_ONCE_PRINT) console.log(`# ${world} complete=${r.complete === undefined ? "-" : Math.round(r.complete)} finals=${fin.size} carried=${r.carried.length}`);
-        else assert.equal(r.complete, undefined, "no activity_complete by the clock");
+        else assert.ok(r.complete === undefined || r.gaveUp.length > 0, "activity_complete only by a fight that went idle, never by a squad's own age");
+        assert.deepEqual(r.gaveUp.filter((c) => bossName(c)), [], "a boss was given up");
       });
     }
   });

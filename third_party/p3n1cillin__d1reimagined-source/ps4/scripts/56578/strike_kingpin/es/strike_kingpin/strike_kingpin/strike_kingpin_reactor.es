@@ -12,7 +12,11 @@
 # destroy-the-blight objective and which to the boss is ours. Not written: the miasma prefab
 # (about a hundred rows: its squads, its blight floors, fences and status volumes), the initial
 # and outer blight prefabs, the six capacitor monitors and volumes, the encounter starter, the
-# ammo crates, the kill volumes and the Taken effect object.
+# ammo crates, the kill volumes and the Taken effect object. The darkness door, the centrepiece
+# and the two capacitor devices are ordered at the moments one run of the live capture has them:
+# at rest on the way to the boss, the door open and the capacitors at 0.75 as the blight
+# objective is shown, and the centrepiece to 1 after the boss (inferred: nothing the capture
+# shows starts it).
 
 @activity_bundle("strike_kingpin_reactor")
 bool outer_done = false
@@ -25,6 +29,9 @@ static_array<squad, 3> sq_outer_beast
 static_array<squad, 3> sq_outer_ring
 static_array<squad, 6> sq_outer_troll
 squad sq_worshipers
+device d_darkness_door
+static_array<device, 2> d_capacitor
+device d_centerpiece
 trigger_volume tv_enter_bubble
 player_trigger pt_enter_bubble bind(tv_enter_bubble)
 strike_kingpin_squadwait cw_0
@@ -130,6 +137,122 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("strike_kingpin: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending():
+            if idle_after([sq_outer_beast[0], sq_outer_beast[1], sq_outer_beast[2], sq_outer_ring[0], sq_outer_ring[1], sq_outer_ring[2], sq_outer_troll[0], sq_outer_troll[1], sq_outer_troll[2], sq_outer_troll[3], sq_outer_troll[4], sq_outer_troll[5], sq_worshipers, sq_boss_skivers], []) > 0:
+                cw_0.give_up("sq_outer_beast[0]", sq_outer_beast[0], true)
+                cw_1.give_up("sq_outer_beast[1]", sq_outer_beast[1], true)
+                cw_2.give_up("sq_outer_beast[2]", sq_outer_beast[2], true)
+                cw_3.give_up("sq_outer_ring[0]", sq_outer_ring[0], true)
+                cw_4.give_up("sq_outer_ring[1]", sq_outer_ring[1], true)
+                cw_5.give_up("sq_outer_ring[2]", sq_outer_ring[2], false)
+                cw_6.give_up("sq_outer_troll[0]", sq_outer_troll[0], true)
+                cw_7.give_up("sq_outer_troll[1]", sq_outer_troll[1], true)
+                cw_8.give_up("sq_outer_troll[2]", sq_outer_troll[2], true)
+                cw_9.give_up("sq_outer_troll[3]", sq_outer_troll[3], true)
+                cw_10.give_up("sq_outer_troll[4]", sq_outer_troll[4], true)
+                cw_11.give_up("sq_outer_troll[5]", sq_outer_troll[5], true)
+                cw_12.give_up("sq_worshipers", sq_worshipers, true)
+                cw_13.give_up("sq_boss_skivers", sq_boss_skivers, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_outer_beast[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_outer_beast[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_outer_beast[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_outer_ring[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_outer_ring[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_outer_troll[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_outer_troll[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_outer_troll[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_outer_troll[3]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_outer_troll[4]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_outer_troll[5]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_worshipers:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_boss_skivers:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_outer_beast[0]:
+        return cw_0.still_for()
+    if sq == sq_outer_beast[1]:
+        return cw_1.still_for()
+    if sq == sq_outer_beast[2]:
+        return cw_2.still_for()
+    if sq == sq_outer_ring[0]:
+        return cw_3.still_for()
+    if sq == sq_outer_ring[1]:
+        return cw_4.still_for()
+    if sq == sq_outer_ring[2]:
+        return cw_5.still_for()
+    if sq == sq_outer_troll[0]:
+        return cw_6.still_for()
+    if sq == sq_outer_troll[1]:
+        return cw_7.still_for()
+    if sq == sq_outer_troll[2]:
+        return cw_8.still_for()
+    if sq == sq_outer_troll[3]:
+        return cw_9.still_for()
+    if sq == sq_outer_troll[4]:
+        return cw_10.still_for()
+    if sq == sq_outer_troll[5]:
+        return cw_11.still_for()
+    if sq == sq_worshipers:
+        return cw_12.still_for()
+    if sq == sq_boss_skivers:
+        return cw_13.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -160,9 +283,15 @@ def begin_outer():
 script sc_outer():
     pt_enter_bubble.reset()
     sleep_until(pt_enter_bubble.is_triggered())
-    fight([sq_outer_beast[0], sq_outer_beast[1], sq_outer_beast[2]])
-    fight([sq_outer_ring[0], sq_outer_ring[1], sq_outer_ring[2]])
-    fight([sq_outer_troll[0], sq_outer_troll[1], sq_outer_troll[2], sq_outer_troll[3], sq_outer_troll[4], sq_outer_troll[5]])
+    place_group([sq_outer_beast[0], sq_outer_beast[1], sq_outer_beast[2]])
+    place_group([sq_outer_ring[0], sq_outer_ring[2]])
+    sleep_until(group_dead([sq_outer_beast[0], sq_outer_beast[1], sq_outer_beast[2]]))
+    place_group([sq_outer_ring[1]])
+    sleep_until_timeout(group_dead([sq_outer_ring[0], sq_outer_ring[1], sq_outer_ring[2]]), 85)  # read from recordings of the original, one observation
+    place_group([sq_outer_troll[2]])
+    sleep_until(group_dead([sq_outer_ring[0], sq_outer_ring[1], sq_outer_ring[2]]))
+    place_group([sq_outer_troll[0], sq_outer_troll[1], sq_outer_troll[3], sq_outer_troll[4], sq_outer_troll[5]])
+    sleep_until(group_dead([sq_outer_troll[0], sq_outer_troll[1], sq_outer_troll[2], sq_outer_troll[3], sq_outer_troll[4], sq_outer_troll[5]]))
     outer_done = true
 
 def outer_cleared():
@@ -189,3 +318,25 @@ script sc_boss():
 
 def boss_dead():
     return boss_done
+
+def close_ways():
+    d_darkness_door.set_device_position(0)
+    d_centerpiece.set_device_position(0)
+    d_capacitor[0].set_device_position(0)
+    d_capacitor[1].set_device_position(0)
+
+def open_darkness():
+    d_capacitor[0].set_device_position(0.75)
+    d_capacitor[1].set_device_position(0.75)
+    d_darkness_door.set_device_position(1)
+
+def raise_centerpiece():
+    d_centerpiece.set_device_position(1)
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_kingpin_boss.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_kingpin_boss.area_passed()

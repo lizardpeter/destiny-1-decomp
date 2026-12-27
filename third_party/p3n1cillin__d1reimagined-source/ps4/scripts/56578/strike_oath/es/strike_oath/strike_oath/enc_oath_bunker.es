@@ -7,10 +7,10 @@
 # (slice set 32). The Fallen outside the bunker, inside it and in its left and right halls (with a
 # melee squad and two snipers), the captain mid-boss with his adds, and the Hive set of all of
 # these (the _b squads, a wizard mid-boss and boomers), which is not written. Authored from the
-# row names; the order, and which halls come after which, are ours. Not written: the tripwires,
-# the bone traps, the nanite colonies, the three seraph turrets, the doors (devices) and their
-# monitors except the inner door's, the punisher and the blocker, the ammo drops, the AI
-# objectives and squad groups (the rows list no children).
+# row names; the order, and which halls come after which, are ours. The nanite colonies and
+# tripwires are made by objects.mjs. Not written: the bone traps, the three seraph turrets, the
+# doors (devices) and their monitors except the inner door's, the punisher and the blocker, the
+# ammo drops, the AI objectives and squad groups (the rows list no children).
 
 @activity_bundle("enc_oath_bunker")
 bool outside_done = false
@@ -67,6 +67,10 @@ strike_oath_squadwait cw_18
 strike_oath_squadwait cw_19
 strike_oath_squadwait cw_20
 strike_oath_squadwait cw_21
+static_array<strike_oath_area_o_siva_tendril_cloud, 3> nanite_colony_a
+static_array<strike_oath_area_o_siva_tendril_cloud, 3> nanite_colony_b
+static_array<strike_oath_area_o_siva_tendril_cloud, 3> nanite_colony_c
+static_array<object, 10> oath_bunker_tripwire
 
 def arm_squad(sq):
     pass
@@ -199,6 +203,146 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("strike_oath: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_20.pending() or cw_21.pending():
+            if idle_after([sq_oath_outside, sq_oath_outside_1, sq_oath_outside_2, sq_oath_outside_3, sq_oath_outside_4, sq_oath_outside_5, sq_oath_inside, sq_oath_inside_1, sq_oath_inside_2, sq_oath_inleft, sq_oath_inleft_1, sq_oath_inleft_2, sq_oath_inleft_3, sq_oath_inleft_melee, sq_oath_inright, sq_oath_inright_1, sq_oath_inright_2, sq_oath_inright_sniper, sq_oath_inright_sniper_1, sq_oath_midadds, sq_oath_midadds_1, sq_oath_midadds_2], []) > 0:
+                cw_0.give_up("sq_oath_outside", sq_oath_outside, true)
+                cw_1.give_up("sq_oath_outside_1", sq_oath_outside_1, false)
+                cw_2.give_up("sq_oath_outside_2", sq_oath_outside_2, true)
+                cw_3.give_up("sq_oath_outside_3", sq_oath_outside_3, false)
+                cw_4.give_up("sq_oath_outside_4", sq_oath_outside_4, true)
+                cw_5.give_up("sq_oath_outside_5", sq_oath_outside_5, true)
+                cw_6.give_up("sq_oath_inside", sq_oath_inside, true)
+                cw_7.give_up("sq_oath_inside_1", sq_oath_inside_1, true)
+                cw_8.give_up("sq_oath_inside_2", sq_oath_inside_2, true)
+                cw_9.give_up("sq_oath_inleft", sq_oath_inleft, false)
+                cw_10.give_up("sq_oath_inleft_1", sq_oath_inleft_1, true)
+                cw_11.give_up("sq_oath_inleft_2", sq_oath_inleft_2, false)
+                cw_12.give_up("sq_oath_inleft_3", sq_oath_inleft_3, true)
+                cw_13.give_up("sq_oath_inleft_melee", sq_oath_inleft_melee, true)
+                cw_14.give_up("sq_oath_inright", sq_oath_inright, false)
+                cw_15.give_up("sq_oath_inright_1", sq_oath_inright_1, false)
+                cw_16.give_up("sq_oath_inright_2", sq_oath_inright_2, false)
+                cw_17.give_up("sq_oath_inright_sniper", sq_oath_inright_sniper, true)
+                cw_18.give_up("sq_oath_inright_sniper_1", sq_oath_inright_sniper_1, true)
+                cw_19.give_up("sq_oath_midadds", sq_oath_midadds, true)
+                cw_20.give_up("sq_oath_midadds_1", sq_oath_midadds_1, false)
+                cw_21.give_up("sq_oath_midadds_2", sq_oath_midadds_2, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_oath_outside:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_outside_2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_outside_4:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_outside_5:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_inside:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_inside_1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_inside_2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_inleft_1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_inleft_3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_inleft_melee:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_inright_sniper:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_inright_sniper_1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_oath_midadds:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_oath_outside:
+        return cw_0.still_for()
+    if sq == sq_oath_outside_1:
+        return cw_1.still_for()
+    if sq == sq_oath_outside_2:
+        return cw_2.still_for()
+    if sq == sq_oath_outside_3:
+        return cw_3.still_for()
+    if sq == sq_oath_outside_4:
+        return cw_4.still_for()
+    if sq == sq_oath_outside_5:
+        return cw_5.still_for()
+    if sq == sq_oath_inside:
+        return cw_6.still_for()
+    if sq == sq_oath_inside_1:
+        return cw_7.still_for()
+    if sq == sq_oath_inside_2:
+        return cw_8.still_for()
+    if sq == sq_oath_inleft:
+        return cw_9.still_for()
+    if sq == sq_oath_inleft_1:
+        return cw_10.still_for()
+    if sq == sq_oath_inleft_2:
+        return cw_11.still_for()
+    if sq == sq_oath_inleft_3:
+        return cw_12.still_for()
+    if sq == sq_oath_inleft_melee:
+        return cw_13.still_for()
+    if sq == sq_oath_inright:
+        return cw_14.still_for()
+    if sq == sq_oath_inright_1:
+        return cw_15.still_for()
+    if sq == sq_oath_inright_2:
+        return cw_16.still_for()
+    if sq == sq_oath_inright_sniper:
+        return cw_17.still_for()
+    if sq == sq_oath_inright_sniper_1:
+        return cw_18.still_for()
+    if sq == sq_oath_midadds:
+        return cw_19.still_for()
+    if sq == sq_oath_midadds_1:
+        return cw_20.still_for()
+    if sq == sq_oath_midadds_2:
+        return cw_21.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -293,3 +437,55 @@ script sc_midboss():
 
 def midboss_cleared():
     return midboss_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_oath_outside.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_oath_outside.area_passed()
+
+# objects of the area: the rows are the content's, the step they are placed in is ours
+def place_area_2():
+    nanite_colony_a[0].o_siva_tendril_cloud.create()
+    nanite_colony_a[1].o_siva_tendril_cloud.create()
+    nanite_colony_a[2].o_siva_tendril_cloud.create()
+    nanite_colony_b[0].o_siva_tendril_cloud.create()
+    nanite_colony_b[1].o_siva_tendril_cloud.create()
+    nanite_colony_b[2].o_siva_tendril_cloud.create()
+    nanite_colony_c[0].o_siva_tendril_cloud.create()
+    nanite_colony_c[1].o_siva_tendril_cloud.create()
+    nanite_colony_c[2].o_siva_tendril_cloud.create()
+    oath_bunker_tripwire[0].create()
+    oath_bunker_tripwire[1].create()
+    oath_bunker_tripwire[2].create()
+    oath_bunker_tripwire[3].create()
+    oath_bunker_tripwire[4].create()
+    oath_bunker_tripwire[5].create()
+    oath_bunker_tripwire[6].create()
+    oath_bunker_tripwire[7].create()
+    oath_bunker_tripwire[8].create()
+    oath_bunker_tripwire[9].create()
+
+# objects of the area: all reported destroyed by the client
+def targets_gone_2():
+    if nanite_colony_a[0].o_siva_tendril_cloud.is_alive():
+        return false
+    if nanite_colony_a[1].o_siva_tendril_cloud.is_alive():
+        return false
+    if nanite_colony_a[2].o_siva_tendril_cloud.is_alive():
+        return false
+    if nanite_colony_b[0].o_siva_tendril_cloud.is_alive():
+        return false
+    if nanite_colony_b[1].o_siva_tendril_cloud.is_alive():
+        return false
+    if nanite_colony_b[2].o_siva_tendril_cloud.is_alive():
+        return false
+    if nanite_colony_c[0].o_siva_tendril_cloud.is_alive():
+        return false
+    if nanite_colony_c[1].o_siva_tendril_cloud.is_alive():
+        return false
+    if nanite_colony_c[2].o_siva_tendril_cloud.is_alive():
+        return false
+    return true

@@ -58,7 +58,7 @@ def copies():
     found = []
     for root, dirs, files in os.walk(REPO):
         rel_root = Path(root).relative_to(REPO)
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and (rel_root / d).as_posix() != 'lab/history']
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and (rel_root / d).as_posix() not in ('lab/history', 'emulator')]
         for name in files:
             path = Path(root) / name
             if path.suffix not in TEXT:

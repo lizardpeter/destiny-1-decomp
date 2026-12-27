@@ -49,8 +49,18 @@ act_cosmo_m2_dome_c_mission2 cosmo_m2_phase01_dry_sea
 act_cosmo_m2_dome_c_mission3 cosmo_m2_phase02_dome_c
 act_cosmo_m2_dome_c_mission4 cosmo_m2_phase03_dome_c
 act_cosmo_m2_dome_c_mission5 cosmo_m2_phase04_dome_c
+encounter_handle bundle_82945a01  # recorded sequences
 
 @startup()
 script ss_act_cosmo_m2_dome_c():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_82945a01.seq_d_o1_s011.cue_start()
+    bundle_82945a01.seq_d_o1_s014.cue_start()
+    bundle_82945a01.seq_m_intro.cue_start()
+# end of recorded sequences

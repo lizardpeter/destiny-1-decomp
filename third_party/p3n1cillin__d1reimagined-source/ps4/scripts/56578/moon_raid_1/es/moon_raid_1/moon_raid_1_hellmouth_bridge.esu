@@ -18,12 +18,23 @@ object o_bridge_segment_f
 object o_bridge_segment_g
 object o_bridge_end
 
+# One run of the original makes all eight as the phase starts, hides them when the party is there, powers them one by one
+# from the plate and raises them together. Power is how they are hidden and shown (our reading of the device's first channel).
+def pieces():
+    return [o_bridge_segment_a, o_bridge_segment_b, o_bridge_segment_c, o_bridge_segment_d, o_bridge_segment_e, o_bridge_segment_f, o_bridge_segment_g, o_bridge_end]
+
+def make():
+    for piece in pieces():
+        piece.create()
+
+def hide():
+    for piece in pieces():
+        piece.set_device_position(0)
+        piece.set_device_power(0)
+
+def power(i):
+    pieces()[i].set_device_power(1)
+
 def build():
-    o_bridge_segment_a.create()
-    o_bridge_segment_b.create()
-    o_bridge_segment_c.create()
-    o_bridge_segment_d.create()
-    o_bridge_segment_e.create()
-    o_bridge_segment_f.create()
-    o_bridge_segment_g.create()
-    o_bridge_end.create()
+    for piece in pieces():
+        piece.set_device_position(1)

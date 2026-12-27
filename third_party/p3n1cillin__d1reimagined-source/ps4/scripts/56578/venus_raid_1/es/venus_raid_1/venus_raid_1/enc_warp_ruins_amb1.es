@@ -218,3 +218,17 @@ def storm(side):
     plate.march(leader)
     sleep(2)        # until then his count may still be of the ground he held
     plate.stormed = true
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    candy_dynamic_objects[0].create()
+    candy_dynamic_objects[1].create()
+    candy_dynamic_objects[2].create()
+    candy_dynamic_objects[3].create()
+    candy_dynamic_objects[4].create()
+    candy_dynamic_objects[5].create()
+    candy_dynamic_objects[6].create()
+
+@startup()
+script sc_area():
+    make_area()

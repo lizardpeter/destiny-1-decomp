@@ -13,9 +13,12 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 d1-bap = { path = "../d1-bap" }
+d1-status = { path = "../d1-status" } # the Discord status file
 d1-mp = { path = "../d1-mp" } # MP(H): multiplayer services, D1_MP=1
 d1-loadout = { path = "../d1-loadout" }
-shadnet-wire = { path = "../shadnet-wire" } # the invitation push event (mp.rs)
+shadnet-wire = { path = "../shadnet-wire" } # the invitation push event (mp.rs), chat messages
+rustrict = { version = "=0.7.40", default-features = false, features = ["censor", "context"] } # MIT OR Apache-2.0: chat.rs's filter
+unicode-normalization = "0.1" # MIT OR Apache-2.0 (rustrict already needs it)
 d1-rsat = { path = "../d1-rsat" } # native client codec, in process (the oracle stays the fallback)
 axum.workspace = true
 axum-server = { version = "0.7", features = ["tls-rustls"] }
@@ -50,5 +53,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+shadnet-server = { path = "../shadnet-server" } # chat_tests.rs: two clients on a real server
 d1-eboot = { path = "../d1-eboot" }
 d1-rsat = { path = "../d1-rsat" }

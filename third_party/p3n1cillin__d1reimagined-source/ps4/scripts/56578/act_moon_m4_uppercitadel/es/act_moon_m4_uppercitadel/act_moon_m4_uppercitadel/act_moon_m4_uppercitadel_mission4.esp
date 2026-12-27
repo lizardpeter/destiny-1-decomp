@@ -4,29 +4,62 @@
 # es\act_moon_m4_uppercitadel\act_moon_m4_uppercitadel\act_moon_m4_uppercitadel_mission4.esp
 #
 # Phase 4, phase_m4_uppercitadel: the Upper Citadel. Three objectives in the capture's order:
-# trigger (a volume with its own trigger), clear (the overlook's squads, ours) and the relic (the
-# sword prefab is placed; the capture shows its rows change with this objective). What completes
-# the relic objective is not observed: the 10 s wait is an open value, a placeholder of ours.
+# trigger (a volume with its own trigger), clear and the relic. From one run of the live capture:
+# the overlook's and the chain room's squads are placed with the trigger objective, before its
+# volume is reached, so a party that runs ahead finds them in place; clear is announced when the
+# volume is reached and the chain room's anchor comes at pt_chainroom_pool_approach. Ours: clear
+# ends once all of these squads have fallen, and a party that never crosses the pool approach gets
+# the anchor once the others are down. The relic (the sword prefab is placed; the capture shows
+# its rows change with this objective). What completes the relic objective is not observed: the 10
+# s wait is an open value, a placeholder of ours.
 
 act_moon_m4_uppercitadel_goto_nav pf_objective_uppercitadel_trigger
 act_moon_m4_uppercitadel_objective pf_objective_uppercitadel_clear
+nav_point ap_uppercitadel_sword
 act_moon_m4_uppercitadel_objective pf_objective_uppercitadel_relic
 encounter_handle enc_uppercitadel_m4
+encounter_handle bundle_861cc3e2  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    enc_uppercitadel_m4.begin_overlook()  # the capture places these with the announcement
     pf_objective_uppercitadel_trigger.announce()
     enc_uppercitadel_m4.open_doors()  # stand-in (ours): opened when the area's objective starts
     sleep_until(pf_objective_uppercitadel_trigger.reached())
     pf_objective_uppercitadel_trigger.finish()
     pf_objective_uppercitadel_clear.announce()
-    enc_uppercitadel_m4.begin_overlook()
+    pf_objective_uppercitadel_clear._player_objective.nav_point_activate(ap_uppercitadel_sword)  # waypoint: the live capture's
+    enc_uppercitadel_m4.count_chainroom()
     sleep_until(enc_uppercitadel_m4.overlook_cleared())
+    pf_objective_uppercitadel_clear._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_objective_uppercitadel_clear.finish()
     pf_objective_uppercitadel_relic.announce()
+    pf_objective_uppercitadel_relic._player_objective.nav_point_activate(ap_uppercitadel_sword)  # waypoint: the live capture's
     enc_uppercitadel_m4.arm_relic()
-    sleep(10)  # open value: ours, nothing observed says what completes the relic objective
+    sleep_until_timeout(enc_uppercitadel_m4.relic_held(), 10)  # one run of the original ends it about 1 s after the pickup; the 10 s cap is ours (an unreported pickup)
+    if enc_uppercitadel_m4.relic_held():
+        sleep(1)
+    pf_objective_uppercitadel_relic._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_objective_uppercitadel_relic.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_uppercitadel_relic.seq_is_done())
+    bundle_861cc3e2.seq_d_upperc_sword_approach_s01.cue_start()
+    bundle_861cc3e2.seq_d_upperc_travel_s02.cue_stop()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_objective_uppercitadel_trigger.seq_is_done())
+    bundle_861cc3e2.seq_d_upperc_travel_s01.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(pf_objective_uppercitadel_clear.seq_is_done())
+    bundle_861cc3e2.seq_d_upperc_travel_s02.cue_start()
+    bundle_861cc3e2.seq_d_upperc_travel_s01.cue_stop()
+# end of recorded sequences

@@ -110,21 +110,22 @@ const AGR = {
   spec: "agr.mjs",
   capture: true,
   extraClass: "the cutscene and placement classes",
-  encLayout: ENC("act_cosmo_m0_highway", "four"),
+  encLayout: ENC("act_cosmo_m0_highway", "five"),
   provenance: `**One run of the live capture (Xbox 360, build 51539) shows slice set 113 as the start** (\`highway\`, which shares its hash with slice set 112).
 
 **One run of the live capture (Xbox 360, build 51539) shows the slice sequence:** 113, 112, 24, 96, 104, 105 (\`highway\` is slice sets 112 and 113, \`breach\` 24, \`graveyard\` 96, \`hangar\` 104 and 105). The objective order in that run is \`capture\`: the first highway objective (112); the wall investigation (112, then as the party enters 24); the weapon objective (announced only; scripted as announced and then done); the walk to the graveyard (24, then 96); the graveyard objective (96); the first hangar objective (104) and the second (104); then the activity completes (105). Never served in that run: the phase's go-to-the-hangar objective; it is not scripted (open).
 
 **The phase order is \`capture\` for the five middle phases; the intro and the outro are inferred.** The type-60 rows are the intro, highway, breach (two), graveyard, hangar and outro phases. The intro phase (cinematics and a static skeleton) is placed first and ends at once; the outro phase (the cinematic \`pf_105_cto\`) is placed last because that run shows the activity complete just after the move to 105.
 
-**The squads are the ones that run shows change on the mission host; which objective each belongs to is ours, read from when that run shows them change.** The 22 pigeon objects of \`0xecf574b5\` (slice 112); the 16 squads of \`0xfc0e45a3\` that change while the walk to the graveyard is active (slice 24); the six squads of \`0x9243dffb\` (96); the eight squads and the placement of \`0x062dd95d\` (104 and 105). The squads that never change in that run are not placed.`,
-  names: "The phase bundle is the world's own name; no name was found for the four encounter bundles, so each is a file named for its group id. The dialogue and music bundle (`0x3c2f5ed5`) and the other slice bundles are not written.",
+**The squads are the ones that run shows change on the mission host; which objective each belongs to is ours, read from when that run shows them change.** The 22 pigeon objects of \`0xecf574b5\` (slice 112); the 16 squads of \`0xfc0e45a3\` that change while the walk to the graveyard is active (slice 24); the six squads of \`0x9243dffb\` (96); the eight squads and the placement of \`0x062dd95d\` (104 and 105). The squads that never change in that run are not placed. The class's weapon chest of \`0xfc0e45a3\` is created as the breach begins, and the ship and its wires of \`0x062dd95d\` as the first hangar objective starts (ours: that run does not show them change).`,
+  names: "The phase bundle is the world's own name; no name was found for the five encounter bundles, so each is a file named for its group id. Of the dialogue and music bundle (`0x3c2f5ed5`) only the Ghost's lines inside the Wall are played; the other slice bundles are not written.",
   bundles: [
     ["`act_cosmo_m0_highway`", "`0x992bb471`", "the phase rows (type 60), their objectives, triggers and cinematics (93 rows)"],
+    ["`bundle_3c2f5ed5`", "`0x3c2f5ed5`", "dialogue: the Ghost's lines inside the Wall"],
     ["`bundle_ecf574b5`", "`0xecf574b5`", "slice 112: the pigeons, the ghost objects and performance (40 rows)"],
-    ["`bundle_fc0e45a3`", "`0xfc0e45a3`", "slice 24: the breach's Fallen squads, objects and triggers (244 rows)"],
+    ["`bundle_fc0e45a3`", "`0xfc0e45a3`", "slice 24: the breach's Fallen squads, the weapon chest, objects and triggers (244 rows)"],
     ["`bundle_9243dffb`", "`0x9243dffb`", "slice 96: the graveyard's drops, dropships and triggers (97 rows)"],
-    ["`bundle_062dd95d`", "`0x062dd95d`", "slice 104: the hangar's Fallen squads and placement (47 rows)"],
+    ["`bundle_062dd95d`", "`0x062dd95d`", "slice 104: the hangar's Fallen squads, the ship and placement (47 rows)"],
   ],
   regionCheck: "The regions `highway` (slice sets 112 and 113), `breach` (24), `graveyard` (96) and `hangar` (104 and 105) each equal the region hash of those slice sets.",
   orderLabel: "`capture` except the intro's and the outro's places, which are inferred (above)",
@@ -139,13 +140,13 @@ const AGR = {
   ],
   regionNote: "Regions: a phase's region is the slice its first objective is served in in that run.",
   replay: "`cosmo_m0_phase00_highway` begins at 1 s, `cosmo_m0_phase01_breach` 24, `cosmo_m0_phase01b_breach` 51, `cosmo_m0_phase02_graveyard` 74, `cosmo_m0_phase03_hangar` 98, `cosmo_m0_phase04_outro` 146, `activity_complete` at about 146 s with 7 assist releases in that replay (the placeholder assist's own output; the first phase begins at 0 s)",
-  members: 92,
+  members: 111,
   openValues: "- 3 s (twice): the wait before the weapon objective is done and the wait before the activity completes. Open value, ours.\n- Which objective each squad belongs to, that the breach and graveyard squads are placed one after the other and that the graveyard and hangar objectives count their squads are ours.\n",
   openList: "Open: the go-to-the-hangar objective; whether the weapon objective goes active; the conditions of every trigger; the intro's and the weapon's cinematics; the squads and objects that run never shows change.",
   notWritten: [
-    "The dialogue and music sequences (`0x3c2f5ed5`), the objectives' own incoming and completion lines beyond waiting on them.",
-    "The intro's cinematics, the weapon cinematic and its trigger, the gating trigger and volume, the wall monitor and the skeleton object.",
-    "The breach's 14 squads that never change in that run, its objects (the controls, lights, cables, tripwires, grates, chest and invisible light), its 21 triggers, the sequences and the ghost performance.",
+    "The dialogue and music sequences (`0x3c2f5ed5`) other than the Ghost's lines inside the Wall, the objectives' own incoming and completion lines beyond waiting on them.",
+    "The intro's cinematics, the weapon cinematic and its trigger, the gating trigger, the wall monitor and the skeleton object.",
+    "The breach's 14 squads that never change in that run, its other objects (the cables, invisible light, tripwires and floor grates; the weapon chest is placed and the breach controls and lights are opened, below), its 21 triggers, the sequences and the ghost performance.",
     "The graveyard's squads that never change (the dropships and the drop-down), the ketch, signal flare and gantry objects, the ten triggers, the skiff passenger and the objective.",
     "The hangar's gating, exit and ship objects, the placement's filter, the four triggers and the objective; the highway bundle's ghost objects, ghost squad and performance, and its triggers.",
     "The squad groups (the rows list no children).",
@@ -204,14 +205,14 @@ const MOUNTAIN = {
   names: "The phase bundle is the world's own name; no name was found for the other bundle of squads, so it is a file named for its group id. The dialogue and music bundle (`0x67755624`) is not written.",
   bundles: [
     ["`mission_pug`", "`0x898e3eb8`", "the phase rows (type 60), their objectives, triggers, squads and objects (289 rows)"],
-    ["`bundle_85519f31`", "`0x85519f31`", "27 squads (dropships, Sepiks, worshippers, boss reinforcements, gondola), objects, three triggers (178 rows)"],
+    ["`bundle_85519f31`", "`0x85519f31`", "27 squads (dropships, Sepiks, worshippers, boss reinforcements, gondola), objects (the tram and its device row), three triggers (178 rows)"],
   ],
   regionCheck: "The region `peak` equals the region hash of slice sets 8, 9 and 10 (which share one hash).",
   orderLabel: "inferred (above): the phase names",
   phases: [
     ["1", "`phase_landing_cinematic`", "`peak` (8, the start)", "none", "none", "ready; the cinematic `bookened_cine_220_lnd`"],
     ["2", "`phase_intro_to_gondola`", "`peak`", "`obj_goto_gondola`", "none", "the shank and dreg squads, the gondola defence once the approach trigger fired (inferred); the gondola trigger (inferred)"],
-    ["3", "`phase_gondola`", "`peak`", "`obj_start_gondola`, `obj_ride_the_gondola`, `obj_escape_gondola`", "`bundle_85519f31`", "the interactable object; the ridgeline squads; the escape trigger (inferred); 10 s waits (open values, ours)"],
+    ["3", "`phase_gondola`", "`peak`", "`obj_start_gondola`, `obj_ride_the_gondola`, `obj_escape_gondola`", "`bundle_85519f31`", "the interactable object; the tram ordered up (d_gondola to position 1, ours; seen in the game once, solo, build 56578, 26 Dec 2026); the ridgeline squads; the escape trigger (inferred); a 10 s ride wait (open value, ours)"],
     ["4", "`phase_mountain_climb`", "`peak`", "`obj_ascend_mountain`", "`bundle_85519f31`", "the campfire squads; the climb dropship once its trigger fired (inferred); the objective's trigger (inferred)"],
     ["5", "`phase_mountain_top`", "`peak`", "`obj_mountain_clear`, `obj_sepiks_investigate`, `obj_kill_worshippers`, `obj_sepiks_kill`", "`bundle_85519f31`", "the stealth, mid, reinforcement, dropship and top squads; the worshippers and Sepiks; done once dead (ours)"],
     ["6", "`phase_boss_fight`", "`peak`", "`obj_kill_sepiks`", "`bundle_85519f31`", "the boss dropships and four pairs of reinforcements, in steps (ours)"],
@@ -220,11 +221,11 @@ const MOUNTAIN = {
   regionNote: "Regions: every phase is in `peak`, the one region of the world.",
   replay: "`phase_intro_to_gondola` begins at 21 s, `phase_gondola` 64, `phase_mountain_climb` 111, `phase_mountain_top` 135, `phase_boss_fight` 271, `phase_post_mountain_clear` 394, `activity_complete` at about 394 s with 20 assist releases in that replay (the placeholder assist's own output; the first phase begins at 0 s)",
   members: 156,
-  openValues: "- 10 s (twice): what completes the start of the gondola and the ride. Open value, placeholder of ours.\n- Which phase and objective each squad belongs to and that the steps are sequential are ours.\n",
+  openValues: "- 10 s: what completes the ride. Open value, placeholder of ours.\n- 11 s after the first player stands in the gondola, then a second look, before the tram leaves. Ours; not seen in game.\n- Which phase and objective each squad belongs to and that the steps are sequential are ours.\n",
   openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); what completes the gondola objectives; the conditions of every trigger; what the cinematics show.",
   notWritten: [
     "The dialogue and music sequences (`0x67755624` and the phase bundle's own), the objectives' own incoming and completion lines beyond waiting on them.",
-    "The gondola object, its shoot objects, power box and AI objective, the three AI objectives of the mountain top, the swords and vandal-drop sequences, the siva clouds, the boss door and tower gate objects, the stim and signal objects.",
+    "The gondola's shoot objects, power box and AI objective, the three AI objectives of the mountain top, the swords and vandal-drop sequences, the siva clouds, the boss door and tower gate objects, the stim and signal objects.",
     "The boss-fight volumes and monitor.",
     "The squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,

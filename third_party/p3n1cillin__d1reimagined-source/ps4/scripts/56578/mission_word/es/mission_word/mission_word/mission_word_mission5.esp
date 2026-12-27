@@ -13,9 +13,10 @@
 # hideout monitor; inferred from the names; in game these waits would stall if nobody enters). The
 # discovery bundle (bundle_7af7ed6c, slice 48) holds the squads. The phase starts in tanker (it
 # has an action point for leaving it and a location row tanker); the lab and discovery volumes and
-# the four action points are not written.
+# the other three action points are not written.
 
 player_objective po_goto_fortress
+nav_point ap_goto_fortress
 player_objective po_discover
 player_objective po_kill_defenses
 player_objective po_surprise
@@ -39,9 +40,12 @@ def done(o):
     o.clear()
 
 script main():
+    bundle_7af7ed6c.place_area_5()
     show(po_goto_fortress)
+    po_goto_fortress.nav_point_activate(ap_goto_fortress)  # waypoint: by analogy (ours)
     pt_fortress.reset()
     sleep_until(pt_fortress.is_triggered())
+    po_goto_fortress.nav_point_clear()  # waypoint: by analogy (ours)
     done(po_goto_fortress)
     show(po_discover)
     pt_near_lab.reset()

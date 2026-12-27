@@ -26,6 +26,7 @@ trigger_volume tv_music_str_start
 player_trigger pt_music_str_start bind(tv_music_str_start)
 trigger_volume tv_music_str_alt
 player_trigger pt_music_str_alt bind(tv_music_str_alt)
+encounter_handle bundle_e2388efa  # recorded sequences
 
 script init(): pass
 
@@ -35,6 +36,7 @@ def user_import():
     pf_objective_goto.bind_area(strength)
 
 script main():
+    enc_strength_m3.shut_way()  # stands shut until the kill starts
     pf_objective_goto.announce()
     enc_strength_m3.open_doors()  # stand-in (ours): opened when the area's objective starts
     sleep_until(pf_objective_goto.reached())
@@ -43,3 +45,10 @@ script main():
     enc_strength_m3.begin_kill()
     sleep_until(enc_strength_m3.kill_gate_open())
     pf_objective_kill.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_goto.seq_is_done())
+    bundle_e2388efa.seq_d_o2_s01.cue_start()
+# end of recorded sequences

@@ -14,14 +14,17 @@
 # the shooters, the lake thrall, the two boomers). The mission completes once the fight is done:
 # the phase waits a short time and completes the activity, and the lifetime then ends the game
 # after the results (30 follows the #506 scripts' usage, unverified). The phase's monitor and
-# volume and its action point are not written.
+# volume are not written.
 
 player_objective po_approach
+nav_point ap_targ
 player_objective po_fight
 encounter_handle bundle_02136f70
 trigger_volume tv_grotto
 player_trigger pt_grotto bind(tv_grotto)
+encounter_handle bundle_da7309d3  # recorded sequences
 
+bool seq_po_fight_done = false  # recorded sequences
 script init(): pass
 
 script complete():
@@ -37,13 +40,23 @@ def done(o):
 
 script main():
     show(po_approach)
+    po_approach.nav_point_activate(ap_targ)  # waypoint: the live capture's
     bundle_02136f70.begin_grotto()
     pt_grotto.reset()
     sleep_until(pt_grotto.is_triggered())
+    po_approach.nav_point_clear()  # waypoint: the live capture's
     done(po_approach)
     show(po_fight)
     bundle_02136f70.begin_fight()
     sleep_until(bundle_02136f70.fight_cleared())
     done(po_fight)
+    seq_po_fight_done = true  # recorded sequences
     sleep(3)  # open value: ours
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(seq_po_fight_done)
+    bundle_da7309d3.seq_bonzo_dialog_kill_knight.cue_start()
+# end of recorded sequences

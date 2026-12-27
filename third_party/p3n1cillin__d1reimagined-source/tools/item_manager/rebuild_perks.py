@@ -186,7 +186,7 @@ def ability_options_for_spec(tg, spec: str | None) -> list[tuple[int, int]]:
             for k in range(count):
                 e = at + 16 * k
                 option, target = struct.unpack_from("<I", d, e)[0], d[e + 4]
-                if option != tg.NO_SET and target != tg.NO_ABILITY:
+                if option != tg.NO_SET:
                     out.append((option, target))
     return out
 
@@ -196,7 +196,8 @@ def merge_item_options(slots, pairs) -> None:
     for s in slots:
         for option, target in pairs:
             text = f"{option:#010x}"
-            if target == s["row"] and text not in s["options"] and len(s["options"]) < 16:
+            # An empty row's number is the "every ability" target too.
+            if target == s["row"] and target != 0xFF and text not in s["options"] and len(s["options"]) < 16:
                 s["options"].append(text)
 
 
@@ -311,6 +312,10 @@ def main() -> int:
     curves, slot_scales = load_stat_curves()
     slots = None
     char_perks_raw: list[int] = []
+    every_ability: list[str] = []
+
+    def add_every_ability(pairs) -> None:
+        every_ability.extend(f"{option:#010x}" for option, target in pairs if target == tg.NO_ABILITY)
 
     if args.subclass:
         g, active, _ = parse_spec(args.subclass)
@@ -319,11 +324,16 @@ def main() -> int:
             res = tg.abilities(g, active)
             slots = res["slots"]
             char_perks_raw.extend(perks_for_spec(tg, args.subclass, 32))
+            if args.armor_ability_options:
+                add_every_ability(ability_options_for_spec(tg, args.subclass))
 
     for spec in args.item:
         char_perks_raw.extend(perks_for_spec(tg, spec, 32))
-        if slots is not None and args.armor_ability_options:
-            merge_item_options(slots, ability_options_for_spec(tg, spec))
+        if args.armor_ability_options:
+            pairs = ability_options_for_spec(tg, spec)
+            add_every_ability(pairs)
+            if slots is not None:
+                merge_item_options(slots, pairs)
 
     char_stats: dict[str, int] = {}
     derived_items: list[int] = []
@@ -344,6 +354,8 @@ def main() -> int:
         "ok": True,
         "slots": slots,
         "char_perks": dedup_perks(char_perks_raw, 32),
+        # The first 32 options for every ability; null when not asked.
+        "every_ability": every_ability[:32] if args.armor_ability_options else None,
         # A weapon table is reported only for a weapon that was passed in (null otherwise), so the
         # caller can tell "empty table" from "not asked".
         "primary_perks": perks_for_spec(tg, args.primary, 16) if args.primary else None,

@@ -15,9 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 
-// ---- clocks. CLOCK_MONOTONIC reads the wall clock on purpose: the sources build wait deadlines from it and from
-// CLOCK_REALTIME, and d1w_cond_timedwait takes one clock.
-// shortcut: a wall-clock step moves those deadlines, when it matters give the conditions their clock.
+// ---- clocks. CLOCK_REALTIME is the wall clock; CLOCK_MONOTONIC is QueryPerformanceCounter, which a time sync or a
+// change of the PC's clock does not move.
 #undef CLOCK_REALTIME
 #undef CLOCK_MONOTONIC
 #undef CLOCK_PROCESS_CPUTIME_ID
@@ -26,7 +25,7 @@
 #define CLOCK_MONOTONIC 1
 #define CLOCK_PROCESS_CPUTIME_ID 2
 #define CLOCK_THREAD_CPUTIME_ID 3
-#define CLOCK_MONOTONIC_RAW 4   // QueryPerformanceCounter
+#define CLOCK_MONOTONIC_RAW 4
 #define TIMER_ABSTIME 1
 typedef int d1w_clockid_t;
 #define clockid_t d1w_clockid_t
@@ -36,13 +35,17 @@ int d1w_nanosleep(const struct timespec* rq, struct timespec* rm);
 #define clock_gettime d1w_clock_gettime
 #define clock_nanosleep d1w_clock_nanosleep
 #define nanosleep d1w_nanosleep
-static inline int d1w_condattr_setclock(pthread_condattr_t* a, int c) { return 0; }  // every clock is the wall clock above
-#define pthread_condattr_setclock(a, c) d1w_condattr_setclock((a), (c))
+static inline struct tm* d1w_gmtime(const time_t* t, struct tm* out) { return gmtime_s(out, t) ? NULL : out; }
+static inline struct tm* d1w_localtime(const time_t* t, struct tm* out) { return localtime_s(out, t) ? NULL : out; }
+#undef gmtime_r
+#undef localtime_r
+#define gmtime_r d1w_gmtime
+#define localtime_r d1w_localtime
 
 // ---- locks: Windows' own. winpthreads' timed waits overshoot: 1 ms took 11 ms and 3 ms took 6 (measured with the
 // 0.5 ms timer set), so a game thread that naps until its next frame overslept it.
 typedef struct { void* srw; unsigned owner; int count, type; } d1w_mutex_t;  // all zero: a normal mutex
-typedef struct { void* cv; } d1w_cond_t;
+typedef struct { void* cv; int clock; } d1w_cond_t;  // all zero: waits on CLOCK_REALTIME
 int d1w_mutex_lock(d1w_mutex_t* m);
 int d1w_mutex_trylock(d1w_mutex_t* m);
 int d1w_mutex_unlock(d1w_mutex_t* m);
@@ -51,7 +54,7 @@ int d1w_cond_wake(d1w_cond_t* c, int all);
 static inline int d1w_mutex_init(d1w_mutex_t* m, const int* type) { *m = (d1w_mutex_t){.type = type ? *type : 0}; return 0; }
 static inline int d1w_no_op(const void* p) { (void)p; return 0; }
 static inline int d1w_mutexattr_settype(int* a, int type) { *a = type; return 0; }
-static inline int d1w_cond_init(d1w_cond_t* c, const void* a) { (void)a; c->cv = 0; return 0; }
+static inline int d1w_cond_init(d1w_cond_t* c, const int* clock) { *c = (d1w_cond_t){.clock = clock ? *clock : CLOCK_REALTIME}; return 0; }
 #undef PTHREAD_MUTEX_INITIALIZER
 #undef PTHREAD_COND_INITIALIZER
 #undef PTHREAD_MUTEX_NORMAL
@@ -64,6 +67,10 @@ static inline int d1w_cond_init(d1w_cond_t* c, const void* a) { (void)a; c->cv =
 #define PTHREAD_MUTEX_RECURSIVE 2
 #define pthread_mutex_t d1w_mutex_t
 #define pthread_cond_t d1w_cond_t
+#define pthread_condattr_t int   // the attribute is the clock
+#define pthread_condattr_init(a) (*(a) = CLOCK_REALTIME)
+#define pthread_condattr_setclock(a, c) (*(a) = (c))
+#define pthread_condattr_destroy(a) ((void)(a))
 #define pthread_mutexattr_t int
 #define pthread_mutexattr_init(a) (*(a) = 0)
 #define pthread_mutexattr_settype(a, t) d1w_mutexattr_settype((a), (t))

@@ -15,15 +15,19 @@
 # and it is done two seconds after every squad of the accelerator is dead, once the last
 # dropship's troops (sq_drop_d) have been seen (the reference's wait; the dead wait is the shared
 # one, which carries on a squad the client never reports); the combat group goes off two seconds
-# before the objective is done, and the phase ends seven seconds after it. The reference's nav
-# points (ap_obj_1, ap_obj_2) are not written: the objectives' own nav points are.
+# before the objective is done, and the phase ends seven seconds after it.
 
 act_moon_m1_launchtubes_objective pf_gen_obj_explore
+nav_point ap_obj_1
 act_moon_m1_launchtubes_objective_nav pf_objective_button_a
 act_moon_m1_launchtubes_objective pf_gen_obj_defend
-trigger_group tg_m1_accel_combat
+nav_point ap_obj_2
+trigger_volume sv_m1_accel_combat
+trigger_group tg_m1_accel_combat bind(sv_m1_accel_combat)
 act_moon_m1_launchtubes_interact pf_placement_button_a
 encounter_handle bundle_2495f541
+encounter_handle bundle_c4e501ec
+encounter_handle bundle_d66ce681  # recorded sequences
 
 script init(): pass
 
@@ -34,23 +38,53 @@ script main():
     sleep_until(bundle_2495f541.objective_volume_reached())
     sleep(2)
     pf_gen_obj_explore.announce()
+    pf_gen_obj_explore._player_objective.nav_point_activate(ap_obj_1)  # waypoint: the live capture's
     sleep_until(bundle_2495f541.accelerator_entered())
     sleep(1)
+    pf_gen_obj_explore._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_gen_obj_explore.finish()
     pf_objective_button_a.announce()
     pf_placement_button_a.arm()
-    sleep_until(pf_placement_button_a.used())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(pf_placement_button_a.used() or bundle_c4e501ec.passed())
     pf_placement_button_a.disarm()
+    pf_placement_button_a.scan(0.1, 4)
     bundle_2495f541.begin_false_start()
     sleep_until_timeout(bundle_2495f541.west_ship_in(), 120)  # open value (ours): a safety net on the reference's wait for the dropship, which has no cap there; the ship is placed 13 s after the press and needs well under the rest to be seen
     sleep(2)
     pf_objective_button_a.finish()
     pf_gen_obj_defend.announce()
+    pf_gen_obj_defend._player_objective.nav_point_activate(ap_obj_2)  # waypoint: the live capture's
     tg_m1_accel_combat.activate()
-    sleep_until(bundle_2495f541.drop_d_seen())
-    sleep_until(bundle_2495f541.defend_cleared())
+    sleep_until(bundle_2495f541.drop_d_seen() or bundle_c4e501ec.passed())
+    sleep_until(bundle_2495f541.defend_cleared() or bundle_c4e501ec.passed())
     sleep(2)
     tg_m1_accel_combat.deactivate()
     sleep(2)
+    pf_gen_obj_defend._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_gen_obj_defend.finish()
     sleep(7)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_placement_button_a.used())
+    sleep(1.9)
+    bundle_d66ce681.seq_d_o1_s01.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_objective_button_a.seq_is_up())
+    bundle_d66ce681.seq_d_o1_s07.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(pf_objective_button_a.seq_is_done())
+    bundle_d66ce681.seq_d_o1_s11.cue_start()
+
+@startup()
+script seq_cue_4():
+    sleep_until(pf_gen_obj_defend.seq_is_done())
+    sleep(2.8)
+    bundle_d66ce681.seq_d_o1_s12.cue_start()
+# end of recorded sequences

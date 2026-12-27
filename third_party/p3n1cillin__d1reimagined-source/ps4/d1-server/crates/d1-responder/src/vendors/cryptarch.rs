@@ -16,6 +16,8 @@
 //!   client's item table, picked at random with a seed from the engram's instance and the character.
 //! - ⚠ STAND-IN: the result's Light. Rise of Iron decoded near the Guardian's best Light for the
 //!   slot; here it is the best Light held in that bucket (0 where the store does not know Light).
+//!   With `D1_DECODE_AT_GUARDIAN_LIGHT`, a Guardian below level 40 gets the Light curve's value for its
+//!   level, and from level 40 the basis is the equipped gear's Light.
 //! - No room in the bucket: NoInventorySpace (the engram stays).
 
 use super::purchase::Purchase;
@@ -129,7 +131,8 @@ pub fn open<S: PlayerStore + Clone>(
     let (instance, eslot) = held.unwrap_or((soid, 0));
     let tier = m.t.items.get(&opened).map(|r| r.tier).unwrap_or(0);
     let candidates = if engram_sources_on() { pool_for_engram(m.t, engram, bucket, tier, c.class) } else { pool(m.t, bucket, tier, c.class) };
-    let candidates = wearable(candidates, c.level);
+    let level = crate::player_store::level_now().unwrap_or(c.level);
+    let candidates = wearable(candidates, level);
     if candidates.is_empty() {
         return refuse(Status::UnknownError, format!("no tier-{tier} item for bucket {bucket:#x}, class {}", c.class));
     }
@@ -137,15 +140,18 @@ pub fn open<S: PlayerStore + Clone>(
     let content = candidates[super::pick(seed, candidates.len(), 1)[0]];
     // Our stand-in Light (the 1:1 decode rules are a later change); the element carries it under D1_DROP_LIGHT.
     let mut light = work.slots(Owner::Character(chr), bucket).iter().flatten().map(|i| i.light).max().unwrap_or(0);
-    // D1_DECODE_AT_GUARDIAN_LIGHT=1 (off by default): the Guardian's own Light from the equipped gear is the
-    // basis instead (needs D1_LIGHT_FROM_GEAR=1 and the player store; otherwise the stand-in above stays).
+    // D1_DECODE_AT_GUARDIAN_LIGHT=1 (off by default): below level 40 the Light is the curve's value for the
+    // Guardian's level, whatever it wears (over-levelled gear would raise every later decode, #1679). From
+    // level 40 the equipped gear's Light is the basis (needs D1_LIGHT_FROM_GEAR=1 and the player store;
+    // otherwise the stand-in above stays).
     if decode_at_guardian_light() {
-        if let Some(basis) = crate::player_store::gear_light_now() {
+        if level < 40 {
+            light = crate::content::level_primary(level as i32).unwrap_or(light);
+        } else if let Some(basis) = crate::player_store::gear_light_now() {
             light = guardian_decode_light(basis, tier, seed);
         }
     }
     if crate::content::drop_light_enabled() {
-        let level = crate::player_store::level_now().unwrap_or(40);
         light = crate::content::band_drop_light(content, light, level, crate::player_store::gear_light_now);
     }
     let item = Item::instanced(content, soid, light);
@@ -196,6 +202,7 @@ mod tests {
 
     #[test]
     fn a_decode_carries_the_basis_light_into_its_element() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let m = market();
         let mut s = rich();
         give(&mut s, Owner::Character(CHR), 0x08, Item::instanced(4870, 0xE1, 0), 1).unwrap();
@@ -243,6 +250,86 @@ mod tests {
         assert_eq!(wearable(all.clone(), 40), all, "level 40: every one");
         let high: Vec<u16> = all.into_iter().filter(|c| requires(c) > 2).collect();
         assert_eq!(wearable(high.clone(), 2), high, "nothing to equip: the pool as it was");
+    }
+
+    /// #1679: below level 40 a decode follows the Guardian's level, not the Light of the gear it wears. The
+    /// worn gear needs the executable's codec; without `D1_EBOOT` the 215 is only held in the bucket.
+    #[test]
+    fn a_decode_below_level_40_follows_the_guardians_level_not_the_worn_light() {
+        use crate::player_store::{Sources, Store, Summary, TEST_STORE};
+        const HELMET: u8 = 0x07;
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let knobs = ["D1_DECODE_AT_GUARDIAN_LIGHT", "D1_DROP_LIGHT", "D1_LIGHT_FROM_GEAR"];
+        let saved = knobs.map(std::env::var_os);
+        knobs.iter().for_each(|k| std::env::set_var(k, "1"));
+
+        let id = crate::player_store::Identity { account: 1, character: 2, profile: 3 };
+        let mut worn = Store::in_memory(id, &Sources::default());
+        let gear = std::env::var_os("D1_EBOOT").is_some_and(|p| std::path::Path::new(&p).exists());
+        if gear {
+            // One element of Light 215 in every slot that weighs into the gear Light.
+            let soid = 0xD100_0000_0000_0215u64;
+            let mut element = vec![0u8; 0xB8];
+            // No whole level is 215 on the Light curve: take a level and curve offset that are.
+            let curve = &crate::content::stat_curves()[0];
+            let mut pairs = (0..=60i32).flat_map(|l| (0..=60i16).map(move |o| (l, o)));
+            let (level, offset) = pairs.find(|&(l, o)| curve.primary(l, o) == Some(215)).unwrap();
+            element[0x18..0x1C].copy_from_slice(&level.to_le_bytes());
+            element[0x20..0x22].copy_from_slice(&offset.to_le_bytes());
+            worn.put_item(soid, &d1_rsat::encode(0x8080_1732, &element).unwrap().payload);
+            let mut profile = vec![0u8; crate::progression::layout::EQUIPPED + 8 * 256];
+            for [key, _] in &crate::content::stat_curves()[0].slot_weights {
+                let at = crate::progression::layout::EQUIPPED + 8 * usize::from(key >> 8);
+                profile[at..at + 8].copy_from_slice(&soid.to_le_bytes());
+            }
+            worn.chr_mut().profile_object = Some(profile);
+        } else {
+            eprintln!("SKIP (worn gear only): set D1_EBOOT to the owned build 56578 executable");
+        }
+        let worn: &'static _ = Box::leak(Box::new(std::sync::Mutex::new(worn)));
+        TEST_STORE.with(|t| t.set(Some(worn)));
+
+        let m = market();
+        let mut base = rich();
+        let c = super::super::purchase::character(&base, CHR).unwrap();
+        let items = &crate::rewards::tables::tables().items;
+        let def = |content: u16| &items[&crate::content::item_hash(content).unwrap()];
+        for tier in [3u8, 4] {
+            let opened = pool(m.t, HELMET, tier, c.class)[0];
+            give(&mut base, Owner::Character(CHR), HELMET, Item::instanced(opened, 0xE200 + u64::from(tier), 215), 1).unwrap();
+        }
+        for level in [9u32, 40] {
+            worn.lock().unwrap().chr_mut().summary = Some(Summary { level, ..Default::default() });
+            assert_eq!(crate::player_store::gear_light_now(), gear.then_some(215));
+            let curve = crate::content::level_primary(level as i32).unwrap();
+            for tier in [3u8, 4] {
+                let opened = pool(m.t, HELMET, tier, c.class)[0];
+                let candidates = pool(m.t, HELMET, tier, c.class);
+                for instance in 0..200u64 {
+                    let p = open(&mut base.clone(), &m, &c, 0, opened, HELMET, Some((instance, 0))).unwrap();
+                    let d = def(p.item.content);
+                    if level < 40 {
+                        assert!(d.required_level <= level, "{} needs level {}", p.item.content, d.required_level);
+                        // The curve's value for the level, held to the item's own band where it has one.
+                        let want = if d.primary_max > 0 { curve.clamp(d.primary_min.min(d.primary_max), d.primary_max) } else { curve };
+                        assert_eq!(p.item.light, want, "item {}", p.item.content);
+                    } else {
+                        // Level 40: the whole pool and the worn (else held) Light, as before.
+                        let seed = instance ^ CHR.rotate_left(17);
+                        assert_eq!(p.item.content, candidates[super::super::pick(seed, candidates.len(), 1)[0]]);
+                        assert_eq!(p.item.light, if gear { guardian_decode_light(215, tier, seed) } else { 215 });
+                    }
+                }
+            }
+        }
+
+        TEST_STORE.with(|t| t.set(None));
+        for (k, v) in knobs.iter().zip(saved) {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@
 # the results (30 follows the #506 scripts' usage, unverified).
 
 mission_turing_goto_nav goto_elevator
+encounter_handle bundle_0e629db4  # recorded sequences
 
 script init(): pass
 
@@ -23,3 +24,16 @@ script main():
     goto_elevator.finish()
     sleep(3)  # ours
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(goto_elevator.seq_is_done())
+    bundle_0e629db4.cdm_tur_020_060_dialogue_sequence.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(bundle_0e629db4.cdm_tur_020_060_dialogue_sequence.is_done())
+    sleep(0.4)
+    bundle_0e629db4.cdm_tur_020_065_dialogue_sequence.cue_start()
+# end of recorded sequences

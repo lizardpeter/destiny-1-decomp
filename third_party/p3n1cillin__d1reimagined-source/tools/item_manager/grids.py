@@ -42,6 +42,19 @@ def _tool(grid):
     return json.loads(r.stdout)
 
 
+def table_rows():
+    """{grid hash: grid index} from the cached table, or None when it is missing or another package's entry (up to 0.1.39)."""
+    try:
+        with open(TABLE, "rb") as f:
+            t = f.read()
+        count, at = struct.unpack_from("<QQ", t, 8)
+    except (OSError, struct.error):
+        return None
+    if not count or count != (len(t) - 0x20 - at) // 0x18:
+        return None
+    return {struct.unpack_from("<I", t, 0x20 + at + 0x18 * i)[0]: i for i in range(count)}
+
+
 class Grids:
     def __init__(self, manifest_path):
         os.makedirs(os.path.dirname(CACHE), exist_ok=True)
@@ -57,12 +70,10 @@ class Grids:
 
     def _rows(self):
         if self.index is None:
-            if not os.path.exists(TABLE):
-                _tool(132)  # extracts the grid table into the content cache
-            with open(TABLE, "rb") as f:
-                t = f.read()
-            rows = 8 + 0x18 + struct.unpack_from("<Q", t, 0x10)[0]
-            self.index = {struct.unpack_from("<I", t, rows + 0x18 * i)[0]: i for i in range((len(t) - rows) // 0x18)}
+            self.index = table_rows()
+            if self.index is None:
+                _tool(132)  # extracts the grid table into the content cache, also over a damaged one
+                self.index = table_rows() or {}
         return self.index
 
     def nodes(self, grid):

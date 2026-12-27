@@ -7,28 +7,59 @@
 // every 2 s as a sign of life). The bots' raid sense (bodylab/raid.py) reads it; the rules live there, not here.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
-const KIND = { squad: 1, member: 2, object: 4, sequence: 5, hopOn: 24, zone: 27, monitor: 28 };
+const KIND = { squad: 1, member: 2, object: 4, sequence: 5, device: 22, hopOn: 24, zone: 27, monitor: 28 };
 // the boss's own casts, by name hash (FNV-1), as the scripts give them: script 0x18C23237, argument
-const CASTS = new Map([[0xbf11d00f, "past"], [0x14d9d952, "future"], [0x3ca5f7f6, "expulsion"], [0x5f0a4b88, "detain"]]);
+const CASTS = new Map([[0xbf11d00f, "past"], [0x14d9d952, "future"], [0x3ca5f7f6, "expulsion"], [0x5f0a4b88, "detain"],
+    [0x50aeec32, "oversoul"], [0x0e4f575f, "song"]]);            // (Crota's End: his Oversoul, the end of Ir Yut's song)
 
 // the opening's plates
 const PLATE = /^(left|right|center)_switch_pillar\.o_altar$/;
 
 export function makeRaidState({ file, note = () => {} } = {}) {
     const s = { on: false, world: null, names: new Map(), phase: null, phaseAt: 0, now: 0, wipes: 0,
-                objects: new Map(), squads: new Map(), hop: new Map(), mon: new Map(), zone: new Map(), held: new Map(), seq: new Map(), plates: new Map(), gone: new Map(),
+                objects: new Map(), squads: new Map(), hop: new Map(), mon: new Map(), zone: new Map(), held: new Map(), seq: new Map(), doors: new Map(), plates: new Map(), gone: new Map(),
                 cast: null, dirty: false, wrote: 0, last: "" };
+    // Of a name that several parts of a raid have, the plain name is the one of the place your client is in (the host tells the scripts which: active_bundles).
+    // The others are kept as name@bundle until somebody is there again. A name only one part has is never touched, and before the host has said anything all is as it was.
+    let twice = new Map(), active = null;                                 // "kind/name" -> whose it is right now; the bundles of the place
+    const HAVE = { [KIND.object]: ["objects", "held", "gone"], [KIND.squad]: ["squads"], [KIND.hopOn]: ["hop"], [KIND.monitor]: ["mon"], [KIND.zone]: ["zone"], [KIND.sequence]: ["seq"], [KIND.device]: ["doors"] };
+    const away = (n, b) => `${n}@${b.toString(16)}`;
+    s.place = (bundles) => {
+        const here = new Set((bundles ?? []).map((b) => b >>> 0));
+        const rename = (kind, a, b) => { for (const m of HAVE[kind] ?? []) if (s[m].has(a)) { s[m].set(b, s[m].get(a)); s[m].delete(a); s.dirty = true; } };
+        for (const [k, own] of twice) {
+            const [, kind, n] = /^(\d+)\/(.*)$/.exec(k);
+            if (own !== undefined && !here.has(own)) { rename(kind, n, away(n, own)); twice.set(k, undefined); }
+            if (twice.get(k) !== undefined) continue;
+            const back = [...here].find((b) => (HAVE[kind] ?? []).some((m) => s[m].has(away(n, b))));
+            if (back !== undefined) { rename(kind, away(n, back), n); twice.set(k, back); }
+        }
+        active = here;
+    };
     const key = (i) => `${i.bundle >>> 0}:${i.typeIndex ?? i.type_index}`;
     s.load = (world, exportFile) => {
         s.on = false;
         if (!exportFile || !existsSync(exportFile)) return false;
         const ex = JSON.parse(readFileSync(exportFile, "utf8"));
-        for (const b of ex.bundles ?? []) for (const r of b.rows ?? []) s.names.set(`${r.typeId}/${b.bundle >>> 0}:${r.typeIndex}`, r.name);
+        const seen = new Map(); twice = new Map(); active = null;
+        for (const b of ex.bundles ?? []) for (const r of b.rows ?? []) {
+            s.names.set(`${r.typeId}/${b.bundle >>> 0}:${r.typeIndex}`, r.name);
+            const k = `${r.typeId}/${r.name}`;
+            if (seen.has(k) && seen.get(k) !== b.bundle && HAVE[r.typeId]) twice.set(k, undefined);
+            seen.set(k, b.bundle);
+        }
         s.world = world; s.on = true; s.dirty = true;
         note(`# raid: ${world}'s state goes to the bots (${file ?? "no file"})`);
         return true;
     };
-    const nameOf = (kind, i) => s.names.get(`${kind}/${key(i)}`);
+    const nameOf = (kind, i) => {
+        const n = s.names.get(`${kind}/${key(i)}`), k = `${kind}/${n}`;
+        if (!n || !twice.has(k)) return n;
+        const b = i.bundle >>> 0;
+        if (active && !active.has(b)) return away(n, b);
+        twice.set(k, b);
+        return n;
+    };
     const put = (map, name, value) => {
         const was = map.get(name);
         if (JSON.stringify(was) === JSON.stringify(value)) return;
@@ -62,16 +93,19 @@ export function makeRaidState({ file, note = () => {} } = {}) {
                 const pl = PLATE.exec(n);
                 if (pl) plate(pl[1], st);
                 const same = was && was.inc === (st.incarnation ?? 1);
-                const run = st.objectTimer?.running;
-                put(s.objects, n, { inc: st.incarnation ?? 1, dev: st.device?.position ?? (same ? was.dev : undefined),
-                                    left: run && run.rate > 0 ? Math.round(run.seconds) : undefined,
-                                    at: same && (!!run === (was.left !== undefined)) ? was.at : s.now, dead: same ? was.dead : undefined });
+                const run = st.objectTimer?.running, dev = st.device?.position ?? (same ? was.dev : undefined);
+                put(s.objects, n, { inc: st.incarnation ?? 1, dev, devAt: same && was.dev === dev ? was.devAt : s.now,
+                                    left: run && run.rate > 0 ? Math.round(run.seconds) : undefined, back: run && run.rate < 0 ? Math.round(run.seconds * 10) / 10 : undefined,
+                                    at: same && was.left === (run && run.rate > 0 ? Math.round(run.seconds) : undefined) ? was.at : s.now, dead: same ? was.dead : undefined });      // (a clock that got more time counts from there)
             } else if (c.kind === "squad") {
                 const n = nameOf(KIND.squad, c.item);
                 if (n) put(s.squads, n, { ...(s.squads.get(n) ?? {}), task: st.task });
             } else if (c.kind === "sequence") {
                 const n = nameOf(KIND.sequence, c.item);
                 if (n) put(s.seq, n, st.playing ? s.now : undefined);
+            } else if (c.kind === "device") {                                     // (a door, the runes of a gate: how far it is)
+                const n = nameOf(KIND.device, c.item);
+                if (n) put(s.doors, n, Math.round((st.position ?? 0) * 1000) / 1000);
             } else if (c.kind === "hopOn") {
                 const n = nameOf(KIND.hopOn, c.item);
                 if (n && !st.players && !st.filter) put(s.hop, n, undefined);
@@ -89,6 +123,7 @@ export function makeRaidState({ file, note = () => {} } = {}) {
     s.report = (m) => {
         if (!s.on) return;
         if (m.type === "tick" && typeof m.now === "number") { s.now = m.now; return; }
+        if (m.type === "active_bundles") { s.place(m.bundles); return; }
         if (m.type === "hard_wipe") {
             s.wipes += 1; s.cast = null;
             for (const map of [s.squads, s.hop, s.mon, s.zone, s.held, s.seq]) map.clear();
@@ -116,12 +151,13 @@ export function makeRaidState({ file, note = () => {} } = {}) {
     s.phaseIs = (name) => { if (s.on && name && (name !== s.phase || true)) { s.phase = name; s.phaseAt = s.now; s.wiping = false; s.dirty = true; } };
     // everybody is dead: what goes away from here to the next phase is taken away, not shot (the coach's stars)
     s.wipeIs = (dead) => { if (s.on && !!dead !== !!s.wiping) { s.wiping = !!dead; s.dirty = true; } };
+    const shown = (map) => [...map].filter(([n]) => !n.includes("@"));            // (what is kept for another place is not told)
     s.state = () => ({
         world: s.world, dark: !!s.dark, phase: s.phase, phase_s: (s.now - s.phaseAt) / 10, wiping: !!s.wiping || undefined, now: s.now, wipes: s.wipes, cast: s.cast ? { by: s.cast.by, what: s.cast.what, ago: (s.now - s.cast.at) / 10, id: s.cast.cookie } : null,
-        objects: Object.fromEntries([...s.objects].map(([n, o]) => [n, { inc: o.inc, dev: o.dev, left: o.left, up_s: (s.now - o.at) / 10, dead: o.dead }])),
-        gone: Object.fromEntries([...s.gone].filter(([, g]) => s.now - g.at < 60).map(([n, g]) => [n, { shot: g.shot, ago: (s.now - g.at) / 10 }])),
-        squads: Object.fromEntries([...s.squads].filter(([, q]) => (q.n ?? 0) > 0 || q.engaged)), hop: Object.fromEntries(s.hop), mon: Object.fromEntries(s.mon),
-        plates: s.plates.size ? plates() : undefined, zone: Object.fromEntries(s.zone), held: Object.fromEntries(s.held), seq: Object.fromEntries([...s.seq].map(([n, t]) => [n, (s.now - t) / 10])),
+        objects: Object.fromEntries(shown(s.objects).map(([n, o]) => [n, { inc: o.inc, dev: o.dev, dev_s: o.dev === undefined ? undefined : (s.now - o.devAt) / 10, left: o.left, back: o.back, up_s: (s.now - o.at) / 10, dead: o.dead }])),
+        gone: Object.fromEntries(shown(s.gone).filter(([, g]) => s.now - g.at < 60).map(([n, g]) => [n, { shot: g.shot, ago: (s.now - g.at) / 10 }])),
+        squads: Object.fromEntries(shown(s.squads).filter(([, q]) => (q.n ?? 0) > 0 || q.engaged)), hop: Object.fromEntries(shown(s.hop)), mon: Object.fromEntries(shown(s.mon)), doors: Object.fromEntries(shown(s.doors)),
+        plates: s.plates.size ? plates() : undefined, zone: Object.fromEntries(shown(s.zone)), held: Object.fromEntries(shown(s.held)), seq: Object.fromEntries(shown(s.seq).map(([n, t]) => [n, (s.now - t) / 10])),
     });
     s.write = (clock = Date.now()) => {
         if (!s.on || !file) return false;

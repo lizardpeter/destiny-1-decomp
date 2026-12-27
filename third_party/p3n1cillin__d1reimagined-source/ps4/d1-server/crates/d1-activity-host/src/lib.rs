@@ -83,6 +83,8 @@ pub mod controls;
 pub mod encounter_framework;
 pub mod entity;
 pub mod fireteam;
+pub mod gather; // an opened chest or material node (#1321)
+pub mod world_loot; // the chests and material nodes of the public areas
 pub mod generated;
 pub mod group; // MP(H): several clients in one instance
 pub mod incident_catalog;

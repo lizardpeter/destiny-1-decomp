@@ -3,9 +3,13 @@
 #
 # es\moon_raid_1\moon_raid_1_lens_bridge_segments.esu
 #
-# The Bridge itself (rows specops_lens_bridge.o_bridge0 to o_bridge6): seven
-# pieces. The rows count from 0; the build order here is 0 to 6, ours. The
-# export lists them in the reverse order. Our name for the class.
+# The bridge over the chasm (rows specops_lens_bridge.*): seven pieces, o_bridge0 next
+# to the near side and o_bridge6 next to the far one. They are the Hellmouth's pieces
+# (moon_raid_1_hellmouth_bridge.esu): position 1 is a floor. One run of the live
+# capture (rows told apart by their place in the bundle) makes them unpowered and at 0,
+# powers them one by one, and raises all seven once the last is there; a bridge that is
+# left loses its power. Power is how they are hidden and shown (our reading of the
+# device's first channel). Our name for the class.
 
 object o_bridge0
 object o_bridge1
@@ -15,11 +19,23 @@ object o_bridge4
 object o_bridge5
 object o_bridge6
 
-def build():
-    o_bridge0.create()
-    o_bridge1.create()
-    o_bridge2.create()
-    o_bridge3.create()
-    o_bridge4.create()
-    o_bridge5.create()
-    o_bridge6.create()
+def pieces():
+    return [o_bridge0, o_bridge1, o_bridge2, o_bridge3, o_bridge4, o_bridge5, o_bridge6]
+
+def raise():
+    for piece in pieces():
+        piece.create()
+        piece.snap_device_position(0)
+        piece.set_device_power(0)
+
+def add(i):
+    pieces()[i].set_device_power(1)
+
+def solid():
+    for piece in pieces():
+        piece.set_device_position(1)
+
+def fall():
+    for piece in pieces():
+        piece.set_device_position(0)
+        piece.set_device_power(0)

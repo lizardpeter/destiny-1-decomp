@@ -67,7 +67,7 @@ pf_goto_grotto.finish()`,
       region: "hive_shore",
       short: "approach and kill Bonzo",
       outro: true,
-      comment: `the grotto. Two objectives, po_approach and po_fight (rows with no sub-rows of their own: the objective rows themselves), both active in slice 120 and going live together in that run; they are scripted one after the other (ours): the approach first, done when the phase's grotto trigger has fired (inferred from the row names; trigger firing is never on the wire, so in game this wait would stall if the trigger never fires), then the fight, done once the knight boss's squad is dead (ours: what counts is not observed). The grotto bundle (${GROTTO}, served on the entry to slice 120) places its squads as the approach starts, in the order one run of the live capture shows them change (the knight boss, the hall thrall and the shooters, the lake thrall, the two boomers). The mission completes once the fight is done: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified). The phase's monitor and volume and its action point are not written.`,
+      comment: `the grotto. Two objectives, po_approach and po_fight (rows with no sub-rows of their own: the objective rows themselves), both active in slice 120 and going live together in that run; they are scripted one after the other (ours): the approach first, done when the phase's grotto trigger has fired (inferred from the row names; trigger firing is never on the wire, so in game this wait would stall if the trigger never fires), then the fight, done once the knight boss's squad is dead (ours: what counts is not observed). The grotto bundle (${GROTTO}, served on the entry to slice 120) places its squads as the approach starts, in the order one run of the live capture shows them change (the knight boss, the hall thrall and the shooters, the lake thrall, the two boomers). The mission completes once the fight is done: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified). The phase's monitor and volume are not written.`,
       bare: ["po_approach", "po_fight"],
       trigs: ["pt_grotto"],
       encs: [GROTTO],
@@ -88,12 +88,14 @@ set_activity_complete()`,
     {
       bundle: BLAST,
       id: 0xb94fb2d7,
-      header: `The blast: the bundle 0xb94fb2d7 (slice set 16; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 16, in that order: the fourth Fallen squad; the first two thrall squads of the first spawner; the third Fallen squad; the second dropship squad; the first and second Fallen squads; the first three thrall squads of the three other spawners (each its spawner's t00 to t02) and then the same with the _x suffix; Omnigul's squad. The plain squads are placed one after the other and the spawners' squads together by spawner (ours: the grouping is not observed). Omnigul's squad waits for the start trigger (pt_omnigul_start, declared with its volume; that it gates her is inferred from the name: in game this wait would stall if the trigger never fires); her laugh then plays, and the leave trigger (pt_omnigul_leave) takes her out with remove() (a tester report: she never left). Not written: the first, second and third Hive squads, the fifth and sixth Fallen squads, the first dropship squad, the spawners' other squads (t03 to t05), their effect objects and sequences, the hive announce sequence, the invulnerable hop-on and filter, the spawn object, the dropship paths and the kill volume: one run of the live capture does not show them change and what places them is not in the rows.`,
+      header: `The blast: the bundle 0xb94fb2d7 (slice set 16; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 16, in that order: the fourth Fallen squad; the first two thrall squads of the first spawner; the third Fallen squad; the second dropship squad; the first and second Fallen squads; the first three thrall squads of the three other spawners (each its spawner's t00 to t02) and then the same with the _x suffix; Omnigul's squad. The plain squads are placed one after the other and the spawners' squads together by spawner (ours: the grouping is not observed). Omnigul's squad waits for the start trigger (pt_omnigul_start, declared with its volume; that it gates her is inferred from the name: in game this wait would stall if the trigger never fires); she is put in the filter of_omnigul_invulnerable with the hop-on ho_invulnerable on before she is placed, so she cannot be hurt (that the two rows are meant for this squad is read from their names); her laugh then plays, and the leave trigger (pt_omnigul_leave) takes her out with remove() (a tester report: she never left). Not written: the first, second and third Hive squads, the fifth and sixth Fallen squads, the first dropship squad, the spawners' other squads (t03 to t05), their effect objects and sequences, the hive announce sequence, the spawn object, the dropship paths and the kill volume: one run of the live capture does not show them change and what places them is not in the rows.`,
       extraDecls: [`${W}_thrall_base hive_crota_thrall_spawn`, `${W}_thrall hive_crota_thrall_spawn_1`, `${W}_thrall hive_crota_thrall_spawn_2`, `${W}_thrall hive_crota_thrall_spawn_3`],
       body(e) {
         e.trig("pt_omnigul_start", "pt_omnigul_leave");
         const plain = (...n) => `    ${e.P(...n)}`;
         e.decl("sequence", "seq_sfx_omnigul_laugh");
+        e.decl("object_filter", "of_omnigul_invulnerable");
+        e.decl("hop_on", "ho_invulnerable");
         return `def begin_blast():
     sc_blast.wake()
 
@@ -112,10 +114,12 @@ ${plain("sq_bonzo_blast_fallen02")}
     hive_crota_thrall_spawn_2.place_x()
     hive_crota_thrall_spawn_3.place_x()
     sleep_until(pt_omnigul_start.is_triggered())
+    of_omnigul_invulnerable.clear()
+    of_omnigul_invulnerable.add(sq_omnigul)
+    ho_invulnerable.set_filter(of_omnigul_invulnerable)
 ${plain("sq_omnigul")}
     # The Witch (Omnigul) shows herself and leaves: the bundle names her laugh and a leave trigger, and testers
-    # report she never left. remove() takes her out of the game without a death (no kill, no drop). Her
-    # of_omnigul_invulnerable row is not applied: which verb sets it is not known.
+    # report she never left. remove() takes her out of the game without a death (no kill, no drop).
     seq_sfx_omnigul_laugh.start()
     sleep_until(pt_omnigul_leave.is_triggered())
     sq_omnigul.remove()`;
@@ -146,13 +150,60 @@ ${plain("sq_wave05")}`;
     {
       bundle: GROTTO,
       id: 0x02136f70,
-      header: `The grotto: the bundle 0x02136f70 (slice set 120; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 120, in that order: the knight boss; the hall thrall squad and the shooters; the lake thrall squad; the two boomer squads; and the two triggers with volumes it crosses (pt_intro and pt_grounded), declared and not waited on (what they gate is not observed). Not written: the teleport source and destination points, the wizard spawn object, the 28 cloud trap placements, the grounded hop-on and filter, the kill volumes and the objective: one run of the live capture does not show them change and what places them is not in the rows.`,
+      // in `after`: a position order in a body would switch the squad arming off for the whole world (build.mjs)
+      after: `script sc_spawn_effect():
+    sleep(16.4)  # one recording
+    o_wizard_spawn.set_device_position(1)`,
+      header: `The grotto: the bundle 0x02136f70 (slice set 120; no name found for it). The boss's entrance follows the one recording of the original (Xbox 360, build 51539): a player in the middle of the room, where he will stand (pt_intro: its volume is centred on his place), takes the jump away from everyone in the room (ho_grounded, which goes on whoever of_grounded names; kept to the volume tv_grounded is ours), the four teleport points go, three seconds later his spawn effect shows and a second after that he stands; the hall thrall and the shooters come 10.5 s after him and the lake thrall 40 s after those. With him dead the others are taken away and the jump comes back. Ours: a party that stays out of the middle for 180 s meets him all the same. Not written: the two boomer squads (never placed in that recording), the 28 cloud trap placements and the kill volumes.`,
       body(e) {
         e.trig("pt_intro", "pt_grounded");
-        return sections(e, {
-          grotto: [{ p: ["sq_knight_boss"] }, { p: ["sq_hall_thrall", "sq_shooters"] }, { p: ["sq_lake_thrall"] }, { p: ["sq_boomer1", "sq_boomer2"] }],
-          fight: [{ w: ["sq_knight_boss"] }],
-        });
+        e.obj("grotto_tp_source", "grotto_tp_dest01", "grotto_tp_dest02", "grotto_tp_dest03", "o_wizard_spawn");
+        e.decl("hop_on", "ho_grounded");
+        e.decl("object_filter", "of_grounded");
+        e.decl("trigger_volume", "tv_grounded");
+        e.bools.push("boss_up = false", "fight_done = false");
+        return `def begin_grotto():
+    sc_grotto.wake()
+
+script sc_grotto():
+    pt_intro.reset()
+    for point in [grotto_tp_source, grotto_tp_dest01, grotto_tp_dest02, grotto_tp_dest03]:
+        point.create()
+    sleep_until_timeout(pt_grounded.is_triggered() or pt_intro.is_triggered(), 180)  # open value: ours
+    sleep_until_timeout(pt_intro.is_triggered(), 180)  # open value: ours
+    of_grounded.clear()
+    of_grounded.add_all_players()
+    of_grounded.keep_in(tv_grounded)  # ours: only who is in the room, so that nobody outside loses the jump the way in may need
+    ho_grounded.set_filter(of_grounded)
+    for point in [grotto_tp_source, grotto_tp_dest01, grotto_tp_dest02, grotto_tp_dest03]:
+        point.delete_object()
+    sleep(3)  # one recording
+    o_wizard_spawn.create()
+    sc_spawn_effect.wake()
+    sleep(1)  # one recording
+    ${e.P("sq_knight_boss")}
+    boss_up = true
+    sleep_until_timeout(fight_done, 10.5)  # one recording
+    if not fight_done:
+        ${e.P("sq_hall_thrall", "sq_shooters")}
+    sleep_until_timeout(fight_done, 40)  # one recording
+    if not fight_done:
+        ${e.P("sq_lake_thrall")}
+
+def begin_fight():
+    sc_fight.wake()
+
+script sc_fight():
+    sleep_until(boss_up)
+    sleep_until(squads_dead([sq_knight_boss], []))
+    fight_done = true
+    for sq in [sq_hall_thrall, sq_shooters, sq_lake_thrall]:
+        sq.remove()
+    of_grounded.clear()
+    ho_grounded.clear_filter()
+
+def fight_cleared():
+    return fight_done`;
       },
     },
   ],

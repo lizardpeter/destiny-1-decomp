@@ -14,50 +14,55 @@ A run starts only in a region that has a public list. Written regions with one: 
 | Placing a group on a player or after 20 seconds; a group with no monitor row only after the wait | ours |
 | Placing a group again once every squad has been reported dead for 120 seconds (a group with a monitor row: and no player is in its volume) | ours |
 | 20 and 120 seconds (no row names a count or a time; the `_respawn_timer` rows carry no value) | open value (ours) |
-| Firing areas, squad groups, dropships and their paths, respawn timer rows | not written |
+| While a public event is on, the groups with a player near them stay, and of the others as many as make 5 squads; the rest go, and nobody comes back before it is over | ours: the game has 40 enemies out at a time in an area (seen in the game), and the groups ask for more than that |
+| The patrol beacons (`patrol_beacons[..]`), there from the start | row; the original created them so in recorded missions of these areas |
+| A beacon's terminal, what a player uses at the post | not here: the patrol's own world has it (`patrol_*`) |
+| Which groups a transport brings (amb_dropship_crashedship_1, amb_dropship_hangar_1, amb_dropship_shack_1, amb_dropship_crossroads, amb_dropship_patrol_tank_yard), and its way in and out | row and content (`_dropship_squad`, `_dropship_entry_path`, `_dropship_exit_path`) |
+| When it comes (as any group does, each transport of an area 15 seconds after the one before when nobody is near), how long it waits | ours |
+| Firing areas, squad groups, other dropships, respawn timer rows | not written |
 
 The return needs the client's own squad reports (`held_down`): the activity host passes each member's udt 6 squad and
 monitor counts to the instance's ambient run.
 
 ## Written
 
-| Slice set | Bundle | Groups and their squads | Squads |
-| --- | --- | --- | --- |
-| 0 | `0x34e80eed` | amb_ambush_underpad 1, amb_smpl_fallen_domec01 2, amb_smpl_fallen_helipad01 2, amb_smpl_fallen_valley01 1, amb_smpl_hive_basement02 1, amb_smpl_hive_domec01 1, amb_smpl_hive_frontdoor01 1, amb_smpl_hive_helipad01 1 | 10 |
-| 16 | `0x51f665ba` | amb_smpl_ch4 1, amb_smpl_pit01 1, amb_smpl_pit02 1, amb_smpl_refinery01 1, amb_smpl_rocketyard01 1, amb_smpl_rocketyard02 1, amb_smpl_ship01 2 | 8 |
-| 48 | `0xa2f66e1a` | amb_smpl_cave_domea01 1, amb_smpl_cave_drysea01 1, amb_smpl_cave_entrance_domea01 1, amb_smpl_cluster_mid01 2, amb_smpl_cluster_mound01 1, amb_smpl_cluster_north01 1, amb_smpl_domea01 2, amb_smpl_lonemid_deltas01 2, amb_smpl_lonetail_drysea01 1 | 12 |
-| 56 | `0xd7f68da0` | amb_ambush_cablehive01 1, amb_ambush_comms01 1, amb_dropship_crashedship_1 1, amb_dropship_hangar_1 1, amb_dropship_shack_1 1, amb_ptrl_smpl_road01 1, amb_ptrl_smpl_south01 1, amb_smpl_cliffshack01 1, amb_smpl_comms01 1, amb_smpl_crashedship01 1, amb_smpl_overpass01 1, amb_smpl_shack01 1, amb_smpl_transit01 2 | 14 |
-| 88 | `0x96268dc5` | amb_smpl_bigcave01 1, amb_smpl_caveopening01 1, amb_smpl_domecshed01 1, amb_smpl_fallen_deltan01 1, amb_smpl_hiveshore01 1, amb_smpl_mainship01 2, amb_smpl_pikes01 1, amb_smpl_raspisland01 2, amb_smpl_rockplateau01 1, amb_smpl_shipnose01 1, amb_smpl_southshore 1 | 13 |
-| 96 | `0xeb6a66ed` | amb_dropship_crossroads 1, amb_dropship_patrol_tank_yard 1, amb_simple_far_building 1, amb_simple_far_building_hill 1, amb_simple_near_building 1, amb_simple_patrol_shanks_back_area 1, amb_simple_sniper_roof 1, amb_simple_tank_side 1 | 8 |
-| 120 | `0x6071a5f0` | amb_hive_small_cave01 1 | 1 |
-| 152 | `0xbdf3e29c` | amb_fallen_snowyhall01 2, smpl_fallen_blast_transition_wave01 2, smpl_fallen_blast_transition_wave02 1, smpl_hive_crashed_pod01 2, smpl_hive_shipping01 2 | 9 |
-| 160 | `0xf447f610` | amb_smpl_fallen_center01 2, amb_smpl_fallen_command01 2, amb_smpl_fallen_command02 2, amb_smpl_fallen_front02 2, amb_smpl_hive_center01 2, amb_smpl_hive_front01 2, amb_smpl_hive_platform01 1, amb_smpl_hive_turntable01 2 | 15 |
+| Slice set | Bundle | Groups and their squads | Squads | Beacons |
+| --- | --- | --- | --- | --- |
+| 0 | `0x34e80eed` | amb_ambush_underpad 1, amb_smpl_fallen_domec01 2, amb_smpl_fallen_helipad01 2, amb_smpl_fallen_valley01 1, amb_smpl_hive_basement02 1, amb_smpl_hive_domec01 1, amb_smpl_hive_frontdoor01 1, amb_smpl_hive_helipad01 1 | 10 | 2 |
+| 16 | `0x51f665ba` | amb_smpl_ch4 1, amb_smpl_pit01 1, amb_smpl_pit02 1, amb_smpl_refinery01 1, amb_smpl_rocketyard01 1, amb_smpl_rocketyard02 1, amb_smpl_ship01 2 | 8 | 0 |
+| 48 | `0xa2f66e1a` | amb_smpl_cave_domea01 1, amb_smpl_cave_drysea01 1, amb_smpl_cave_entrance_domea01 1, amb_smpl_cluster_mid01 2, amb_smpl_cluster_mound01 1, amb_smpl_cluster_north01 1, amb_smpl_domea01 2, amb_smpl_lonemid_deltas01 2, amb_smpl_lonetail_drysea01 1 | 12 | 3 |
+| 56 | `0xd7f68da0` | amb_ambush_cablehive01 1, amb_ambush_comms01 1, amb_dropship_crashedship_1 1, amb_dropship_hangar_1 1, amb_dropship_shack_1 1, amb_ptrl_smpl_road01 1, amb_ptrl_smpl_south01 1, amb_smpl_cliffshack01 1, amb_smpl_comms01 1, amb_smpl_crashedship01 1, amb_smpl_overpass01 1, amb_smpl_shack01 1, amb_smpl_transit01 2 | 14 | 3 |
+| 88 | `0x96268dc5` | amb_smpl_bigcave01 1, amb_smpl_caveopening01 1, amb_smpl_domecshed01 1, amb_smpl_fallen_deltan01 1, amb_smpl_hiveshore01 1, amb_smpl_mainship01 2, amb_smpl_pikes01 1, amb_smpl_raspisland01 2, amb_smpl_rockplateau01 1, amb_smpl_shipnose01 1, amb_smpl_southshore 1 | 13 | 2 |
+| 96 | `0xeb6a66ed` | amb_dropship_crossroads 1, amb_dropship_patrol_tank_yard 1, amb_simple_far_building 1, amb_simple_far_building_hill 1, amb_simple_near_building 1, amb_simple_patrol_shanks_back_area 1, amb_simple_sniper_roof 1, amb_simple_tank_side 1 | 8 | 2 |
+| 120 | `0x6071a5f0` | amb_hive_small_cave01 1 | 1 | 0 |
+| 152 | `0xbdf3e29c` | amb_fallen_snowyhall01 2, smpl_fallen_blast_transition_wave01 2, smpl_fallen_blast_transition_wave02 1, smpl_hive_crashed_pod01 2, smpl_hive_shipping01 2 | 9 | 0 |
+| 160 | `0xf447f610` | amb_smpl_fallen_center01 2, amb_smpl_fallen_command01 2, amb_smpl_fallen_command02 2, amb_smpl_fallen_front02 2, amb_smpl_hive_center01 2, amb_smpl_hive_front01 2, amb_smpl_hive_platform01 1, amb_smpl_hive_turntable01 2 | 15 | 3 |
 
 ## Left out
 
-86 squads with no group (no objective of their own: mission, strike and public-event squads), 5 other squads of
+86 squads with no group (no objective of their own: mission, strike and public-event squads), 0 other squads of
 the written groups (dropships), and:
 
 | Slice set | Group | Squads | Why |
 | --- | --- | --- | --- |
 | 0 | amb_strike2_phase04 | 2 | strike |
-| 0 | pf_event_countdown_2factions[0] | 10 | no objective of its own |
+| 0 | pf_event_countdown_2factions[0] | 10 | a public event: written, in the bundle's own script (events.mjs) |
 | 0 | pf_event_skirmish[0] | 14 | no objective of its own |
 | 0 | mini_taken_invasion_core | 1 | no objective of its own |
 | 0 | taken_invasion_party[0] | 5 | no objective of its own |
 | 0 | taken_invasion_party[1] | 5 | no objective of its own |
 | 0 | taken_invasion_party[2] | 5 | no objective of its own |
-| 48 | pf_event_countdown_dropship_only[0] | 11 | no objective of its own |
-| 48 | pf_event_countdown_dropship_only[1] | 11 | no objective of its own |
-| 48 | pf_event_dropship_multipoint_fallen[0] | 4 | no objective of its own |
-| 48 | pf_event_dropship_multipoint_fallen[1] | 4 | no objective of its own |
+| 48 | pf_event_countdown_dropship_only[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
+| 48 | pf_event_countdown_dropship_only[1] | 11 | a public event: written, in the bundle's own script (events.mjs) |
+| 48 | pf_event_dropship_multipoint_fallen[0] | 4 | a public event: written, in the bundle's own script (events.mjs) |
+| 48 | pf_event_dropship_multipoint_fallen[1] | 4 | a public event: written, in the bundle's own script (events.mjs) |
 | 48 | pf_event_patrol[0] | 1 | no objective of its own |
-| 56 | pf_event_dropship_multipoint_fallen[0] | 4 | no objective of its own |
-| 56 | pf_event_dropship_multipoint_fallen[1] | 4 | no objective of its own |
+| 56 | pf_event_dropship_multipoint_fallen[0] | 4 | a public event: written, in the bundle's own script (events.mjs) |
+| 56 | pf_event_dropship_multipoint_fallen[1] | 4 | a public event: written, in the bundle's own script (events.mjs) |
 | 56 | pf_event_dropship_multipoint_fallen[2] | 3 | no objective of its own |
-| 88 | pf_event_countdown_dropship[0] | 11 | no objective of its own |
-| 88 | pf_event_dropship_multipoint_fallen[0] | 4 | no objective of its own |
-| 88 | pf_event_dropship_multipoint_fallen[1] | 4 | no objective of its own |
+| 88 | pf_event_countdown_dropship[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
+| 88 | pf_event_dropship_multipoint_fallen[0] | 4 | a public event: written, in the bundle's own script (events.mjs) |
+| 88 | pf_event_dropship_multipoint_fallen[1] | 4 | a public event: written, in the bundle's own script (events.mjs) |
 | 88 | pf_event_patrol[0] | 1 | no objective of its own |
 | 88 | pf_event_patrol[1] | 1 | no objective of its own |
 | 88 | pf_event_pike_gang[0] | 1 | no objective of its own |
@@ -82,4 +87,16 @@ the written groups (dropships), and:
 | 160 | followup_encounter | 2 | public event |
 | 160 | public_boss_encounter | 5 | public event |
 
-Checked offline only (`tools/script-host/test/ambient_cosmo.test.mjs`). Nothing here is seen in the game yet.
+Checked offline (`tools/script-host/test/ambient_cosmo.test.mjs`) and seen in the game on 24 December 2026, by one player on This PC
+([notes](../../../../notes/ps4-56578-patrol-enemies-2026-12-24.md)).
+
+## Opening orders taken from a recording of the original
+
+Written by `tools/script-host/tools/strike-gen/recorded.mjs`. This replaces anything above that calls these rows not written. The
+rows and their opening are recorded; the phase or step they are given in is ours. None is closed again: a door the original shuts
+again later stays open, as an open door blocks nothing. Recorded rows that are not ordered, and why: `recorded_data.mjs`
+(`LEFT_OUT`). In all worlds: 90 rows are written this way, in 35 worlds; of 1038 recorded rows, 447 are ordered by a script and 591 are left out.
+
+- start of the patrol: `o_breach_control`, `o_breach_gating_lights`
+- start of the patrol: `device_hive_shore_door`
+- start of the patrol: `o_door01`

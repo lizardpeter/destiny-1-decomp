@@ -17,6 +17,7 @@ mission_memory_objective pobj_chasecaptain
 object o_ghost_pulse
 object o_light_beacon
 encounter_handle bundle_dc87362c
+encounter_handle bundle_d04b35d2
 
 script init(): pass
 
@@ -26,12 +27,13 @@ script main():
     pobj_gotograveyard.announce()
     o_ghost_pulse.create()
     bundle_dc87362c.begin_ruins()
-    sleep_until(bundle_dc87362c.ruins_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_dc87362c.ruins_cleared() or bundle_d04b35d2.passed())
     pobj_gotograveyard.finish()
     pobj_chasecaptain.announce()
     o_light_beacon.create()
     bundle_dc87362c.begin_street()
-    sleep_until(bundle_dc87362c.street_cleared())
+    sleep_until(bundle_dc87362c.street_cleared() or bundle_d04b35d2.passed())
     bundle_dc87362c.begin_boss()
     sleep_until(bundle_dc87362c.boss_cleared())
     pobj_chasecaptain.finish()

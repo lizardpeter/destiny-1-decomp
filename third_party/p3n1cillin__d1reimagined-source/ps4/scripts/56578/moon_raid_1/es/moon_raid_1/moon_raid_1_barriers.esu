@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\moon_raid_1\moon_raid_1_barriers.esu
+#
+# What shuts the crystal room (rows barriers.*): the glass toward the arena and the
+# doors to the two halls. Both are devices that are solid from "position_on" on: 1 is
+# shut, 0 is open. Our name for the class.
+
+object o_side_barrier
+object o_window_barrier
+
+def raise():
+    o_side_barrier.create()
+    o_window_barrier.create()
+
+# The doors to the two halls.
+def shut(on):
+    if on:
+        o_side_barrier.set_device_position(1)
+    else:
+        o_side_barrier.set_device_position(0)
+
+# The glass toward the arena. One run of the original shuts it with the doors and leaves it shut when they open: at Ir Yut
+# until she is dead, at Crota for the whole fight.
+def glass(on):
+    if on:
+        o_window_barrier.set_device_position(1)
+    else:
+        o_window_barrier.set_device_position(0)

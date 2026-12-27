@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_accel_com01\patrol_accel_com01_taken_blight.esu
+#
+# One blight and the two squads it let in (rows <name>._blight, ._sq_taken[0] and [1] and ._objective). Ours: how many come, and that it goes
+# with them.
+
+object _blight
+static_array<squad, 2> _sq_taken
+objective _objective
+patrol_accel_com01_taken_watch watch0
+patrol_accel_com01_taken_watch watch1
+
+def user_import():
+    for sq in _sq_taken:
+        sq.set_objective(_objective)
+
+def begin(bodies):
+    _blight.create()
+    watch0.begin(_sq_taken[0], bodies)
+    watch1.begin(_sq_taken[1], bodies)
+
+def step(calm, met):
+    watch0.step(_sq_taken[0], calm, met)
+    watch1.step(_sq_taken[1], calm, met)
+    if is_done() and _blight.is_present():
+        _blight.delete_object()
+
+def seen():
+    return _sq_taken[0].was_reported_alive() or _sq_taken[1].was_reported_alive()
+
+def is_done():
+    return watch0.is_dead() and watch1.is_dead()
+
+def remove():
+    if _blight.is_present():
+        _blight.delete_object()
+    for sq in _sq_taken:
+        sq.clear()

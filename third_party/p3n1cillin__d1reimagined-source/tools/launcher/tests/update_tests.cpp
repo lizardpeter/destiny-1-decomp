@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Unit tests for the launcher's auto-updater: version parsing and comparison, allowed URLs, GitHub latest-release JSON,
@@ -163,20 +163,19 @@ void testUrlsAndReleaseJson() {
     EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"browser_download_url\":\"http://evil.invalid/z\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/s\"}]}", info, why));
     EXPECT(!parseLatestRelease("{\"tag_name\":\"v0.1.8\",\"assets\":[{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"size\":999999999999,\"browser_download_url\":\"https://github.com/a/z\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/a/s\"}]}", info, why));
 
-    // A release that carries both names: the ProjectTiger- one wins. One that carries only the legacy name still updates.
+    // A release that also carries a zip under another name: only the ProjectTiger- one is taken, and another name alone is no release.
     const std::string both =
         "{\"tag_name\":\"v0.1.8\",\"assets\":["
-        "{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"size\":12345,\"browser_download_url\":\"https://github.com/a/D1Reimagined-tester-0.1.8.zip\"},"
+        "{\"name\":\"Other-tester-0.1.8.zip\",\"size\":12345,\"browser_download_url\":\"https://github.com/a/Other-tester-0.1.8.zip\"},"
         "{\"name\":\"ProjectTiger-tester-0.1.8.zip\",\"size\":12345,\"browser_download_url\":\"https://github.com/a/ProjectTiger-tester-0.1.8.zip\"},"
         "{\"name\":\"SHA256SUMS.txt\",\"size\":128,\"browser_download_url\":\"https://github.com/a/SHA256SUMS.txt\"}]}";
     EXPECT(parseLatestRelease(both, info, why) && info.zipName == "ProjectTiger-tester-0.1.8.zip" &&
            info.zipUrl == "https://github.com/a/ProjectTiger-tester-0.1.8.zip");
-    const std::string legacyOnly =
+    const std::string otherOnly =
         "{\"tag_name\":\"v0.1.8\",\"assets\":["
-        "{\"name\":\"D1Reimagined-tester-0.1.8.zip\",\"size\":12345,\"browser_download_url\":\"https://github.com/a/D1Reimagined-tester-0.1.8.zip\"},"
+        "{\"name\":\"Other-tester-0.1.8.zip\",\"size\":12345,\"browser_download_url\":\"https://github.com/a/Other-tester-0.1.8.zip\"},"
         "{\"name\":\"SHA256SUMS.txt\",\"size\":128,\"browser_download_url\":\"https://github.com/a/SHA256SUMS.txt\"}]}";
-    EXPECT(parseLatestRelease(legacyOnly, info, why) && info.zipName == "D1Reimagined-tester-0.1.8.zip" &&
-           info.zipUrl == "https://github.com/a/D1Reimagined-tester-0.1.8.zip" && info.sumsUrl == "https://github.com/a/SHA256SUMS.txt");
+    EXPECT(!parseLatestRelease(otherOnly, info, why));
 }
 
 void testChecksums(const fs::path& dir) {
@@ -277,11 +276,16 @@ void testFilesystemSwapAndCleanup(const fs::path& base) {
     put(install / "user-config.txt", "user-kept");
     put(unpacked / "Destiny.exe", "new-exe");
     put(unpacked / "RELEASE.txt", "Project Tiger tester release 0.1.8\n");
+    // the native game's mods: a changed one replaces the old, a new one arrives, the player's files stay
+    put(install / "bin" / "native" / "mods" / "chat" / "main.js", "old-chat");
+    put(install / "bin" / "native" / "user" / "mods.json", "player's");
+    put(unpacked / "bin" / "native" / "mods" / "chat" / "main.js", "new-chat");
+    put(unpacked / "bin" / "native" / "mods" / "new" / "mod.json", "{}");
 
     std::vector<std::string> rels;
     std::string why;
     EXPECT(listFiles(unpacked.wstring(), rels, why));
-    EXPECT(rels.size() == 2 && rels[0] == "Destiny.exe" && rels[1] == "RELEASE.txt");
+    EXPECT(rels.size() == 4);
     EXPECT(existsIn(install.wstring(), "Destiny.exe") == ExistsIn::File);
     EXPECT(existsIn(install.wstring(), "bin") == ExistsIn::Folder);
     EXPECT(existsIn(install.wstring(), "missing") == ExistsIn::No);
@@ -293,6 +297,9 @@ void testFilesystemSwapAndCleanup(const fs::path& base) {
     EXPECT(slurp(install / "Destiny.exe") == "new-exe");
     EXPECT(slurp(install / "RELEASE.txt") == "Project Tiger tester release 0.1.8\n");
     EXPECT(slurp(install / "bin" / "keep.txt") == "keep-me");
+    EXPECT(slurp(install / "bin" / "native" / "mods" / "chat" / "main.js") == "new-chat");
+    EXPECT(slurp(install / "bin" / "native" / "mods" / "new" / "mod.json") == "{}");
+    EXPECT(slurp(install / "bin" / "native" / "user" / "mods.json") == "player's");
     EXPECT(slurp(backup / "Destiny.exe") == "old-exe");
     EXPECT(undoSwap(install.wstring(), unpacked.wstring(), backup.wstring(), plan, why));
     EXPECT(slurp(install / "Destiny.exe") == "old-exe");

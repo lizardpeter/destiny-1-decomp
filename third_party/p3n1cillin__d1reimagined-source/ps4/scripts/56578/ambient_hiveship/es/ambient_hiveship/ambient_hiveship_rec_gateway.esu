@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_hiveship\ambient_hiveship_rec_gateway.esu
+#
+# The rows gateway.* that are written only to be opened.
+device gateway_device

@@ -91,7 +91,7 @@ pub fn unequip<S: PlayerStore + Clone>(s: &mut S, chr: CharacterId, instance: u6
     let eq = s.equipped(chr);
     let index = eq.iter().position(|x| *x == instance).ok_or_else(|| Refused::ItemUnequippable(format!("{instance:#x} is not equipped")))?;
     let must_hold = is_weapon(b) || is_armor(b) || b == 0x06 || b == 0x0e;
-    let next = s.slots(Owner::Character(chr), b).into_iter().flatten().find(|i| i.instance != 0 && i.instance != instance).map(|i| i.instance);
+    let next = s.slots(Owner::Character(chr), b).into_iter().flatten().find(|i| i.instance != 0 && i.instance != instance && !crate::content::is_engram(i.content)).map(|i| i.instance);
     let mut work = s.clone();
     let what = match (must_hold, next) {
         (true, None) => return Err(Refused::ItemUnequippable(format!("bucket {b:#x} must keep an equipped item"))),
@@ -161,7 +161,9 @@ pub fn transfer<S: PlayerStore + Clone>(s: &mut S, t: &Tables, chr: CharacterId,
 /// client's action block names a reward set per item, `data/social/items.tsv` `reward_set`, and
 /// the set's rewards are empty in the client). The sets below are the ones the dismantle note found
 /// by tier and bucket (the row comment is the set's most common tier); used only when
-/// `D1_DISMANTLE_PLACEHOLDER=1`. A sourced `D1_DISMANTLE_YIELDS` row always wins.
+/// `D1_DISMANTLE_PLACEHOLDER=1`. A sourced `D1_DISMANTLE_YIELDS` row always wins. Half of the game's gear
+/// names another set (Year 1 and event gear mostly): it gets its tier's row here
+/// (`rewards::currencies::dismantle_yield`).
 ///
 /// **Live rows** (`LIVE`) are what the Xbox 360 live servers (build 51539) credited for one
 /// dismantle of that tier in the 5 November Tower capture (`notes/d1-live-captures-patrol-tower-2026-11-06.md`,

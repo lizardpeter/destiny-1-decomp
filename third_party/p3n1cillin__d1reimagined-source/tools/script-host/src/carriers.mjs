@@ -17,6 +17,10 @@
 // The live host counted a carrier's drops from 1 each time it was placed; the scripts' own number goes on, so what goes
 // out is counted here, and the client's reports are turned back into the scripts' own (scriptsDrop).
 //
+// A squad's members can put another squad down as well, with no carrier of their own (Taken Acolytes and their Eyes):
+// <squad>.drop_squad(squad). It is the squad row's own field (+0x58 which, +0x70 the drop's number; the client's answer in its
+// B at +0x14 and +0x18: squad_drop_ack), and the live host let the number run on over every placement of the squad.
+//
 // Only with D1_AH_SCRIPTS_CARRIERS=1 and a host that writes and reads these (row_encoders.rs, script_bridge.rs).
 
 export const carriersOn = (env = process.env) => env.D1_AH_SCRIPTS_CARRIERS === "1";
@@ -25,6 +29,7 @@ const RESPAWNED = 2;
 const CARRIED = 3;
 const PATIENCE = 12;
 const keyOf = (item) => `${item.bundle >>> 0}:${item.typeIndex}`;
+const membersDrop = (squadKey) => `the members of ${squadKey}`;
 const placementOf = (state) => `${state.wave ?? 0}/${state.killed ?? 0}`;
 const stands = (state) => (state.bodies ?? 0) > 0 || Boolean(state.named) || (state.roster ?? []).some((n) => n > 0);
 
@@ -49,6 +54,32 @@ export class Carriers {
     this.asked = new Map(); // carrier key -> { id, incarnation }: the scripts' last drop, also of a carrier that is gone
     this.heard = new Map(); // carrier key -> the last number of the scripts' the client reported
     this.last = new Map(); // squad and member key -> its last change
+    this.putDown = new Map(); // squad key -> { id, squad }: the last squad its members put down
+  }
+
+  // The world began again: the client has neither the squad nor what it put down.
+  forget(row) {
+    if (row.typeId !== this.types.Squad) return;
+    const key = keyOf(row);
+    this.putDown.delete(key);
+    this.drops.delete(membersDrop(key));
+    this.modes.delete(key);
+  }
+
+  // The members of `row` put `squad` down, from script second now on.
+  puts(row, squad, now) {
+    const key = keyOf(row);
+    const id = (this.putDown.get(key)?.id ?? 0) + 1;
+    this.putDown.set(key, { id, squad });
+    this.drops.set(membersDrop(key), { id, base: 0, by: membersDrop(key), squads: [squad], since: now });
+    this.modes.set(keyOf(squad), { mode: CARRIED, carrier: membersDrop(key) });
+    return id;
+  }
+
+  // The client's report on it. Returns the changes it makes.
+  putAck(row, id, inProgress) {
+    const drop = this.drops.get(membersDrop(keyOf(row)));
+    return drop?.id === id && !inProgress ? this.letGo(drop) : [];
   }
 
   membersOf(squad) {
@@ -85,18 +116,28 @@ export class Carriers {
       if (!c.item || (c.kind !== "squad" && c.kind !== "actor")) continue;
       const own = keyOf(c.item);
       const { carried, spawnMode, ...state } = c.state ?? {};
+      // An order given to a squad its carrier has yet to fill goes out ahead of its bodies: that is not its end.
+      let early = false;
       if (c.kind === "squad") {
         const held = this.modes.get(own);
-        if (held) held.placement ??= placementOf(state);
+        early = this.unfilled(held, state);
+        if (held && !early) held.placement ??= placementOf(state);
         // Killed, taken away or placed anew: it did not come that way any more.
-        if (held && (held.placement !== placementOf(state) || !stands(state))) this.modes.delete(own);
+        if (held && !early && (held.placement !== placementOf(state) || !stands(state))) this.modes.delete(own);
       }
       const squadKey = c.kind === "squad" ? own : this.named?.squadOf.get(own);
-      if (state.drop) state.drop = { ...state.drop, id: state.drop.id - (this.drops.get(own)?.base ?? 0) };
-      c.state = this.marked(state, c.kind, squadKey);
+      const put = c.kind === "squad" ? this.putDown.get(own) : undefined;
+      if (put) state.drop = { id: put.id, squads: [put.squad] };
+      else if (state.drop) state.drop = { ...state.drop, id: state.drop.id - (this.drops.get(own)?.base ?? 0) };
+      c.state = early ? state : this.marked(state, c.kind, squadKey);
       this.last.set(own, { item: c.item, kind: c.kind, state });
     }
     return changes;
+  }
+
+  // Only what a carrier holds: a squad that is respawned comes by itself, and an order to it is not ahead of anything.
+  unfilled(held, state) {
+    return held?.carrier !== undefined && held.placement === undefined && !stands(state);
   }
 
   marked(state, kind, squadKey) {
@@ -159,6 +200,8 @@ export class Carriers {
     for (const squad of drop.squads) {
       const held = this.modes.get(keyOf(squad));
       if (held?.mode !== CARRIED) continue;
+      // Another squad's members are putting down more of it meanwhile: it is theirs until they are done.
+      if (drop.by && held.carrier !== drop.by) continue;
       held.mode = RESPAWNED;
       for (const row of [squad, ...this.membersOf(squad)]) {
         const known = this.last.get(keyOf(row));

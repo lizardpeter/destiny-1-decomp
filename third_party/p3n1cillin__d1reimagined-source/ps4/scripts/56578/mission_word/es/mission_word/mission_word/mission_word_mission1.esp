@@ -12,6 +12,7 @@
 
 player_objective po_start
 encounter_handle bundle_65551f79
+encounter_handle bundle_6387377f
 trigger_volume tv_foundry_to_tanker
 player_trigger pt_foundry_to_tanker bind(tv_foundry_to_tanker)
 
@@ -33,5 +34,6 @@ script main():
     show(po_start)
     bundle_65551f79.begin_start()
     pt_foundry_to_tanker.reset()
-    sleep_until(pt_foundry_to_tanker.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_foundry_to_tanker.is_triggered() or bundle_6387377f.entered())
     done(po_start)

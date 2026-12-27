@@ -9,9 +9,10 @@
 # highway snipers, the pikes, the bridge guards and the base guards in three groups, each once the
 # one before is dead (ours). The objective is done when the phase's trigger pt_approach, bound to
 # tv_approach, has fired (inferred from the names; in game this wait would stall if the trigger
-# never fires) and the squads are dead. The nav point is not written.
+# never fires) and the squads are dead.
 
 mission_fireworks_objective pobj_approach
+nav_point nav_approach
 encounter_handle bundle_5a332d63
 trigger_volume tv_approach
 player_trigger pt_approach bind(tv_approach)
@@ -24,8 +25,10 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     pobj_approach.announce()
+    pobj_approach._player_objective.nav_point_activate(nav_approach)  # waypoint: by analogy (ours)
     bundle_5a332d63.begin_approach()
     pt_approach.reset()
     sleep_until(pt_approach.is_triggered())
     sleep_until(bundle_5a332d63.approach_cleared())
+    pobj_approach._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_approach.finish()

@@ -12,6 +12,7 @@
 # the results (30 follows the #506 scripts' usage, unverified).
 
 mission_marathon_warlock_objective pf_obj_unleash_arc
+nav_point _nav_point
 encounter_handle bundle_89f003d7
 sequence _seq_start_unleash
 sequence _seq_kill_the_vex
@@ -25,6 +26,7 @@ script complete():
 
 script main():
     pf_obj_unleash_arc.announce()
+    pf_obj_unleash_arc._player_objective.nav_point_activate(_nav_point)  # waypoint: the live capture's
     _seq_start_unleash.start()
     sleep_until_timeout(_seq_start_unleash.is_done(), 15)  # open value: ours (the objective classes' placeholder)
     bundle_89f003d7.begin_waves()
@@ -35,5 +37,6 @@ script main():
     sleep_until_timeout(_seq_all_vex_dead.is_done(), 15)  # open value: ours
     _seq_finish_unleash.start()
     sleep_until_timeout(_seq_finish_unleash.is_done(), 15)  # open value: ours
+    pf_obj_unleash_arc._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_obj_unleash_arc.finish()
     set_activity_complete()

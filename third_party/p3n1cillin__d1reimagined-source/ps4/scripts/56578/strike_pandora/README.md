@@ -101,7 +101,7 @@ Replay (script seconds, from the test): `pandora_tower_goto_phase` begins at 211
 `pandora_tower_open_cell_phase` 234, `pandora_tower_defeat_taken_phase` 321, `pandora_cell_goto_phase` 444,
 `pandora_cell_intro_phase` 467, `pandora_cell_boss_phase` 711, `pandora_cell_post_boss_phase` 796,
 `activity_complete` at about 799 s with 39 assists; nearly all of it assist waits (20 s each) where a player
-would be the real wait. 174 declared members, every one a row of its bundle with the row's type; no member
+would be the real wait. 177 declared members, every one a row of its bundle with the row's type; no member
 is "not a row".
 
 ## Values that are not content rows
@@ -119,12 +119,25 @@ is "not a row".
   `_taken` variants the strike plays (the Hive ones are placed): ours (the rows say none of it).
 - No hard wipe is armed (`@hard_wipe()` appears nowhere): retail's flags for this strike are unknown.
 
+## Doors
+
+The doors are device rows (type 22), ordered only with `D1_AH_SCRIPTS_DEVICE_ROWS=1`. The positions and the moments
+they change at are `capture` (one run); tying a moment inside a phase to our events is **inferred**. Offline only.
+
+| Bundle (script) | Rows ordered |
+|---|---|
+| `0x3fb99687` (`enc_bow_pandora`) | the ship's bow door: open as the strike starts |
+| `0x92fe2532` (`enc_gates_pandora`) | the catacomb gate (block); the tower door, open to 0.65 on the way to the tower (the capture's shutting it again is not written) |
+| `0x36befb56` (`enc_tower_pandora`) | the arena door (0.1, 0.2, 0.3), the scan and glow devices, the cell door (cell goto) |
+| `0x916a0d4f` (`enc_cell_doors_pandora`) | the cell's left door (cell guards) |
+
 ## Not written (open items)
 
 - The `_taken` variants of the squads, the blight and polyp prefabs, the Taken mines and fx objects, the
   transmat countdown prefabs, the thrall spawn machines, the ammo crates.
 - The squad groups (`sg_*`: the rows list no children), the firing areas and their sets, the kill volumes.
-- The tower's scanners (`scan_left`, `scan_right`, their devices) and cutters; the two-part interaction uses
+- The tower's scanner prefabs, the cutter devices (the capture cycles them on a timer through the tower's
+  fights) and the transmat countdown devices; the cell's right door. The two-part interaction uses
   the phase bundle's own two objects (`pf_multi_interact_tower._objects`) and leaves its four object filters
   declared and unused.
 - `pandora_tower_open_cell_phase`'s objectives `pf_obj_open_door` and `pf_obj_cleanup` are announced and
@@ -149,4 +162,19 @@ profile's `[sidecar]` section) and `D1_AH_SCRIPTS_ASSIST=15` run the strike's ow
 
 ## The wait on a squad (ours)
 
-**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `strike_pandora_squadwait.esu` and in the `carry_clock` thread of each encounter script that waits on squads. A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()` or `count_at_firing_area()`) has then read 0 for 3 s; a count above 0 in that time starts the 3 s again. A squad reported alive has no cap. A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `strike_pandora: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. A boss (a one-member squad whose row name ends in `boss`, `boss_squad` or `miniboss`; ours, the export has no boss flag) is never carried on: the script says what it waits for every 60 s. Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss rule and the carry-on itself are open values of ours. A squad of this world that the scripts wait on in another way (a prefab class, a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.
+**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `strike_pandora_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
+- A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap of its own, but the wait on every ordinary squad (never a boss, a tank or a named mini-boss, nor a one-member squad of a last fight that was reported alive) also goes on once nothing in the fight of its script has changed for 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party is in the area with nobody down, also when the squad was never reported alive; so a stuck or unreachable enemy cannot hold the mission, and a fight left alone for that long goes on too (ours).
+- A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `strike_pandora: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. No squad is carried on until the client has reported at least one squad alive in this world (`reports_flowing()`); until then every wait holds and one line per 60 s says "no squad report from the game yet in this world: waits hold".
+- Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end unless it is written as squads_spent() (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (a last wait written as squads_spent() is not one of these) (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).
+- Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk, cloud or harvester; a name with pike, tank, cyclops, minion or anchor never is (bar a harvester), nor is a boss that is not a skiff; a name with cloud always is). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
+- Open, not seen: a squad re-placed after a hard wipe at the same count may not be re-reported by the client; a never-carried squad would then hold.
+- Open, not changed: footage of the original shows a mission-end countdown of about 30 s after the complete banner (one observation); ours waits 3 s before set_activity_complete().
+- Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss and transport rules and the carry-on itself are open values of ours. No clock ends a fight in which something still happens; the 180 s idle release above is the one time limit on a squad. A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.
+
+## A party already past the spot (ours)
+
+Ours: phase 2 ended on a spot on the way out. That wait now also ends when the client reports a later area past the spot (the host says which area bundles are active), so a party that ran or fell past the spot is not held. Offline results only: nothing here says how it plays in game.
+
+## A fight already left behind (ours)
+
+Ours: in phases 1, 3, 4 a wait on a fight, console or flag of an area also ends once every player has been in a later area, one the mission has not used before: the area's own scripts stop running when no player is left there, so the wait could never end. In a fireteam the fight goes on while one player has not been further, and its area's scripts keep running. A squad left behind is not removed. Not covered: bosses, hard-wipe rooms, ways the script itself keeps shut. Offline results only: nothing here says how it plays in game.

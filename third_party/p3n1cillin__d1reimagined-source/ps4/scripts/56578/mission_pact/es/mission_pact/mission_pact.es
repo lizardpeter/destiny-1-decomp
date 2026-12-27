@@ -47,8 +47,19 @@ mission_pact_mission2 phase_refinery
 mission_pact_mission3 phase_command
 mission_pact_mission4 phase_command_boss
 mission_pact_mission5 phase_command_end
+sequence grotto_enter_dialog  # recorded sequences
+sequence landing_dialog  # recorded sequences
+sequence mission_done_dialog  # recorded sequences
 
 @startup()
 script ss_mission_pact():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    grotto_enter_dialog.cue_start()
+    landing_dialog.cue_start()
+# end of recorded sequences

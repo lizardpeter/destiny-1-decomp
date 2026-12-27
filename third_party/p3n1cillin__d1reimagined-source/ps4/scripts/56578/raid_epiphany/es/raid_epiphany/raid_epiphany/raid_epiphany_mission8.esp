@@ -3,31 +3,61 @@
 #
 # es\raid_epiphany\raid_epiphany\raid_epiphany_mission8.esp
 #
-# Phase 8, scepter_phase: the Daughters of Oryx. Through the door (the
-# traps volume closes behind the party), the twins until both are dead, then
-# the chest and the way on (pm_door_to_scepter_complete). Hard wipe armed
-# (retail's flag is unknown).
+# Phase 8, scepter_phase: the Daughters of Oryx. Whoever is still on the other side is brought
+# along once somebody is in the room under them; the door above opens when the whole party is
+# up there, or 20 s after the first of them is (ours), and shuts behind the first who goes through. With both Daughters dead
+# their chest stands in the arena, and it is gone again before Oryx comes there.
+#
+# From one run of the original (one run is an example): the order, the volumes, the spawn
+# points, the devices' positions and the seconds, all open values. That the chest waits five
+# minutes to be opened is ours: there it was opened at once. So is that the door waits only so
+# long for the rest once somebody is up there: a player who idles or is not reported must not
+# keep it shut.
 
-# our guess: retail's flag is unknown
 @hard_wipe()
 raid_epiphany_objective po_scepter
 raid_epiphany_chest chest_reward
+device d_door_scepter
 trigger_volume tv_quarantine_traps
 player_trigger pt_quarantine_traps bind(tv_quarantine_traps)
-trigger_volume tv_door_to_scepter_complete
-player_monitor pm_door_to_scepter_complete bind(tv_door_to_scepter_complete)
+trigger_volume tv_quarantine_volume
+object_filter of_all_players
+safe_zone om_door_to_scepter_inside
+player_monitor pm_door_to_scepter_complete
 encounter_handle raid_epiphany_scepter
+raid_epiphany_patience patience
+int all_in_seconds = 20        # ours: how long the door waits for the rest, from the first one there
+int chest_seconds = 300        # ours: how long the chest waits for somebody to open it
 
 script init(): pass
 
 script complete(): pass
 
 script main():
-    po_scepter.announce()
-    pt_quarantine_traps.reset()
-    sleep_until(pt_quarantine_traps.is_triggered())
+    of_all_players.add_all_players()
+    om_door_to_scepter_inside.set_filter(of_all_players)
+    d_door_scepter.set_device_position(0)
     raid_epiphany_scepter.begin()
-    sleep_until(raid_epiphany_scepter.cleared())
-    chest_reward.reveal()
-    sleep_until(pm_door_to_scepter_complete.test_any_inside())
+    pt_quarantine_traps.reset()
+    sleep_until(pt_quarantine_traps.is_triggered(), 0.5)
+    c_lifetime_script_utilities.get_lifetime_sensor().set_quarantine(120, tv_quarantine_traps, "0xF332CC92")
+    sleep_until(om_door_to_scepter_inside.count_inside() > 0, 0.25)
+    patience.allow(all_in_seconds)
+    sleep_until(everybody_is_there() or patience.is_up(), 0.25)
+    c_lifetime_script_utilities.get_lifetime_sensor().set_quarantine(120, tv_quarantine_traps, "raid_epiphany_scepter")
+    sleep(2)
+    d_door_scepter.set_device_position(1)
+    sleep_until(pm_door_to_scepter_complete.test_any_inside(), 0.25)
+    d_door_scepter.set_device_position(0)
+    po_scepter.announce()
+    sleep_until(raid_epiphany_scepter.cleared(), 0.25)
     po_scepter.finish()
+    chest_reward.reveal()
+    sleep_until_timeout(chest_reward.is_open(), chest_seconds)
+    sleep(8)
+    chest_reward.conceal()
+    sleep(7)
+    c_lifetime_script_utilities.get_lifetime_sensor().set_quarantine(120, tv_quarantine_volume, "raid_epiphany_scepter")
+
+def everybody_is_there():
+    return om_door_to_scepter_inside.count_inside() >= c_player_script_utilities.get_player_count()

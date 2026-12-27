@@ -12,6 +12,7 @@
 strike_dolphin_dlc03_objective obj_r1_s2_strike2_phase02_m1
 object o_auto_door02
 encounter_handle enc_dolphin_dome_c_dlc03
+encounter_handle enc_dolphin_array_dlc03
 trigger_volume tv_temp_scan_codes01
 player_trigger pt_temp_scan_codes01 bind(tv_temp_scan_codes01)
 trigger_volume tv_dialog_70
@@ -22,14 +23,15 @@ script init(): pass
 script complete(): pass
 
 script main():
-    # stand-in (ours): opens after 60 s anyway; created first, or the position does not open it
+    o_auto_door02.create()  # stands shut until the step that opens it
+    # stand-in (ours): opens after 60 s anyway
     pt_temp_scan_codes01.reset()
     sleep_until_timeout(pt_temp_scan_codes01.is_triggered(), 60)
-    o_auto_door02.create()
     o_auto_door02.set_device_position(1)
     pt_dialog_70.reset()
     sleep_until(pt_dialog_70.is_triggered())
     obj_r1_s2_strike2_phase02_m1.announce()
     enc_dolphin_dome_c_dlc03.begin_majors()
-    sleep_until(enc_dolphin_dome_c_dlc03.majors_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_dolphin_dome_c_dlc03.majors_cleared() or enc_dolphin_array_dlc03.passed())
     obj_r1_s2_strike2_phase02_m1.finish()

@@ -43,7 +43,10 @@
 //! not on reaching a target size. Entries may also run *past* the end of a block, continuing into
 //! the next one.
 
+pub mod content;
+pub mod glb;
 pub mod manifest;
+pub mod world;
 
 use sha1::{Digest, Sha1};
 use std::collections::BTreeMap;

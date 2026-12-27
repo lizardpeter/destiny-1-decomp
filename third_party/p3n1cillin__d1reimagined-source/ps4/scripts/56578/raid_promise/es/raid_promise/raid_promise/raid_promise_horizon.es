@@ -55,6 +55,142 @@ trigger_volume tv_encounter_complete
 player_trigger pt_encounter_complete bind(tv_encounter_complete)
 bool first_stage_done = false
 bool encounter_done = false
+raid_promise_squadwait cw_0
+raid_promise_squadwait cw_1
+raid_promise_squadwait cw_2
+raid_promise_squadwait cw_3
+raid_promise_squadwait cw_4
+raid_promise_squadwait cw_5
+raid_promise_squadwait cw_6
+raid_promise_squadwait cw_7
+raid_promise_squadwait cw_8
+raid_promise_squadwait cw_9
+raid_promise_squadwait cw_10
+raid_promise_squadwait cw_11
+raid_promise_squadwait cw_12
+raid_promise_squadwait cw_13
+raid_promise_squadwait cw_14
+raid_promise_squadwait cw_15
+raid_promise_squadwait cw_16
+raid_promise_squadwait cw_17
+raid_promise_squadwait cw_18
+raid_promise_squadwait cw_19
+
+# The wait on a squad (ours, see raid_promise_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_p1_final_wave:
+        cw_0.mark()
+    if sq == sq_p2_vandal_snipers:
+        cw_1.mark()
+    if sq == sq_p2_captain_sm:
+        cw_2.mark()
+    if sq == sq_p2_dreg_shrapnel_sm:
+        cw_3.mark()
+    if sq == sq_p2_vandal_shock_sm:
+        cw_4.mark()
+    if sq == sq_p2_skiff_carry_object:
+        cw_5.mark()
+    if sq == sq_p2_captain_lg:
+        cw_6.mark()
+    if sq == sq_p2_dreg_shrapnel_lg:
+        cw_7.mark()
+    if sq == sq_p2_vandal_shock_lg:
+        cw_8.mark()
+    if sq == sq_p2_exploder_shanks[0]:
+        cw_9.mark()
+    if sq == sq_p2_exploder_shanks[1]:
+        cw_10.mark()
+    if sq == sq_p2_exploder_shanks[2]:
+        cw_11.mark()
+    if sq == sq_p2_skiff_war_rig:
+        cw_12.mark()
+    if sq == sq_p2_skiff_carry_object_return:
+        cw_13.mark()
+    if sq == sq_p2_final_rig_seq[0]:
+        cw_14.mark()
+    if sq == sq_p2_final_rig_seq[1]:
+        cw_15.mark()
+    if sq == sq_p2_reinforcements[0]:
+        cw_16.mark()
+    if sq == sq_p2_reinforcements[1]:
+        cw_17.mark()
+    if sq == sq_p2_reinforcements[2]:
+        cw_18.mark()
+    if sq == sq_p2_reinforcements[3]:
+        cw_19.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_p1_final_wave:
+        return cw_0.gone(sq_p1_final_wave, "sq_p1_final_wave", false, "")
+    if sq == sq_p2_vandal_snipers:
+        return cw_1.gone(sq_p2_vandal_snipers, "sq_p2_vandal_snipers", false, "")
+    if sq == sq_p2_captain_sm:
+        return cw_2.gone(sq_p2_captain_sm, "sq_p2_captain_sm", false, "")
+    if sq == sq_p2_dreg_shrapnel_sm:
+        return cw_3.gone(sq_p2_dreg_shrapnel_sm, "sq_p2_dreg_shrapnel_sm", false, "")
+    if sq == sq_p2_vandal_shock_sm:
+        return cw_4.gone(sq_p2_vandal_shock_sm, "sq_p2_vandal_shock_sm", false, "")
+    if sq == sq_p2_skiff_carry_object:
+        return cw_5.skip("sq_p2_skiff_carry_object")
+    if sq == sq_p2_captain_lg:
+        return cw_6.gone(sq_p2_captain_lg, "sq_p2_captain_lg", false, "")
+    if sq == sq_p2_dreg_shrapnel_lg:
+        return cw_7.gone(sq_p2_dreg_shrapnel_lg, "sq_p2_dreg_shrapnel_lg", false, "")
+    if sq == sq_p2_vandal_shock_lg:
+        return cw_8.gone(sq_p2_vandal_shock_lg, "sq_p2_vandal_shock_lg", false, "")
+    if sq == sq_p2_exploder_shanks[0]:
+        return cw_9.gone(sq_p2_exploder_shanks[0], "sq_p2_exploder_shanks[0]", false, "")
+    if sq == sq_p2_exploder_shanks[1]:
+        return cw_10.gone(sq_p2_exploder_shanks[1], "sq_p2_exploder_shanks[1]", false, "")
+    if sq == sq_p2_exploder_shanks[2]:
+        return cw_11.gone(sq_p2_exploder_shanks[2], "sq_p2_exploder_shanks[2]", false, "")
+    if sq == sq_p2_skiff_war_rig:
+        return cw_12.skip("sq_p2_skiff_war_rig")
+    if sq == sq_p2_skiff_carry_object_return:
+        return cw_13.skip("sq_p2_skiff_carry_object_return")
+    if sq == sq_p2_final_rig_seq[0]:
+        return cw_14.gone(sq_p2_final_rig_seq[0], "sq_p2_final_rig_seq[0]", false, "")
+    if sq == sq_p2_final_rig_seq[1]:
+        return cw_15.gone(sq_p2_final_rig_seq[1], "sq_p2_final_rig_seq[1]", false, "")
+    if sq == sq_p2_reinforcements[0]:
+        return cw_16.gone(sq_p2_reinforcements[0], "sq_p2_reinforcements[0]", false, "")
+    if sq == sq_p2_reinforcements[1]:
+        return cw_17.gone(sq_p2_reinforcements[1], "sq_p2_reinforcements[1]", false, "")
+    if sq == sq_p2_reinforcements[2]:
+        return cw_18.gone(sq_p2_reinforcements[2], "sq_p2_reinforcements[2]", false, "")
+    if sq == sq_p2_reinforcements[3]:
+        return cw_19.gone(sq_p2_reinforcements[3], "sq_p2_reinforcements[3]", false, "")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_p1_final_wave, "sq_p1_final_wave", false, "") or held
+        held = cw_1.observe(sq_p2_vandal_snipers, "sq_p2_vandal_snipers", false, "") or held
+        held = cw_2.observe(sq_p2_captain_sm, "sq_p2_captain_sm", false, "") or held
+        held = cw_3.observe(sq_p2_dreg_shrapnel_sm, "sq_p2_dreg_shrapnel_sm", false, "") or held
+        held = cw_4.observe(sq_p2_vandal_shock_sm, "sq_p2_vandal_shock_sm", false, "") or held
+        held = cw_6.observe(sq_p2_captain_lg, "sq_p2_captain_lg", false, "") or held
+        held = cw_7.observe(sq_p2_dreg_shrapnel_lg, "sq_p2_dreg_shrapnel_lg", false, "") or held
+        held = cw_8.observe(sq_p2_vandal_shock_lg, "sq_p2_vandal_shock_lg", false, "") or held
+        held = cw_9.observe(sq_p2_exploder_shanks[0], "sq_p2_exploder_shanks[0]", false, "") or held
+        held = cw_10.observe(sq_p2_exploder_shanks[1], "sq_p2_exploder_shanks[1]", false, "") or held
+        held = cw_11.observe(sq_p2_exploder_shanks[2], "sq_p2_exploder_shanks[2]", false, "") or held
+        held = cw_14.observe(sq_p2_final_rig_seq[0], "sq_p2_final_rig_seq[0]", false, "") or held
+        held = cw_15.observe(sq_p2_final_rig_seq[1], "sq_p2_final_rig_seq[1]", false, "") or held
+        held = cw_16.observe(sq_p2_reinforcements[0], "sq_p2_reinforcements[0]", false, "") or held
+        held = cw_17.observe(sq_p2_reinforcements[1], "sq_p2_reinforcements[1]", false, "") or held
+        held = cw_18.observe(sq_p2_reinforcements[2], "sq_p2_reinforcements[2]", false, "") or held
+        held = cw_19.observe(sq_p2_reinforcements[3], "sq_p2_reinforcements[3]", false, "") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("raid_promise: no squad report from the game yet in this world: waits hold")
 
 def play_intro():
     war_rig_intro_cinematic.play()
@@ -68,13 +204,15 @@ def begin():
 def place_group(squads, objective_row):
     for sq in squads:
         sq.set_objective(objective_row)
+        carry_mark(sq)
         sq.place()
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def second_stage_small():
     return [sq_p2_vandal_snipers, sq_p2_captain_sm, sq_p2_dreg_shrapnel_sm, sq_p2_vandal_shock_sm, sq_p2_skiff_carry_object]
@@ -121,3 +259,7 @@ script sc_war_rig():
 
 def cleared():
     return encounter_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_p1_final_wave.area_entered()

@@ -59,8 +59,17 @@ act_mars_m05_warbase_mission6 phase_7_warbase_goto
 act_mars_m05_warbase_mission7 phase_7_5_warbase
 act_mars_m05_warbase_mission8 phase_8_warbase
 act_mars_m05_warbase_mission9 phase_warbase_complete
+encounter_handle bundle_3d68033c  # recorded sequences
 
 @startup()
 script ss_act_mars_m05_warbase():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_3d68033c.seq_d_o1_s03.cue_start()
+    bundle_3d68033c.seq_music_intro.cue_start()
+# end of recorded sequences

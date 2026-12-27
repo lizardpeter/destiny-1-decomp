@@ -14,6 +14,7 @@
 bool henge_done = false
 act_moon_m4_uppercitadel_henge_a pf_encounter_simple_henge_wave1_a
 act_moon_m4_uppercitadel_henge_b pf_encounter_simple_henge_wave1_b
+static_array<object, 10> dynamics
 
 def arm_squad(sq):
     pass
@@ -85,3 +86,24 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_moon_m4_uppercitadel: no squad report from the game yet in this world: waits hold")
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return pf_encounter_simple_henge_wave1_a._squad[0].area_entered()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    dynamics[0].create()
+    dynamics[1].create()
+    dynamics[2].create()
+    dynamics[3].create()
+    dynamics[4].create()
+    dynamics[5].create()
+    dynamics[6].create()
+    dynamics[7].create()
+    dynamics[8].create()
+    dynamics[9].create()
+
+@startup()
+script sc_area():
+    make_area()

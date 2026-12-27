@@ -32,6 +32,8 @@ const Named kLabels[] = {
     {"sidebuttonback", "Mouse 4"}, {"sidebuttonforward", "Mouse 5"},
     {"mousewheelup", "Wheel Up"},  {"mousewheeldown", "Wheel Down"},
     {"mousewheelleft", "Wheel Left"}, {"mousewheelright", "Wheel Right"},
+    // The function keys the emulator has no fixed hotkey on (or one this page moves).
+    {"f1", "F1"}, {"f7", "F7"}, {"f8", "F8"}, {"f10", "F10"}, {"f11", "F11"}, {"f12", "F12"},
 };
 
 // Fixed extras of the layout: {control, key, comment}.
@@ -41,7 +43,7 @@ struct Extra {
 };
 const Extra kExtras[] = {
     {"triangle", "2"},        {"triangle", "grave"}, {"triangle", "mousewheelup"}, {"triangle", "mousewheeldown"},
-    {"touchpad_center", "m"}, {"cross", "enter"},    {"pad_up", "up"},             {"pad_down", "down"},
+    {"circle", "backspace"},  {"touchpad_center", "m"}, {"cross", "enter"},    {"pad_up", "up"},             {"pad_down", "down"},
     {"pad_left", "left"},     {"pad_right", "right"}, {"triangle", "kp8"},         {"circle", "kp6"},
     {"cross", "kp2"},         {"square", "kp4"},
 };
@@ -66,8 +68,62 @@ const std::vector<BindAction>& bindActions() {
         {"heavy", "Heavy weapon (hold)", "3", "triangle", nullptr},
         {"character", "Character screen", "i", "options", nullptr},
         {"ghost", "Ghost / Director", "tab", "touchpad_center", nullptr},
+        {"teleport", "Teleport forward (Test servers)", "f1", "hotkey_d1_teleport", nullptr},
+        {"panel", "Settings panel", "f10", "hotkey_d1_panel", nullptr},
+        {"fullscreen", "Fullscreen", "f11", "hotkey_fullscreen", nullptr},
+        {"screenshot", "Screenshot", "f12", "hotkey_capture_frame", nullptr},
+        {"mousestick", "Mouse as stick on / off", "f7", "hotkey_toggle_mouse_to_joystick", nullptr},
+        {"reloadkeys", "Reload the key file", "f8", "hotkey_reload_inputs", nullptr},
     };
     return actions;
+}
+
+bool isShortcut(const BindAction& a) { return std::string_view(a.control).substr(0, 7) == "hotkey_"; }
+
+namespace {
+bool canUnmap(const BindAction& a) { return isShortcut(a) && std::string_view(a.id) != "panel"; }
+const BindAction* findAction(std::string_view id) {
+    for (const BindAction& a : bindActions()) {
+        if (id == a.id) return &a;
+    }
+    return nullptr;
+}
+}  // namespace
+
+bool bindableFor(const BindAction& a, std::string_view key) {
+    if (key == kUnmapped) return canUnmap(a);
+    const bool keyboardOnly = std::string_view(a.id) == "panel" || std::string_view(a.id) == "teleport";
+    const bool mouse = key.find("button") != std::string_view::npos || key.substr(0, 10) == "mousewheel";
+    return bindableKey(key) && !(keyboardOnly && mouse);
+}
+
+bool assignKey(std::map<std::string, std::string>& keys, const std::string& id, const std::string& key) {
+    const BindAction* target = findAction(id);
+    if (!target || !bindableFor(*target, key)) return false;
+    std::map<std::string, std::string> next = keys;
+    for (const BindAction& a : bindActions()) next.emplace(a.id, a.defaultKey);
+    const std::string old = next[id];
+    const auto holds = [&](const BindAction& a, const std::string& k) { return id != a.id && next[a.id] == k; };
+    const BindAction* panel = findAction("panel");
+    const std::string fallback = panel->defaultKey;
+    const bool fromPanel = holds(*panel, key);
+    if (fromPanel && key == fallback) return false;
+    for (const BindAction& a : bindActions()) {
+        if (!holds(a, key) || &a == panel) continue;
+        if (!isShortcut(a) && old == kUnmapped) return false;
+        next[a.id] = isShortcut(a) ? std::string(kUnmapped) : old;
+    }
+    next[id] = key;
+    if (fromPanel) {
+        for (const BindAction& a : bindActions()) {
+            if (!holds(a, fallback) || &a == panel) continue;
+            if (!isShortcut(a) && old == kUnmapped) return false;
+            next[a.id] = isShortcut(a) ? std::string(kUnmapped) : old;
+        }
+        next[panel->id] = fallback;
+    }
+    keys = std::move(next);
+    return true;
 }
 
 std::map<std::string, std::string> parseBindings(std::string_view ini) {
@@ -84,24 +140,30 @@ std::map<std::string, std::string> parseBindings(std::string_view ini) {
         if (tag == std::string_view::npos || eq == std::string_view::npos || eq > tag) continue;
         const std::string id(trimView(line.substr(tag + 6)));
         const std::string key(trimView(line.substr(eq + 1, tag - eq - 1)));
-        if (keys.count(id) && !key.empty()) keys[id] = key;
+        const BindAction* a = findAction(id);
+        if (a && bindableFor(*a, key)) keys[id] = key;
     }
     return keys;
 }
 
 std::string writeBindingsIni(const std::map<std::string, std::string>& keys) {
     std::string out =
-        "# Destiny PC key bindings. Written by Destiny.exe (Settings); change them there.\n"
+        "# Destiny PC key bindings. Written by the launcher (Settings, Keys); change them there.\n"
         "# Format: <controller control> = <key>. The mouse (look, fire, aim, menu clicks) and Esc are\n"
         "# handled by the game layer, not here. F8 reloads this file in game.\n\n";
     std::vector<std::string> used;
     for (const BindAction& a : bindActions()) {
         const auto it = keys.find(a.id);
-        const std::string key = it != keys.end() && !it->second.empty() ? it->second : a.defaultKey;
+        const std::string key = it != keys.end() && bindableFor(a, it->second) ? it->second : a.defaultKey;
         used.push_back(key);
+        if (isShortcut(a) && key == a.defaultKey) continue;
         out += std::string(a.control) + " = " + key + "    # d1l:" + a.id + "\n";
         if (a.control2) out += std::string(a.control2) + " = " + key + "    # d1l:" + a.id + "\n";
     }
+    // With the panel moved off F10, global.ini's frame counter would fire on F10 beside whatever has that key here.
+    const auto panel = keys.find("panel");
+    if (panel != keys.end() && panel->second != "f10" && bindableFor(*findAction("panel"), panel->second) && std::find(used.begin(), used.end(), "f10") != used.end())
+        out += "hotkey_show_fps = unmapped\n";
     out += "\n# Fixed extras of the layout (left out when a binding above uses the key)\n";
     for (const Extra& e : kExtras) {
         if (std::find(used.begin(), used.end(), e.key) != used.end()) continue;
@@ -132,7 +194,7 @@ std::string writePromptLabelsIni(const std::map<std::string, std::string>& keys)
     // Icon codes measured on build 56578 (Settings > Button Layout names each control). Cross and
     // circle stay Enter and Esc: that is what they are in every menu, where most prompts appear.
     std::string out =
-        "# Keyboard labels for the game's button icons. Written by Destiny.exe (Settings) from the\n"
+        "# Keyboard labels for the game's button icons. Written by the launcher (Settings, Keys) from the\n"
         "# key bindings; an empty value leaves that icon as the game draws it.\n"
         "E000=Enter\nE001=Esc\n";
     out += "E002=" + key("reload") + "\n";     // square
@@ -144,13 +206,36 @@ std::string writePromptLabelsIni(const std::map<std::string, std::string>& keys)
     return out;
 }
 
+std::vector<std::string> bindableKeys() {
+    std::vector<std::string> out;
+    for (char c = 'a'; c <= 'z'; ++c) out.emplace_back(1, c);
+    for (char c = '0'; c <= '9'; ++c) out.emplace_back(1, c);
+    for (char c = '0'; c <= '9'; ++c) out.push_back(std::string("kp") + c);
+    for (const Named& n : kLabels) {
+        const std::string_view name = n.name;
+        if (name != "delete" && name != "kpplus" && name != "kpminus") out.emplace_back(name);
+    }
+    return out;
+}
+
+bool bindableKey(std::string_view name) {
+    const std::vector<std::string> keys = bindableKeys();
+    return std::find(keys.begin(), keys.end(), name) != keys.end();
+}
+
 std::string keyNameFromVirtualKey(unsigned vk, bool extended) {
     if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk - 'A' + 'a'));
     if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
     if (vk >= 0x60 && vk <= 0x69) return "kp" + std::to_string(vk - 0x60);  // VK_NUMPAD0..9
-    // The emulator's own hotkeys are F2-F12, Delete and keypad +/- (d1/PC-CONTROLS.md); F4 even signs
+    // The emulator has fixed hotkeys on F2-F6, F9, Delete and keypad +/- (d1/PC-CONTROLS.md); F4 even signs
     // the player out. The layout leaves them free, so they cannot be bound here.
     switch (vk) {
+    case 0x70: return "f1";
+    case 0x76: return "f7";
+    case 0x77: return "f8";
+    case 0x79: return "f10";
+    case 0x7A: return "f11";
+    case 0x7B: return "f12";
     case 0x20: return "space";
     case 0x09: return "tab";
     case 0x0D: return extended ? "kpenter" : "enter";
@@ -203,6 +288,7 @@ std::string keyNameFromMouse(unsigned message, unsigned long long wParam) {
 }
 
 std::string keyLabel(std::string_view keyName) {
+    if (keyName == kUnmapped) return "Not set";
     for (const Named& n : kLabels) {
         if (keyName == n.name) return n.label;
     }

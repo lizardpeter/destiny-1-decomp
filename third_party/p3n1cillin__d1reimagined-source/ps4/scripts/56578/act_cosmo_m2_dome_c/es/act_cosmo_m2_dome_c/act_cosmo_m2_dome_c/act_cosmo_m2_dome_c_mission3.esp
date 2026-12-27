@@ -8,18 +8,30 @@
 # (obj_placement_m2_o3a, an object with an interactable) is armed, the pipe room and guard squads
 # are placed in the order one run of the live capture serves them, and the objective is done once
 # the placement has been used (ours: what completes it is not observed); the script then clears
-# the placement's flag (disarm), so the scan ends.
+# the placement's flag (disarm), so the scan ends. A darkness zone (hard wipe), as a player of the
+# original and the 56578 reference notes have it.
 
+@hard_wipe()
 act_cosmo_m2_dome_c_objective_nav obj_m2_o3
 encounter_handle enc_dome_c_m2
+encounter_handle bundle_96268dc5
+encounter_handle bundle_82945a01  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_96268dc5.restore_shore()  # nothing in a normal run: after a wipe or a start here the amplifiers and cages are put back
     obj_m2_o3.announce()
     enc_dome_c_m2.begin_pipe_room()
     sleep_until(enc_dome_c_m2.o3a_used())
     enc_dome_c_m2.disarm_o3a()
     obj_m2_o3.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_m2_o3.seq_is_up())
+    bundle_82945a01.seq_d_o2_s005.cue_start()
+# end of recorded sequences

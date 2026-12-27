@@ -21,6 +21,7 @@ object interact_zone
 mission_touchdown_interact deploy_link_placement
 encounter_handle bundle_9e7d3c02
 encounter_handle bundle_0c6ea3a4
+encounter_handle bundle_4612a11e
 
 script init(): pass
 
@@ -30,6 +31,7 @@ def user_import():
     deploy_link_placement.bind_listener("0xA89C3FE7")
 
 script main():
+    bundle_4612a11e.open_breech_door()  # again, for a start at this phase
     investigate_cabal.announce()
     bundle_9e7d3c02.place_breech()
     bundle_9e7d3c02.begin_retreat()
@@ -43,6 +45,8 @@ script main():
     deploy_link_placement.arm()
     sleep_until_timeout(deploy_link_placement.used(), 90)  # open value: ours, the prompt has not been seen in game, so the mission goes on
     deploy_link_placement.disarm()
+    if deploy_link_placement.used():
+        deploy_link_placement._object.set_device_position(1)  # the recording has no part position for this one
     deploy_link.finish()
     interact_zone.delete_object()
     bundle_0c6ea3a4.link_deployed()

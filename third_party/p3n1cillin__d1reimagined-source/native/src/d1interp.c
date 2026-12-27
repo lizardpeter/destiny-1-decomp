@@ -9,13 +9,18 @@
 //         FRAME-RATE-INDEPENDENCE-20261006.md (Phases 0, 1 and 2, re-derived for build 56578).
 //
 // Phase 0 (per-frame unit fixes when fixed-clock override 0x18DCAA4 == 0):
-//   camera director  0x8EFAB0 (sole F11 caller 0x4CCA7C): gated to simulation ticks with
-//                    dt = h * ticks_advanced (and wall-time fallback while paused/loading).
+//   camera director  0x4CCA40 (sole F11 caller 0x74D1CF; runs both director_update 0x8E3290 and
+//                    observer_update 0x8EFAB0 with get_h() saved at 0x4CCA60): gated to simulation
+//                    ticks with dt = h * ticks_advanced (and wall-time fallback while paused/loading)
+//                    so c_following_camera's spring filters and observer_update advance 1:1 on ticks.
 //   cam vis clear    0x74D3D4 (sole caller of 0x8EF570, memset(cam+0x550, 0, 0x218)): deferred
-//                    until 0x8EFAB0 actually runs so zero-tick frames preserve first-person mode,
+//                    until 0x4CCA40 actually runs so zero-tick frames preserve first-person mode,
 //                    FOV, and the local-player visibility filter block.
-//   cloth            0x7F2585 / 0x7F258F -> 0x7F2597: replaces constant 1/30 s with the frame's
-//                    own time share from the published frame record (+0x08).
+//   cloth            0x7F2C39 + 0x7F24D0 / 0x7F2585 / 0x7F258F / 0x7F2767 / 0x84D84F / 0x84D8B3 /
+//                    0x84D923: nulls the active-branch m_userData (&0.0333f) at 0x7F2C39 so MT
+//                    dispatch (0x84DFA0) preserves job->m_timeStep (keeping 0x7F2C50's 0.0f freeze),
+//                    gates Havok Cloth + transferMotion to 30 Hz sim ticks, and interpolates each
+//                    type-4 hclBuffer (48 B/vert world-space pos/nrm/tan) by the packet's (tick, alpha).
 //   F10 fades/ages   0x7CE920, 0x7D8C30, 0x873F50: passes fixed tick h instead of frame elapsed.
 //   UI ms clock      0x94CE62 / 0x94CE6C -> 0x94CE7D: carries sub-millisecond fractional remainder.
 //
@@ -47,9 +52,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __linux__
+#include <errno.h>
+#include <limits.h>
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <x86intrin.h>
+#endif
 
 #include "d1.h"
 #include "d1preview.h"
+#include "d1rules.h"
+#include "settings.h"
+#include "ui.h"
+#include "trampoline.h"
 
 #define EB 0x400000ull
 
@@ -87,18 +104,20 @@ typedef struct {
 } InterpRegs;
 
 enum HandlerId {
-    H_DIRECTOR, H_CAM_VIS_CLEAR, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
-    H_VIEW_BEFORE, H_VIEW_AFTER, H_VIEW_FP, H_GETTER_BEFORE, H_GETTER_AFTER,
+    H_DIRECTOR, H_DIRECTOR_DT, H_CAM_VIS_CLEAR, H_FADE0, H_FADE1, H_FADE2, H_UI_GAME, H_UI_WALL, H_CLOTH,
+    H_CLOTH_BEGIN, H_CLOTH_XFER, H_CLOTH_PRESTEP, H_CLOTH_OP, H_CLOTH_POSTSTEP,
+    H_VIEW_BEFORE, H_VIEW_AFTER, H_X2_VIEW_BEFORE, H_X2_VIEW_AFTER, H_VIEW_FP, H_GETTER_BEFORE, H_GETTER_AFTER,
     H_FOV_BEFORE, H_FOV_AFTER, H_VIS_BEFORE, H_VIS_AFTER,
     H_TIME_BEFORE, H_TIME_AFTER, H_DIRCALL_BEFORE, H_DIRCALL_AFTER,
     H_POSE_OWNER, H_PREP_SKIN_BEFORE, H_PREP_SKIN_AFTER,
     H_PREP_TWIN_BEFORE, H_PREP_TWIN_AFTER,
     H_RIGID_BEFORE, H_RIGID_AFTER, H_RIGID_BLEND,
     H_PREVIEW_BEFORE, H_PREVIEW_AFTER, H_LAYER_BEFORE, H_LAYER_AFTER,
-    H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER
+    H_PACKET_NEW, H_PACKET_NEW_AFTER, H_WORLD_FLIP, H_WORLD_FLIP_AFTER, H_QUEUE_RECORD, H_EMITTER, H_CLOTH_TICK,
+    H_X5_END, H_X6, H_Y6_END, H_DEQUEUE, H_READY
 };
 
-enum SiteKind { K_ENTRY, K_ENTRY_SKIP, K_MID, K_WRAP };
+enum SiteKind { K_ENTRY, K_ENTRY_SKIP, K_MID, K_WRAP, K_CALL_SKIP };
 enum MidPre { PRE_NONE, PRE_COPY, PRE_POST_COPY, PRE_MOV_R14_FP_VIEW };
 
 typedef struct {
@@ -113,8 +132,9 @@ typedef struct {
 } InterpSite;
 
 static const InterpSite k_sites[] = {
-    {"camera director",   0x8EFAB0, K_ENTRY_SKIP, H_DIRECTOR,         6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, PRE_NONE, 0},
-    {"director call",     0x4CCA7C, K_WRAP,       H_DIRCALL_BEFORE,   5, {0xE8, 0x2F, 0x30, 0x42, 0x00},       PRE_NONE, 0},
+    {"camera director",   0x4CCA40, K_ENTRY_SKIP, H_DIRECTOR,         6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, PRE_NONE, 0},
+    {"director dt",       0x4CCA60, K_MID,        H_DIRECTOR_DT,      5, {0xC5, 0xFA, 0x11, 0x45, 0xBC},       PRE_POST_COPY, 0x4CCA65},
+    {"observer call",     0x4CCA7C, K_WRAP,       H_DIRCALL_BEFORE,   5, {0xE8, 0x2F, 0x30, 0x42, 0x00},       PRE_NONE, 0},
     {"cam vis clear",     0x74D3D4, K_MID,        H_CAM_VIS_CLEAR,    5, {0xE8, 0x97, 0x21, 0x1A, 0x00},       PRE_NONE, 0x74D3D9},
     {"fade/age 0",        0x7CE920, K_ENTRY,      H_FADE0,            6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56}, PRE_NONE, 0},
     {"fade/age 1",        0x7D8C30, K_ENTRY,      H_FADE1,            6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56}, PRE_NONE, 0},
@@ -123,8 +143,10 @@ static const InterpSite k_sites[] = {
     {"UI clock wall",     0x94CE6C, K_MID,        H_UI_WALL,          5, {0xC5, 0xFA, 0x10, 0x45, 0xCC},       PRE_COPY, 0x94CE7D},
     {"cloth dt 0",        0x7F2585, K_MID,        H_CLOTH,            8, {0xC5, 0xFA, 0x10, 0x05, 0x03, 0xE2, 0xE6, 0x00}, PRE_NONE, 0x7F2597},
     {"cloth dt 1",        0x7F258F, K_MID,        H_CLOTH,            8, {0xC5, 0xFA, 0x10, 0x05, 0xF9, 0xE1, 0xE6, 0x00}, PRE_NONE, 0x7F2597},
+    // 0x7EBE7C is the standalone job callback (0x7EBE70); 0x7ECE89 (0x7ECE80, sole
+    // caller 0x8068fb in X2 0x8068b0) is the split-render path view build.
     {"view build 0",      0x7EBE7C, K_WRAP,       H_VIEW_BEFORE,      5, {0xE8, 0x3F, 0x94, 0x02, 0x00},       PRE_NONE, 0},
-    {"view build 1",      0x7ECE89, K_WRAP,       H_VIEW_BEFORE,      5, {0xE8, 0x32, 0x84, 0x02, 0x00},       PRE_NONE, 0},
+    {"view build 1",      0x7ECE89, K_WRAP,       H_X2_VIEW_BEFORE,   5, {0xE8, 0x32, 0x84, 0x02, 0x00},       PRE_NONE, 0},
     {"FP view switch",    0x814ADD, K_MID,        H_VIEW_FP,          7, {0x4C, 0x8D, 0x35, 0x8C, 0xCC, 0xED, 0x01}, PRE_MOV_R14_FP_VIEW, 0x814AE4},
     {"cam getter call",   0x52CE65, K_WRAP,       H_GETTER_BEFORE,    5, {0xE8, 0xA6, 0x7C, 0x3C, 0x00},       PRE_NONE, 0},
     {"cam fov call",      0x52CE46, K_WRAP,       H_FOV_BEFORE,       5, {0xE8, 0x05, 0x79, 0x3C, 0x00},       PRE_NONE, 0},
@@ -138,9 +160,37 @@ static const InterpSite k_sites[] = {
     {"rigid blend",       0x2DDE84, K_MID,        H_RIGID_BLEND,      5, {0xC5, 0xF8, 0x28, 0x55, 0xC0},       PRE_POST_COPY, 0x2DDE89},
 };
 
+enum {
+    INTERP_CORE_SITES = 19,
+    INTERP_SKIN_SITES_END = 21,
+    INTERP_RIGID_SITES_END = 24,
+};
+_Static_assert(INTERP_RIGID_SITES_END == sizeof k_sites / sizeof *k_sites, "k_sites partition mismatch");
+
+// Build 56578: 0x7F2C39 loads &0x15D1548 (0.0333f) into hclClothInstance->m_userData ([r14+0x68])
+// on the active branch, causing 0x84DFA0 (0x84E033..0x84E049) to overwrite job->m_timeStep back
+// to 0.0333f on every MT cloth dispatch. Zeroing eax leaves m_userData NULL so job->m_timeStep is
+// preserved while 0x7F2C50 (&0x15B5AA0 = 0.0f) continues freezing paused/inactive cloth instances.
+enum { VA_CLOTH_MT_DT = 0x7F2C39 };
+static const u8 k_cloth_mt_dt_orig[7]  = {0x48, 0x8D, 0x05, 0x08, 0xE9, 0xDD, 0x00};
+static const u8 k_cloth_mt_dt_patch[7] = {0x31, 0xC0, 0x90, 0x90, 0x90, 0x90, 0x90};
+
 static const InterpSite k_emitter = {
     "particle attachment", 0x868CB8, K_MID, H_EMITTER, 7,
     {0x0F, 0xB7, 0x85, 0x94, 0xFD, 0xFF, 0xFF}, PRE_POST_COPY, 0x868CBF
+};
+
+// Build 56578: true 30 Hz decoupled Havok Cloth + dynamic VB interpolation.
+// cloth_fn (0x7F24D0) runs every render packet while the character rig and collision capsules
+// advance at 30 Hz. Gate transferMotion (0x7F2767) and the MT cloth worker (0x84D710) to 30 Hz
+// sim ticks, and interpolate each type-4 hclBuffer (48 B/vert world-space pos/nrm/tan) by the
+// packet's (tick, alpha) so cloth physics matches retail PS4 and tracks interpolated shoulders.
+static const InterpSite k_cloth_interp_sites[] = {
+    {"cloth begin",    0x7F24D0, K_ENTRY,     H_CLOTH_BEGIN,    6, {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57}, PRE_NONE, 0},
+    {"cloth transfer", 0x7F2767, K_CALL_SKIP, H_CLOTH_XFER,     5, {0xE8, 0x94, 0x06, 0x57, 0x00},       PRE_NONE, 0},
+    {"cloth prestep",  0x84D84F, K_CALL_SKIP, H_CLOTH_PRESTEP,  5, {0xE8, 0x7C, 0x7E, 0x4A, 0x00},       PRE_NONE, 0},
+    {"cloth operator", 0x84D8B3, K_CALL_SKIP, H_CLOTH_OP,       5, {0xE8, 0x98, 0x0E, 0x51, 0x00},       PRE_NONE, 0},
+    {"cloth poststep", 0x84D923, K_CALL_SKIP, H_CLOTH_POSTSTEP, 5, {0xE8, 0xC8, 0x82, 0x4A, 0x00},       PRE_NONE, 0},
 };
 
 static const InterpSite k_pose_owner = {
@@ -156,13 +206,29 @@ static const InterpSite k_preview_copy = {
 static const InterpSite k_layer_select = {
     "UI backdrop", 0x7ECBDC, K_WRAP, H_LAYER_BEFORE, 5, {0xE8, 0xCF, 0x70, 0x04, 0x00}, PRE_NONE, 0
 };
-#if defined(__linux__) && defined(D1_PRESENT_TIMING)
-// Build 56578. Keep timing optional and independent of interpolation.
-static const InterpSite k_input_sites[] = {
+#ifdef __linux__
+// Build 56578. Late-extraction hooks, optional and independent of interpolation.
+static const InterpSite k_flip_sites[] = {
     {"packet publish", 0x7EC4C3, K_WRAP, H_PACKET_NEW, 5, {0xE8, 0x78, 0xE6, 0xFF, 0xFF}, PRE_NONE, 0},
     {"world flip", 0x7EB4A6, K_WRAP, H_WORLD_FLIP, 5, {0xE8, 0xD5, 0x19, 0xFF, 0xFF}, PRE_NONE, 0},
     {"queue record", 0x7DD00C, K_MID, H_QUEUE_RECORD, 8,
      {0x48, 0x89, 0x84, 0xF2, 0xC8, 0x00, 0x00, 0x00}, PRE_POST_COPY, 0x7DD014},
+};
+static const InterpSite k_extract_sites[] = {
+    {"X5 tail",   0x8069E6, K_ENTRY, H_X5_END, 7, {0x48, 0x89, 0xDE, 0x48, 0x83, 0xC4, 0x08}},
+    {"X6 packet", 0x7ECE0B, K_ENTRY, H_X6,     6, {0x48, 0x89, 0xC3, 0x48, 0x85, 0xDB}},
+    {"Y6 tail",   0x7EB536, K_ENTRY, H_Y6_END, 5, {0x48, 0x83, 0xC4, 0x08, 0x5B}},
+};
+// The gate's sleep import call and full predicate, including the label's RIP-relative address.
+static const u8 gate_loop[] = {
+    0xBF,0x2C,0x01,0,0, 0xE8,0xE6,0xE1,0xAC,0,
+    0x49,0x8B,0x1E, 0x8B,0x83,0xBC,0,0,0, 0x48,0x8D,0x0D,0x66,0x76,0xF0,0x01,
+    0x48,0x8B,0x49,0x20, 0x8B,0x09, 0x39,0xC1, 0x79,0x0C,
+    0xE8,0x77,0xE6,0x91,0xFF, 0x84,0xC0, 0x75,0xDD, 0xEB,0xD1
+};
+static const InterpSite k_gate_sites[] = {
+    {"queue head",   0x7DD1AD, K_ENTRY, H_DEQUEUE, 6, {0xFF, 0x80, 0xCC, 0x02, 0, 0}},
+    {"submit ready", 0x7DD1F0, K_ENTRY, H_READY,   6, {0x41, 0x80, 0x7C, 0x24, 0x28, 0}},
 };
 #endif
 static __thread int tl_preview_copy;
@@ -172,13 +238,24 @@ static int g_late_latch_on;
 static int g_serial_ok;
 static int g_dir_exit_ok;
 static int g_phase2_fp_ok;
+static int g_cloth_interp_ok;
 
 // Counters (relaxed atomics, logged every 10 s)
 static u64 c_frames, c_due[4], c_cam_blends, c_cam_snaps, c_cam_served, c_cam_late;
 static u64 c_order[3], c_order_held;
 static u64 c_skin_blends, c_skin_snaps, c_pose_misses, c_fp_calls, c_fp_blends, c_fp_snaps;
 static u64 c_rigid_blends, c_rigid_snaps, c_emitter_samples, c_emitter_blends;
+static u64 c_cloth_steps, c_cloth_interps, c_cloth_snaps;
 static u64 g_report_last_ns;
+static int g_mouse_refresh;
+static u64 c_mouse_checks, c_mouse_changed, c_mouse_fallback;
+#ifdef __linux__
+static int g_late_extract;
+static u64 c_extract_waits, c_extract_ns, c_extract_ready;
+static u64 c_extract_matched, c_extract_late, c_extract_holds, c_extract_hold_ns;
+static u64 c_extract_skip_inactive, c_extract_skip_gate, c_extract_skip_lock;
+static u64 c_extract_skip_x6, c_extract_skip_pkt, c_extract_skip_prod, c_extract_skip_hist;
+#endif
 
 static u64 now_ns(void) {
     struct timespec ts;
@@ -238,7 +315,7 @@ static int frame_serial(u32* out) {
 }
 
 static void set_xmm0(float* x, float v) {
-    memset(x, 0, 16);
+    memset(x, 0, 32);
     x[0] = v;
 }
 
@@ -255,12 +332,45 @@ static void maybe_report(u64 now) {
     u64 sb = cnt_take(&c_skin_blends), ss = cnt_take(&c_skin_snaps);
     u64 fc = cnt_take(&c_fp_calls), fb = cnt_take(&c_fp_blends), fs = cnt_take(&c_fp_snaps);
     u64 rb = cnt_take(&c_rigid_blends), rs = cnt_take(&c_rigid_snaps);
-    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples",
+    u64 cl_s = cnt_take(&c_cloth_steps), cl_i = cnt_take(&c_cloth_interps), cl_n = cnt_take(&c_cloth_snaps);
+    d1_log("[interp] %.1f s: %lu frames (due 0/1/2/3+: %lu/%lu/%lu/%lu) | cam %lu blends %lu served %lu late %lu snaps (order %lu/%lu/%lu held %lu) | skin %lu/%lu fp %lu/%lu/%lu rigid %lu/%lu | cloth %lu/%lu/%lu | pose misses %lu | moving emitter blends %lu/%lu samples",
            (double)(now - last) * 1e-9, (unsigned long)fr, (unsigned long)d0, (unsigned long)d1, (unsigned long)d2,
            (unsigned long)d3, (unsigned long)cb, (unsigned long)cv, (unsigned long)cl, (unsigned long)cs, (unsigned long)o0,
            (unsigned long)o1, (unsigned long)o2, (unsigned long)oh, (unsigned long)sb, (unsigned long)ss,
-           (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs, (unsigned long)cnt_take(&c_pose_misses),
+           (unsigned long)fc, (unsigned long)fb, (unsigned long)fs, (unsigned long)rb, (unsigned long)rs,
+           (unsigned long)cl_s, (unsigned long)cl_i, (unsigned long)cl_n,
+           (unsigned long)cnt_take(&c_pose_misses),
            (unsigned long)cnt_take(&c_emitter_blends), (unsigned long)cnt_take(&c_emitter_samples));
+    if (g_mouse_refresh) {
+        u64 checks = cnt_take(&c_mouse_checks);
+        u64 changed = cnt_take(&c_mouse_changed);
+        u64 fallback = cnt_take(&c_mouse_fallback);
+        if (checks)
+            d1_log("[mouse-refresh] %lu/%lu capped view predictions changed, %lu fell back to initial sample",
+                   (unsigned long)changed, (unsigned long)checks, (unsigned long)fallback);
+    }
+#ifdef __linux__
+    if (g_late_extract) {
+        u64 waits = cnt_take(&c_extract_waits), ns = cnt_take(&c_extract_ns);
+        d1_log("[extract] %lu/%lu views deferred, %.3f ms mean per wait, %lu woke on prior ready",
+               (unsigned long)waits, (unsigned long)fr, waits ? ns / 1e6 / waits : 0.0,
+               (unsigned long)cnt_take(&c_extract_ready));
+        if (g_late_extract == 2) {
+            u64 holds = cnt_take(&c_extract_holds), hold_ns = cnt_take(&c_extract_hold_ns);
+            d1_log("[extract] %lu matched next counter, %lu held after ready (%.3f ms mean), %lu used reserve",
+                   (unsigned long)cnt_take(&c_extract_matched), (unsigned long)holds,
+                   holds ? hold_ns / 1e6 / holds : 0.0, (unsigned long)cnt_take(&c_extract_late));
+            u64 si = cnt_take(&c_extract_skip_inactive), sg = cnt_take(&c_extract_skip_gate);
+            u64 sl = cnt_take(&c_extract_skip_lock), sx = cnt_take(&c_extract_skip_x6);
+            u64 sp = cnt_take(&c_extract_skip_pkt), sr = cnt_take(&c_extract_skip_prod);
+            u64 sh = cnt_take(&c_extract_skip_hist);
+            if (si || sg || sl || sx || sp || sr || sh)
+                d1_log("[extract] skips: inactive=%lu in_gate=%lu lock=%lu x6=%lu pkt=%lu prod=%lu hist=%lu",
+                       (unsigned long)si, (unsigned long)sg, (unsigned long)sl, (unsigned long)sx,
+                       (unsigned long)sp, (unsigned long)sr, (unsigned long)sh);
+        }
+    }
+#endif
 }
 
 // ------------------------------------------------------------------------------------------
@@ -364,29 +474,27 @@ static void flush_cam_vis_clear(void) {
     if (cam) memset((void*)(cam + CAM_VIS_OFF), 0, CAM_VIS_LEN);
 }
 
-static int on_director(float* x) {
-    u32 ticks = 0;
-    float h = tick_h(&ticks);
-    u64 now = now_ns();
-    maybe_report(now);
-    if (!gptr_fast(VA_GAME_TIME_PTR, 0x10)) { flush_cam_vis_clear(); return 0; }
+static __thread int tl_dir_dt_override;
+static __thread float tl_dir_dt;
+
+static int on_director_step(u32 ticks, float h, int paused, u64 now) {
+    tl_dir_dt_override = 0;
     if (!g_dir_seen) {
         g_dir_seen = 1;
         g_dir_last_tick = ticks;
         g_dir_last_wall_ns = g_tick_advance_ns = now;
         queue_dir_run(1, 1, ticks);
-        flush_cam_vis_clear();
         return 0;
     }
     s32 delta = (s32)(ticks - g_dir_last_tick);
     if (delta == 0) {
         u64 stall_after = (u64)(3.0 * (double)h * 1e9);
-        if (!guest_paused() && now - g_tick_advance_ns < stall_after) return 1;  // skip on zero-tick frame; keep cam+0x550..0x768 intact
+        if (!paused && now - g_tick_advance_ns < stall_after) return 1;  // skip on zero-tick frame; keep cam+0x550..0x768 intact
         u64 gap = clamp_wall_gap(now - g_dir_last_wall_ns);
         g_dir_last_wall_ns = now;
         __atomic_store_n(&g_dir_stalled, 1, __ATOMIC_RELEASE);
-        set_xmm0(x, (float)((double)gap * 1e-9));
-        flush_cam_vis_clear();
+        tl_dir_dt = (float)((double)gap * 1e-9);
+        tl_dir_dt_override = 1;
         return 0;
     }
     g_tick_advance_ns = now;
@@ -396,10 +504,31 @@ static int on_director(float* x) {
     if (delta < 0 || delta > 2) { span = 1; snap = 1; }
     g_dir_last_tick = ticks;
     g_dir_last_wall_ns = now;
-    set_xmm0(x, h * (float)span);
+    tl_dir_dt = h * (float)span;
+    tl_dir_dt_override = 1;
     queue_dir_run(span, snap, ticks);
+    return 0;
+}
+
+static int on_director(void) {
+    d1_tele_tick();
+    u32 ticks = 0;
+    float h = tick_h(&ticks);
+    u64 now = now_ns();
+    maybe_report(now);
+    tl_dir_dt_override = 0;
+    if (!gptr_fast(VA_GAME_TIME_PTR, 0x10)) { flush_cam_vis_clear(); return 0; }
+    if (on_director_step(ticks, h, guest_paused(), now)) return 1;
     flush_cam_vis_clear();
     return 0;
+}
+
+// 56578: 0x4CCA5B calls get_h() and 0x4CCA60 stores xmm0 to [rbp-0x44] before
+// passing the same dt to both director_update (0x8E3290) and observer_update (0x8EFAB0).
+static void on_director_dt(float* x) {
+    if (!tl_dir_dt_override) return;
+    tl_dir_dt_override = 0;
+    set_xmm0(x, tl_dir_dt);
 }
 
 // ------------------------------------------------------------------------------------------
@@ -422,8 +551,8 @@ static void on_ui_clock(InterpRegs* r, float* x, int path) {
 typedef struct { float inv_live[4], view[4]; } FpFrame;
 
 // Per-packet frame timing stash: binds each render packet (r->rdi in on_view_before) to its
-// exact cloth share, simulation tick count, and interpolation alpha so pipelined prepare jobs
-// always blend on the exact same (tick, alpha) as the camera that built the packet.
+// simulation tick count and interpolation alpha so pipelined prepare and cloth jobs always
+// blend on the exact same (tick, alpha) as the camera that built the packet.
 typedef struct {
     u64 packet;
     u32 accepted_bits, share_bits;
@@ -506,9 +635,377 @@ static int pose_sample(u64 packet, u32 slot, PoseSample* out, FpFrame* fp) {
     return __atomic_load_n(&s->packet, __ATOMIC_ACQUIRE) == packet;
 }
 
-static void on_cloth(InterpRegs* r, float* x) {
-    u64 packet = r->rdx;
-    if (!packet || !d1_mem_valid(packet + PKT_ACCEPTED, 4)) return;
+// Build 56578: true 30 Hz decoupled Havok Cloth + dynamic GPU VB interpolation.
+// cloth_fn (0x7F24D0) -> MT workers (0x84D710) -> cloth_finish (0x7F3290) is strictly serialized
+// per packet by the single global dynamic VB map (0x848FA0 -> 0x270A368). On 30 Hz sim ticks we
+// step Havok Cloth once with dt = span * h (matching retail PS4), snapshot every type-4 hclBuffer
+// (48 B/vert: world-space float4 pos, normal, tangent), and blend (prev, cur) by the packet's
+// (tick, alpha). On due == 0 render frames we skip transferMotion + Havok operators completely
+// and stream the interpolated vertices directly into the newly allocated VB slice.
+enum {
+    CLOTH_MAX_BUFS   = 256,
+    CLOTH_MAX_VERTS  = 16384,
+    CLOTH_VERT_BYTES = 48,
+    CLOTH_VERT_FLTS  = 12,
+    CLOTH_POOL_MAX   = 64 << 20,  // bytes of vertex copies; an instance that finds no room steps every frame
+    CLOTH_OK         = 1024,
+};
+
+typedef struct {
+    u32 tick_now;
+    float alpha;
+    float step_dt;
+    float share;  // main's time share of this packet, for an instance that steps every frame
+    u8 should_step;
+    u8 blend_ok;
+    u8 snap_all;
+    u32 frame_seq;
+} ClothFrameState;
+
+typedef struct {
+    u8 lock;
+    u8 valid;
+    u8 quarantine;
+    u64 buf_key;
+    u64 inst_key;
+    u32 last_tick;
+    u32 prev_tick;
+    u32 last_used_seq;
+    u32 count;
+    u32 cap;
+    float* prev_vb;
+    float* cur_vb;
+} ClothBufSlot;
+
+typedef struct {
+    u64 buf;
+    u64 data;
+    u32 count;
+} ClothBufDesc;
+
+static ClothFrameState g_cloth_frame;
+static int g_cloth_seen;
+static u32 g_cloth_last_tick;
+static u32 g_cloth_frame_seq;
+static u8 g_cloth_pool_lock;
+static ClothBufSlot g_cloth_slots[CLOTH_MAX_BUFS];
+static __thread int tl_cloth_skip;
+static size_t g_cloth_bytes;
+// Instances whose last step was captured whole. Only these may miss a transfer or a step: any other (new, no type-4
+// buffer, a layout not read, no room) runs as on main. An entry taken over by another instance only means that.
+static u64 g_cloth_ok[CLOTH_OK];
+static u64* cloth_ok_at(u64 inst) { return &g_cloth_ok[(inst * 0x9E3779B97F4A7C15ull) >> 54]; }
+static int cloth_ok(u64 inst) { return inst && __atomic_load_n(cloth_ok_at(inst), __ATOMIC_ACQUIRE) == inst; }
+
+static void cloth_spin_lock(u8* lk) {
+    while (__atomic_exchange_n(lk, 1, __ATOMIC_ACQUIRE)) __builtin_ia32_pause();
+}
+static void cloth_spin_unlock(u8* lk) { __atomic_store_n(lk, 0, __ATOMIC_RELEASE); }
+
+static ClothFrameState cloth_frame_decide(u32 tick_now, float alpha, float h, float pkt_dt,
+                                          int stalled, int* seen, u32* last_tick) {
+    if (!(h > 0.0f) || h > 0.1f) h = 1.0f / 30.0f;
+    if (!(pkt_dt >= 0.0f)) pkt_dt = 0.0f;
+    if (pkt_dt > 0.1f) pkt_dt = 0.1f;
+    if (!(alpha >= 0.0f)) alpha = 0.0f;
+    if (alpha > 1.0f) alpha = 1.0f;
+    ClothFrameState st = {.tick_now = tick_now, .alpha = alpha};
+    if (stalled) {
+        *seen = 0;
+        st.should_step = 1;
+        st.step_dt = pkt_dt;
+        st.blend_ok = 0;
+        st.snap_all = 1;
+        return st;
+    }
+    if (!*seen) {
+        *seen = 1;
+        *last_tick = tick_now;
+        st.should_step = 1;
+        st.step_dt = h;
+        st.blend_ok = 0;
+        st.snap_all = 1;
+        return st;
+    }
+    s32 dtick = (s32)(tick_now - *last_tick);
+    if (dtick == 0) {
+        st.should_step = 0;
+        st.step_dt = h;  // fallback dt if a brand-new instance needs its initial step on due == 0
+        st.blend_ok = 1;
+        st.snap_all = 0;
+        return st;
+    }
+    int jumped = (dtick < 0 || dtick > 3);
+    u32 span = jumped ? 1u : (u32)dtick;
+    float dt = h * (float)span;
+    if (dt > 0.1f) dt = 0.1f;
+    *last_tick = tick_now;
+    st.should_step = 1;
+    st.step_dt = dt;
+    st.blend_ok = jumped ? 0 : 1;
+    st.snap_all = jumped ? 1 : 0;
+    return st;
+}
+
+static void cloth_blend_verts(float* dst, const float* a, const float* b, u32 count, float t) {
+    float s = 1.0f - t;
+    for (u32 i = 0; i < count; i++, dst += CLOTH_VERT_FLTS, a += CLOTH_VERT_FLTS, b += CLOTH_VERT_FLTS) {
+        dst[0] = a[0] * s + b[0] * t;
+        dst[1] = a[1] * s + b[1] * t;
+        dst[2] = a[2] * s + b[2] * t;
+        dst[3] = b[3];
+
+        float nx = a[4] * s + b[4] * t;
+        float ny = a[5] * s + b[5] * t;
+        float nz = a[6] * s + b[6] * t;
+        float n2 = nx * nx + ny * ny + nz * nz;
+        if (n2 > 1e-12f) {
+            float inv = 1.0f / sqrtf(n2);
+            nx *= inv; ny *= inv; nz *= inv;
+        } else {
+            nx = b[4]; ny = b[5]; nz = b[6];
+        }
+        dst[4] = nx; dst[5] = ny; dst[6] = nz; dst[7] = b[7];
+
+        float tx = a[8] * s + b[8] * t;
+        float ty = a[9] * s + b[9] * t;
+        float tz = a[10] * s + b[10] * t;
+        float t2 = tx * tx + ty * ty + tz * tz;
+        if (t2 > 1e-12f) {
+            float inv = 1.0f / sqrtf(t2);
+            tx *= inv; ty *= inv; tz *= inv;
+        } else {
+            tx = b[8]; ty = b[9]; tz = b[10];
+        }
+        dst[8] = tx; dst[9] = ty; dst[10] = tz; dst[11] = b[11];
+    }
+}
+
+static int cloth_pos_jumped(const float* a, const float* b, u32 span) {
+    if (!isfinite(a[0]) || !isfinite(a[1]) || !isfinite(a[2]) ||
+        !isfinite(b[0]) || !isfinite(b[1]) || !isfinite(b[2])) return 1;
+    float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    float lim = 7.5f * (float)(span ? span : 1u);
+    return dx * dx + dy * dy + dz * dz > lim * lim;
+}
+
+static ClothBufSlot* cloth_slot_find(u64 buf_key, u64 inst_key, u32 seq, int create) {
+    cloth_spin_lock(&g_cloth_pool_lock);
+    ClothBufSlot* free_slot = NULL;
+    ClothBufSlot* lru_slot = NULL;
+    for (unsigned i = 0; i < CLOTH_MAX_BUFS; i++) {
+        ClothBufSlot* s = &g_cloth_slots[i];
+        if (s->buf_key == buf_key) {
+            s->last_used_seq = seq;
+            cloth_spin_unlock(&g_cloth_pool_lock);
+            return s;
+        }
+        if (!s->buf_key) {
+            if (!free_slot) free_slot = s;
+        } else if (!__atomic_load_n(&s->lock, __ATOMIC_RELAXED)) {
+            if (!lru_slot || (s32)(s->last_used_seq - lru_slot->last_used_seq) < 0)
+                lru_slot = s;
+        }
+    }
+    if (!create) {
+        cloth_spin_unlock(&g_cloth_pool_lock);
+        return NULL;
+    }
+    ClothBufSlot* dst = free_slot ? free_slot : lru_slot;
+    if (dst) {
+        cloth_spin_lock(&dst->lock);
+        dst->buf_key = buf_key;
+        dst->inst_key = inst_key;
+        dst->valid = 0;
+        dst->quarantine = 0;
+        dst->last_used_seq = seq;
+        cloth_spin_unlock(&dst->lock);
+    }
+    cloth_spin_unlock(&g_cloth_pool_lock);
+    return dst;
+}
+
+static int cloth_slot_ensure_cap(ClothBufSlot* s, u32 count) {
+    u32 need_cap = count < 128 ? 128 : count;
+    float* alloc_prev = NULL;
+    float* alloc_cur = NULL;
+    u32 alloc_cap = 0;
+    for (;;) {
+        cloth_spin_lock(&s->lock);
+        if (count <= s->cap) {
+            cloth_spin_unlock(&s->lock);
+            free(alloc_prev);
+            free(alloc_cur);
+            return 1;
+        }
+        if (alloc_prev && alloc_cur && alloc_cap >= count) {
+            float* old_prev = s->prev_vb;
+            float* old_cur = s->cur_vb;
+            s->prev_vb = alloc_prev;
+            s->cur_vb = alloc_cur;
+            __atomic_add_fetch(&g_cloth_bytes, (size_t)(alloc_cap - s->cap) * 2 * CLOTH_VERT_BYTES, __ATOMIC_RELAXED);
+            s->cap = alloc_cap;
+            s->valid = 0;
+            cloth_spin_unlock(&s->lock);
+            free(old_prev);
+            free(old_cur);
+            return 1;
+        }
+        size_t more = (size_t)(need_cap - s->cap) * 2 * CLOTH_VERT_BYTES;
+        cloth_spin_unlock(&s->lock);
+        free(alloc_prev);
+        free(alloc_cur);
+        if (__atomic_load_n(&g_cloth_bytes, __ATOMIC_RELAXED) + more > CLOTH_POOL_MAX) return 0;
+        alloc_cap = need_cap;
+        size_t bytes = (size_t)alloc_cap * CLOTH_VERT_BYTES;
+        alloc_prev = malloc(bytes);
+        alloc_cur  = malloc(bytes);
+        if (!alloc_prev || !alloc_cur) {
+            free(alloc_prev);
+            free(alloc_cur);
+            return 0;
+        }
+    }
+}
+
+static int cloth_slot_capture(ClothBufSlot* s, u64 inst_key, float* data, u32 count,
+                               const ClothFrameState* cf) {
+    if (!s || !data || !count || count > CLOTH_MAX_VERTS) return 0;
+    if (!cloth_slot_ensure_cap(s, count)) return 0;
+    size_t nbytes = (size_t)count * CLOTH_VERT_BYTES;
+    cloth_spin_lock(&s->lock);
+    s32 dtick = (s32)(cf->tick_now - s->last_tick);
+    if (!s->valid || s->inst_key != inst_key || s->count != count || cf->snap_all) {
+        s->valid = 1;
+        s->quarantine = 0;
+        s->inst_key = inst_key;
+        s->count = count;
+        s->prev_tick = s->last_tick = cf->tick_now;
+        memcpy(s->cur_vb, data, nbytes);
+        memcpy(s->prev_vb, s->cur_vb, nbytes);
+        cnt_add(&c_cloth_snaps, 1);
+        cloth_spin_unlock(&s->lock);
+        return 1;
+    }
+    if (cf->tick_now != s->last_tick) {
+        float* tmp = s->prev_vb;
+        s->prev_vb = s->cur_vb;
+        s->cur_vb = tmp;
+        memcpy(s->cur_vb, data, nbytes);
+        int jumped = (dtick < 0 || dtick > 2) || cloth_pos_jumped(s->prev_vb, s->cur_vb, (u32)dtick);
+        if (jumped) {
+            s->quarantine = 1;
+            s->prev_tick = s->last_tick = cf->tick_now;
+            memcpy(s->prev_vb, s->cur_vb, nbytes);
+            cnt_add(&c_cloth_snaps, 1);
+        } else if (s->quarantine) {
+            s->quarantine = 0;
+            s->prev_tick = s->last_tick = cf->tick_now;
+            memcpy(s->prev_vb, s->cur_vb, nbytes);
+        } else {
+            s->prev_tick = s->last_tick;
+            s->last_tick = cf->tick_now;
+        }
+    } else {
+        // Same sim tick (e.g. brand-new instance forced to step on due == 0)
+        memcpy(s->cur_vb, data, nbytes);
+        memcpy(s->prev_vb, s->cur_vb, nbytes);
+        s->prev_tick = s->last_tick = cf->tick_now;
+    }
+    u32 span = s->last_tick - s->prev_tick;
+    if (cf->blend_ok && span > 0 && span <= 2 && !s->quarantine && cf->alpha < 1.0f) {
+        float t = ((float)span - 1.0f + cf->alpha) / (float)span;
+        if (t >= 0.0f && t < 1.0f)
+            cloth_blend_verts(data, s->prev_vb, s->cur_vb, count, t);
+    }
+    cloth_spin_unlock(&s->lock);
+    return 1;
+}
+
+static int cloth_slot_emit(ClothBufSlot* s, u64 inst_key, float* data, u32 count,
+                           const ClothFrameState* cf) {
+    if (!s || !data || !count || count > CLOTH_MAX_VERTS) return 0;
+    cloth_spin_lock(&s->lock);
+    if (!s->valid || s->inst_key != inst_key || s->count != count || count > s->cap || !s->cur_vb) {
+        cloth_spin_unlock(&s->lock);
+        return 0;
+    }
+    u32 span = s->last_tick - s->prev_tick;
+    if (cf->blend_ok && span > 0 && span <= 2 && !s->quarantine && cf->alpha < 1.0f) {
+        float t = ((float)span - 1.0f + cf->alpha) / (float)span;
+        if (t >= 0.0f && t < 1.0f) {
+            cloth_blend_verts(data, s->prev_vb, s->cur_vb, count, t);
+            cloth_spin_unlock(&s->lock);
+            return 1;
+        }
+    }
+    memcpy(data, s->cur_vb, (size_t)count * CLOTH_VERT_BYTES);
+    cloth_spin_unlock(&s->lock);
+    return 1;
+}
+
+static unsigned cloth_collect_vbs(u64 inst, ClothBufDesc* out, unsigned max_out) {
+    if (!inst || !d1_mem_valid(inst, 0x40)) return 0;
+    u64 cloth_data = 0, buf_insts = 0;
+    s32 state_idx = -1, num_bufs = 0;
+    memcpy(&cloth_data, (const void*)(inst + 0x10), 8);
+    memcpy(&state_idx,  (const void*)(inst + 0x18), 4);
+    memcpy(&buf_insts,  (const void*)(inst + 0x30), 8);
+    memcpy(&num_bufs,   (const void*)(inst + 0x38), 4);
+    if (!cloth_data || !buf_insts || state_idx < 0 || num_bufs <= 0 || num_bufs > 256) return 0;
+    if (!d1_mem_valid(cloth_data, 0x60)) return 0;
+    u64 bdefs_arr = 0, states_arr = 0;
+    memcpy(&bdefs_arr,  (const void*)(cloth_data + 0x28), 8);
+    memcpy(&states_arr, (const void*)(cloth_data + 0x58), 8);
+    if (!bdefs_arr || !states_arr || !d1_mem_valid(states_arr + (u64)state_idx * 8, 8)) return 0;
+    u64 state = 0;
+    memcpy(&state, (const void*)(states_arr + (u64)state_idx * 8), 8);
+    if (!state || !d1_mem_valid(state, 0x38)) return 0;
+    u64 used_bufs = 0;
+    s32 num_used = 0;
+    memcpy(&used_bufs, (const void*)(state + 0x28), 8);
+    memcpy(&num_used,  (const void*)(state + 0x30), 4);
+    if (!used_bufs || num_used <= 0 || num_used > 64) return 0;
+    if (!d1_mem_valid(used_bufs, (u64)num_used * 16)) return 0;
+    if (!d1_mem_valid(bdefs_arr, (u64)num_bufs * 8) ||
+        !d1_mem_valid(buf_insts, (u64)num_bufs * 8)) return 0;
+
+    unsigned found = 0;
+    for (s32 i = 0; i < num_used; i++) {
+        s32 bidx = -1;
+        memcpy(&bidx, (const void*)(used_bufs + (u64)i * 16), 4);
+        if (bidx < 0 || bidx >= num_bufs) return 0;
+        u64 bdef = 0, buf = 0;
+        memcpy(&bdef, (const void*)(bdefs_arr + (u64)bidx * 8), 8);
+        if (!bdef || !d1_mem_valid(bdef, 0x20)) return 0;
+        u32 btype = 0;
+        memcpy(&btype, (const void*)(bdef + 0x18), 4);
+        if (btype != 4) continue;  // type 4 = dynamic GPU output vertex buffer
+        memcpy(&buf, (const void*)(buf_insts + (u64)bidx * 8), 8);
+        if (!buf || !d1_mem_valid(buf, 0x130) || found == max_out) return 0;  // one left out would not be written
+        u64 data = 0;
+        u32 count = 0, n_nrm = 0, n_tan = 0, n_bit = 0, alloc = 0;
+        u8 stride = 0;
+        memcpy(&data,   (const void*)(buf + 0x10), 8);
+        memcpy(&count,  (const void*)(buf + 0x18), 4);
+        memcpy(&stride, (const void*)(buf + 0x1C), 1);
+        memcpy(&n_nrm,  (const void*)(buf + 0x40), 4);
+        memcpy(&n_tan,  (const void*)(buf + 0x58), 4);
+        memcpy(&n_bit,  (const void*)(buf + 0x70), 4);
+        memcpy(&alloc,  (const void*)(buf + 0x120), 4);
+        if (!data || !count || count > CLOTH_MAX_VERTS || stride != CLOTH_VERT_BYTES ||
+            n_nrm != count || n_tan != count || n_bit != 0 ||
+            alloc < count * CLOTH_VERT_BYTES ||
+            !d1_mem_valid(data, (u64)count * CLOTH_VERT_BYTES))
+            return 0;  // unexpected layout: abort interp for this instance
+        out[found++] = (ClothBufDesc){.buf = buf, .data = data, .count = count};
+    }
+    return found;
+}
+
+// The frame's own time share for the packet, as published with it. 0: no packet.
+static int cloth_share(u64 packet, float* out) {
+    if (!packet || !d1_mem_valid(packet + PKT_ACCEPTED, 4)) return 0;
     float accepted = 0.0f;
     memcpy(&accepted, (const void*)(packet + PKT_ACCEPTED), 4);
     u32 bits = 0;
@@ -525,51 +1022,554 @@ static void on_cloth(InterpRegs* r, float* x) {
     }
     if (!(dt >= 0.0f)) dt = 0.0f;
     if (dt > 0.1f) dt = 0.1f;
-    set_xmm0(x, dt);
+    *out = dt;
+    return 1;
+}
+// Both constant loads at 0x7F2585 / 0x7F258F. With cloth interpolation the step is the sim ticks' length.
+static void on_cloth(InterpRegs* r, float* x) {
+    float dt = 0.0f;
+    if (g_cloth_interp_ok) set_xmm0(x, g_cloth_frame.step_dt);
+    else if (cloth_share(r->rdx, &dt)) set_xmm0(x, dt);
+}
+
+static void on_cloth_begin(const InterpRegs* r) {
+    u64 packet = r->rdi;
+    u32 tick_now = 0, seq = 0;
+    float alpha = 1.0f;
+    int have_pkt = packet_serial(packet, &seq);
+    if (have_pkt) {
+        const PktStash* s = &g_pkt_stash[(seq - 1) % PKT_HISTORY];
+        tick_now = __atomic_load_n(&s->tick_now, __ATOMIC_RELAXED);
+        u32 ab = __atomic_load_n(&s->alpha_bits, __ATOMIC_RELAXED);
+        memcpy(&alpha, &ab, 4);
+        if (__atomic_load_n(&s->packet, __ATOMIC_ACQUIRE) != packet) have_pkt = 0;
+    }
+    float h = tick_h(have_pkt ? NULL : &tick_now);
+    int stalled = __atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE) || guest_paused();
+    if (!have_pkt) {
+        const u8* rec = frame_record();
+        alpha = (stalled || !rec[REC_LAST]) ? 1.0f : kept_fraction();
+    }
+    float pkt_dt = 0.0f;
+    if (packet && d1_mem_valid(packet + PKT_ACCEPTED, 4))
+        memcpy(&pkt_dt, (const void*)(packet + PKT_ACCEPTED), 4);
+    ClothFrameState cf = cloth_frame_decide(tick_now, alpha, h, pkt_dt, stalled,
+                                            &g_cloth_seen, &g_cloth_last_tick);
+    cf.frame_seq = ++g_cloth_frame_seq;
+    if (!cloth_share(packet, &cf.share)) cf.share = pkt_dt;
+    g_cloth_frame = cf;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+}
+
+// rdi: the cloth instance, as at the worker's calls
+static int on_cloth_xfer(const InterpRegs* r) {
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return !g_cloth_frame.should_step && cloth_ok(r->rdi);
+}
+
+// The last two steps blended into every type-4 buffer of the instance, instead of a step. 0: not possible.
+static int cloth_emit_all(u64 inst, const ClothFrameState* cf) {
+    ClothBufDesc vbs[16];
+    unsigned n = cloth_collect_vbs(inst, vbs, 16);
+    if (!n) return 0;
+    ClothBufSlot* slots[16];
+    for (unsigned i = 0; i < n; i++) {
+        slots[i] = cloth_slot_find(vbs[i].buf, inst, cf->frame_seq, 0);
+        if (!slots[i]) return 0;
+        cloth_spin_lock(&slots[i]->lock);
+        int ok = slots[i]->valid && slots[i]->inst_key == inst &&
+                 slots[i]->count == vbs[i].count && vbs[i].count <= slots[i]->cap &&
+                 slots[i]->cur_vb != NULL;
+        cloth_spin_unlock(&slots[i]->lock);
+        if (!ok) return 0;
+    }
+    for (unsigned i = 0; i < n; i++) {
+        if (!cloth_slot_emit(slots[i], inst, (float*)vbs[i].data, vbs[i].count, cf))
+            return 0;
+    }
+    // Mirror 0x848320 (type-4 hclBuffer::unlock) since we also skip postStep (0xCF5BF0).
+    for (unsigned i = 0; i < n; i++) {
+        u64 zero = 0;
+        memcpy((void*)(vbs[i].buf + 0x10), &zero, 8);
+        memcpy((void*)(vbs[i].buf + 0x38), &zero, 8);
+        memcpy((void*)(vbs[i].buf + 0x50), &zero, 8);
+        memcpy((void*)(vbs[i].buf + 0x68), &zero, 8);
+    }
+    return 1;
+}
+
+// rsi: the job's m_timeStep
+static int on_cloth_prestep(const InterpRegs* r) {
+    tl_cloth_skip = 0;
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    ClothFrameState cf = g_cloth_frame;
+    int has_dt = r->rsi && d1_mem_valid(r->rsi, 4);
+    if (has_dt) {
+        float job_dt = 0.0f;
+        memcpy(&job_dt, (const void*)r->rsi, 4);
+        if (!(job_dt > 0.0f)) return 0;  // frozen: the stock path handles it
+    }
+    if (cloth_ok(r->rdi)) {
+        if (cf.should_step) return 0;
+        if (cloth_emit_all(r->rdi, &cf)) {
+            tl_cloth_skip = 1;
+            cnt_add(&c_cloth_interps, 1);
+            return 1;
+        }
+    }
+    if (has_dt) memcpy((void*)r->rsi, &cf.share, 4);  // steps this frame: by this frame's share only
+    return 0;
+}
+
+static int on_cloth_poststep(const InterpRegs* r) {
+    if (tl_cloth_skip) {
+        tl_cloth_skip = 0;
+        return 1;
+    }
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    ClothFrameState cf = g_cloth_frame;
+    if (r->rsi && d1_mem_valid(r->rsi, 4)) {
+        float job_dt = 0.0f;
+        memcpy(&job_dt, (const void*)r->rsi, 4);
+        if (!(job_dt > 0.0f)) cf.snap_all = 1;
+    }
+    ClothBufDesc vbs[16];
+    unsigned n = cloth_collect_vbs(r->rdi, vbs, 16);
+    int all = n > 0;
+    for (unsigned i = 0; i < n; i++) {
+        ClothBufSlot* s = cloth_slot_find(vbs[i].buf, r->rdi, cf.frame_seq, 1);
+        all &= cloth_slot_capture(s, r->rdi, (float*)vbs[i].data, vbs[i].count, &cf);
+    }
+    if (all) __atomic_store_n(cloth_ok_at(r->rdi), r->rdi, __ATOMIC_RELEASE);
+    else if (cloth_ok(r->rdi)) __atomic_store_n(cloth_ok_at(r->rdi), 0, __ATOMIC_RELEASE);
+    if (n) cnt_add(&c_cloth_steps, 1);
+    return 0;
+}
+
+
+// Without interpolation (the simulation at the frame rate) the two loads are replaced all the same: the game's
+// own constant (the first load's operand) or the tick length (engine clock *0x26BC880 +0x08) when that is shorter.
+static const InterpSite* cloth_site(void) {
+    const InterpSite* s = k_sites;
+    while (s->id != H_CLOTH) s++;
+    return s;
+}
+static void on_cloth_tick(float* x) {
+    const InterpSite* s = cloth_site();
+    s32 disp;
+    float stock, tick = 0.0f;
+    u64 clock;
+    memcpy(&disp, s->pinned + 4, 4);
+    memcpy(&stock, (const void*)(EB + s->va + s->len + disp), 4);
+    memcpy(&clock, (const void*)(EB + 0x26BC880), 8);
+    if (clock && d1_mem_valid(clock + 8, 4)) memcpy(&tick, (const void*)(clock + 8), 4);
+    set_xmm0(x, d1_cloth_step(stock, tick));
 }
 
 // ------------------------------------------------------------------------------------------
-// Input timing. Extraction, rendering and GNM submit can all run ahead of one
-// another. The two handoffs use exact guest object identities. A miss, reuse
-// or eviction can only lose a sample. Never pair by thread, arrival or age.
-typedef struct { u64 key; InputTiming sample; } InputBinding;
-enum { INPUT_SLOTS = 64 };  // guest submission ring mask at 0x7DD008
-typedef struct { InputBinding entries[INPUT_SLOTS]; unsigned next; } InputBindings;
-static InputBindings g_view_input, g_submit_input;
+// Adaptive late extraction. Extraction, rendering and GNM submit can all run
+// ahead of one another; the handoffs use exact guest object identities.
 static pthread_mutex_t g_input_lock = PTHREAD_MUTEX_INITIALIZER;
-static int g_input_timing;
-static __thread u64 tl_view_packet, tl_late_motion;
-static __thread InputTiming tl_view_input, tl_world_flip;
-static __thread int tl_rebuilding;
+static int g_guest_timing;
+static u64 g_world_y6_end;
+typedef struct { u64 record, begin, end, gnm_ns, packet; } WorldGate;
+static WorldGate g_prior_gate; // under g_input_lock, published with Y6 tail
+static __thread WorldGate tl_world_gate;
+static __thread int tl_in_world_flip;
 
-static InputTiming input_exchange(InputBindings* table, u64 key, InputTiming value) {
-    InputTiming old = {0};
-    if (!key || !g_input_timing) return old;
-    pthread_mutex_lock(&g_input_lock);
-    for (unsigned i = 0; i < INPUT_SLOTS; i++) {
-        InputBinding* entry = &table->entries[i];
-        if (entry->key != key) continue;
-        old = entry->sample;
-        entry->key = 0;
-        break;
-    }
-    if (value.view_ns)
-        table->entries[table->next++ % INPUT_SLOTS] = (InputBinding){key, value};
+enum { EXTRACT_STAGE_X5_END = 1, EXTRACT_STAGE_X6, EXTRACT_STAGE_READY };
+
+#ifdef __linux__
+// 56578: 0x7DCF53 rolls the preceding flip's EOP target into queue+0xBC.
+// 0x7EF417 emits its label write, AFTER the IRQ packet from 0x7DCE94.
+// The IRQ may be early or unrelated. Use it only to recheck the label on
+// the guest thread. Never signal a guest fence, or skip its compare/help.
+enum { GATE_RETURN = 0x7DD1CA, GATE_LABEL = 0x26E4860 };
+static int g_gate_enabled, g_gate_wake;
+static __thread struct {
+    const u64 *queue_slot, *label_slot;
+    u64 record, queue, label;
+    u32 target;
+    u64 sleep_ns;  // slept in the gate's loop, for late extraction
+} tl_gate;
+static _Atomic u32 g_gate_epoch, g_gate_waiters;
+static _Atomic u64 g_gate_addr, g_world_gate_packet;
+
+// One producer is sufficient. Y6 cannot submit the next flip until its
+// gate has consumed the previous one. Ignore late callbacks after reuse.
+// All fields below are protected by g_input_lock.
+static struct {
+    u64 gnm_ns;
+    u64 addr;
+    u32 value;
+} g_producer;
+
+static int gate_producer_matches(void) {
+    return g_prior_gate.gnm_ns && g_prior_gate.gnm_ns == g_producer.gnm_ns &&
+           g_producer.addr == tl_gate.label && g_producer.value == tl_gate.target;
+}
+
+// Optional X2 scheduling for the split render path. X6 waits for the previous
+// Y6, so X2..X5 can overlap that packet's counter wait. Delay only the start
+// of view extraction, before reading the camera, mouse, alpha or pose stash.
+// Keep two complete, consecutive world packets. A single hitch must never
+// create a budget. All state below is protected by g_input_lock.
+typedef struct { u64 ready, service, asleep, work, interval, production; } ExtractSample;
+static struct {
+    u64 building, x2, x5;
+    u64 rendering, x6, work;
+    ExtractSample last, prev;
+    int waiting;
+} g_extract;
+static atomic_uint g_extract_event;  // bumped when the packet being waited for finishes
+// X2 runs on one of the game's job threads. It is never put to sleep: it spins, at most this long per view.
+static u64 g_extract_spin_ns = 2000000;
+
+static int late_extract_mode(const char* env, int supported) {
+    if (!supported || !env || (strcmp(env, "1") && strcmp(env, "2"))) return 0;
+    return *env - '0';
+}
+
+static u64 extract_deadline(u64 packet, u64 now, u64 tick) {
+    ExtractSample a = g_extract.last, b = g_extract.prev;
+    if (!packet || g_extract.building || !g_extract.rendering || packet == g_extract.rendering ||
+        !b.ready || now < g_extract.x6 || g_extract.x6 < a.ready || a.ready <= b.ready ||
+        a.ready - b.ready >= tick || now - a.ready >= tick) return 0;
+    // Reserve the slower recent X2..X5 cost before the earlier predicted
+    // ready point. Never move more time than both guest gates actually slept.
+    u64 service = a.service < b.service ? a.service : b.service;
+    u64 asleep = a.asleep < b.asleep ? a.asleep : b.asleep;
+    u64 work = a.work > b.work ? a.work : b.work;
+    if (g_extract.work > work) work = g_extract.work;
+    u64 elapsed = now - g_extract.x6;
+    if (service <= work || asleep <= work || elapsed >= service - work) return 0;
+    u64 left = service - work - elapsed;
+    return now + (left < asleep ? left : asleep);
+}
+
+// Mode 2 targets the next counter check. Measure from the actual preceding
+// GNM submission, not X6: once the backlog shrinks, X6 itself starts later.
+// Charge X2..X5, any X5..X6 gap not hidden by the prior Y6, and X6..dequeue.
+// Keep a third of the smaller remaining window for scheduling and load changes.
+static u64 extract_slack(u64 tick, u64* interval) {
+    ExtractSample a = g_extract.last, b = g_extract.prev;
+    if (!b.ready || a.ready <= b.ready || a.ready - b.ready >= tick ||
+        !a.interval || !b.interval || a.interval >= tick || b.interval >= tick) return 0;
+    *interval = a.interval < b.interval ? a.interval : b.interval;
+    u64 cost = a.production > b.production ? a.production : b.production;
+    return *interval > cost ? *interval - cost : 0;
+}
+
+enum { EXTRACT_WAIT_READY = 1, EXTRACT_WAIT_HOLD };
+
+// Entered and left with g_input_lock held. The caller keeps the deadline within the view's spin budget.
+static u64 extract_wait_until(u64 deadline, int phase) {
+    u64 now = now_ns();
+    unsigned seen = atomic_load(&g_extract_event);
+    g_extract.waiting = phase;
     pthread_mutex_unlock(&g_input_lock);
-    return old;
+    while (now < deadline && atomic_load(&g_extract_event) == seen) {
+        _mm_pause();
+        now = now_ns();
+    }
+    pthread_mutex_lock(&g_input_lock);
+    g_extract.waiting = 0;
+    return now_ns();
+}
+
+static int late_extract_look(void) {
+    // Exclude the coupled fallback (d1_render_cap() is zero while
+    // d1_rate_current() is non-zero). Decoupled capped frames only defer
+    // when the GPU counter gate actually sleeps; steady cap-bound frames
+    // never sleep in the gate and never wait here.
+    return d1_rate_current() == d1_render_cap() && !d1_ui_open() && d1_mouse_look_active() &&
+           !__atomic_load_n(&g_dir_stalled, __ATOMIC_ACQUIRE);
+}
+
+static u64 extract_overlap(u64 packet, u64 now, u64 tick) {
+    u64 interval, slack = extract_slack(tick, &interval);
+    // One limit for both waits: together they stay within the view's spin budget
+    // and half a simulation step.
+    u64 limit = now + (g_extract_spin_ns < tick / 2 ? g_extract_spin_ns : tick / 2);
+    int gate_blocked = g_extract.rendering && packet != g_extract.rendering &&
+                       atomic_load_explicit(&g_world_gate_packet, memory_order_acquire) == g_extract.rendering;
+    if ((!slack || now < g_extract.last.ready || now - g_extract.last.ready >= tick) && !gate_blocked) {
+        cnt_add(&c_extract_skip_hist, 1);
+        return now;
+    }
+    if (g_extract.rendering) {
+        if (packet == g_extract.rendering) {
+            cnt_add(&c_extract_skip_hist, 1);
+            return now;
+        }
+        u64 deadline = limit;
+        if (!gate_blocked) {
+            u64 prior = g_prior_gate.gnm_ns;
+            if (g_prior_gate.end != g_extract.last.ready ||
+                prior < g_extract.last.ready || prior > g_extract.x6 ||
+                g_extract.x6 > now || g_extract.work >= interval) {
+                cnt_add(&c_extract_skip_hist, 1);
+                return now;
+            }
+            // This is a watchdog, not the sampling target. Allow a slow prior
+            // gate to consume the predicted spare window. Its actual READY
+            // wakes us immediately and determines the second deadline.
+            u64 pred = prior + interval + slack;
+            if (pred < deadline) deadline = pred;
+        }
+        if (now >= deadline) return now;
+        now = extract_wait_until(deadline, EXTRACT_WAIT_READY);
+        if (g_extract.rendering) {
+            // A blocked helper or a workload change can miss the first
+            // deadline. Require fresh history before trying another wait.
+            g_extract.last = g_extract.prev = (ExtractSample){0};
+            return now;
+        }
+        if (g_extract.building != packet || !late_extract_look()) return now;
+        // The preceding READY hook has published a new sample, or reset
+        // history. An IRQ, timeout or unrelated flip cannot authorize a hold.
+        slack = extract_slack(tick, &interval);
+        if (!slack) return now;
+    }
+    u64 latest = g_extract.last.ready + slack;
+    u64 deadline = latest - slack / 3;
+    if (deadline > limit) deadline = limit;
+    if (now >= deadline) return now;
+    u64 end = extract_wait_until(deadline, EXTRACT_WAIT_HOLD);
+    cnt_add(&c_extract_holds, 1);
+    cnt_add(&c_extract_hold_ns, end - now);
+    if (end >= latest) {
+        cnt_add(&c_extract_late, 1);
+        g_extract.last = g_extract.prev = (ExtractSample){0};
+    }
+    return end;
+}
+
+static void extract_begin(u64 packet, u64 tick) {
+    // The guest can run helper jobs recursively inside the gate itself.
+    // Never park one of those, but still track X2..X5 timing when an active
+    // frame runs as a helper job so it does not wipe prior gate history at X6.
+    int in_gate = tl_in_world_flip || tl_gate.record || tl_gate.label;
+    int track = packet && late_extract_look();
+    if (!track) {
+        if (g_late_extract == 2) cnt_add(&c_extract_skip_inactive, 1);
+    } else if (in_gate) {
+        if (g_late_extract == 2) cnt_add(&c_extract_skip_gate, 1);
+    }
+    if (pthread_mutex_trylock(&g_input_lock)) {
+        if (track && g_late_extract == 2) cnt_add(&c_extract_skip_lock, 1);
+        return;
+    }
+    if (g_extract.waiting) {
+        if (track && g_late_extract == 2) cnt_add(&c_extract_skip_lock, 1);
+        pthread_mutex_unlock(&g_input_lock);
+        return;
+    }
+    u64 now = now_ns();
+    int can_wait = track && !in_gate;
+    int overlap = can_wait && g_late_extract == 2 && !g_extract.building;
+    u64 deadline = can_wait && g_late_extract == 1 ? extract_deadline(packet, now, tick) : 0;
+    g_extract.building = track ? packet : 0;
+    g_extract.x2 = g_extract.x5 = 0;
+    u64 end = now;
+    if (overlap) end = extract_overlap(packet, now, tick);
+    else if (deadline)
+        end = extract_wait_until(deadline < now + g_extract_spin_ns ? deadline : now + g_extract_spin_ns,
+                                 EXTRACT_WAIT_READY);
+    if (end > now) {
+        cnt_add(&c_extract_waits, 1);
+        cnt_add(&c_extract_ns, end - now);
+    }
+    g_extract.x2 = end;
+    pthread_mutex_unlock(&g_input_lock);
+}
+
+static void extract_finish(u64 packet, u64 ready, u64 asleep) {
+    u64 active = g_extract.rendering;
+    if (active && atomic_load_explicit(&g_world_gate_packet, memory_order_relaxed) == active)
+        atomic_store_explicit(&g_world_gate_packet, 0, memory_order_release);
+    int matched = packet && packet == active && ready > g_extract.x6;
+    if (matched && asleep && asleep <= ready - g_extract.x6) {
+        g_extract.prev = g_extract.last;
+        g_extract.last = (ExtractSample){ready, ready - g_extract.x6, asleep, g_extract.work};
+    } else {
+        g_extract.prev = g_extract.last = (ExtractSample){0};
+    }
+    g_extract.rendering = 0;
+    if (g_extract.waiting) {
+        if (matched && g_extract.waiting == EXTRACT_WAIT_READY) cnt_add(&c_extract_ready, 1);
+        atomic_fetch_add(&g_extract_event, 1);
+    }
+}
+
+static void extract_mark(u64 key, unsigned stage, u64 now) {
+    if (stage == EXTRACT_STAGE_X5_END && key == g_extract.building) {
+        g_extract.x5 = now;
+    } else if (stage == EXTRACT_STAGE_X6) {
+        int valid = key == g_extract.building && g_extract.x2 && g_extract.x5 > g_extract.x2 && now >= g_extract.x5;
+        if (g_extract.rendering || !valid) {
+            if (g_late_extract == 2 && (g_extract.rendering || g_extract.building))
+                cnt_add(&c_extract_skip_x6, 1);
+            extract_finish(0, 0, 0);
+        }
+        if (valid) {
+            g_extract.rendering = key;
+            g_extract.x6 = now;
+            g_extract.work = g_extract.x5 - g_extract.x2;
+            if (g_late_extract == 2 && g_world_y6_end && g_world_y6_end <= now) {
+                u64 start = g_world_y6_end > g_extract.x5 ? g_world_y6_end : g_extract.x5;
+                g_extract.work += now - start;
+            }
+        }
+        g_extract.building = 0;
+    } else if (stage == EXTRACT_STAGE_READY && tl_in_world_flip && tl_world_gate.end &&
+               tl_gate.record == tl_world_gate.record && key == tl_gate.record + 0x30) {
+        extract_finish(tl_world_gate.packet, tl_world_gate.end, tl_gate.sleep_ns);
+        if (g_late_extract == 2) {
+            if (!g_extract.last.ready) {
+                cnt_add(&c_extract_skip_pkt, 1);
+            } else if (gate_producer_matches() &&
+                       g_prior_gate.gnm_ns <= g_extract.x6 && g_extract.x6 <= tl_world_gate.begin &&
+                       tl_world_gate.begin < tl_world_gate.end &&
+                       tl_gate.sleep_ns <= tl_world_gate.end - tl_world_gate.begin) {
+                g_extract.last.interval = tl_world_gate.end - g_prior_gate.gnm_ns;
+                g_extract.last.production = g_extract.work + (tl_world_gate.begin - g_extract.x6);
+                cnt_add(&c_extract_matched, 1);
+            } else {
+                cnt_add(&c_extract_skip_prod, 1);
+            }
+        }
+    }
+}
+
+void d1_submit_eop(u64 gnm_ns, u64 addr, u32 value) {
+    if (!gnm_ns || !addr || addr != atomic_load_explicit(&g_gate_addr, memory_order_relaxed)) return;
+    pthread_mutex_lock(&g_input_lock);
+    if (gnm_ns == g_producer.gnm_ns) {
+        // A flip may contain earlier writes to this same counter. The
+        // final value must match the following dequeue's exact target.
+        g_producer.addr = addr;
+        g_producer.value = value;
+    }
+    pthread_mutex_unlock(&g_input_lock);
+}
+
+void d1_submit_irq(void) {
+    if (!atomic_load(&g_gate_waiters)) return;
+    atomic_fetch_add(&g_gate_epoch, 1);
+    syscall(SYS_futex, &g_gate_epoch, FUTEX_WAKE_PRIVATE, INT_MAX, NULL, NULL, 0);
+}
+
+// A host futex, never guest memory. Register before the label check, so an
+// IRQ racing with entry either changes the epoch or wakes the waiter. Keep
+// one absolute deadline across spurious wakes and the guest's wrap semantics
+// (cmp ecx,eax; jns). No helper jobs are polled or timed from here.
+static void gate_wait(u64 deadline) {
+    struct timespec until = {(time_t)(deadline / 1000000000), (long)(deadline % 1000000000)};
+    atomic_fetch_add(&g_gate_waiters, 1);
+    for (;;) {
+        u32 epoch = atomic_load(&g_gate_epoch);
+        // A job may have changed the queue or its target. Let the original
+        // guest loop refresh both rather than polling a stale snapshot.
+        if (__atomic_load_n(tl_gate.label_slot, __ATOMIC_ACQUIRE) != tl_gate.label ||
+            __atomic_load_n(tl_gate.queue_slot, __ATOMIC_ACQUIRE) != tl_gate.queue ||
+            __atomic_load_n((const u32*)(tl_gate.queue + 0xBC), __ATOMIC_ACQUIRE) != tl_gate.target) {
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+            break;
+        }
+        u32 value = __atomic_load_n((const u32*)tl_gate.label, __ATOMIC_ACQUIRE);
+        if (value - tl_gate.target < 0x80000000u) break;
+        if (tl_in_world_flip && tl_world_gate.packet && tl_gate.record == tl_world_gate.record)
+            atomic_store_explicit(&g_world_gate_packet, tl_world_gate.packet, memory_order_release);
+        if (syscall(SYS_futex, &g_gate_epoch, FUTEX_WAIT_BITSET_PRIVATE, epoch,
+                    &until, NULL, FUTEX_BITSET_MATCH_ANY) && errno != EAGAIN) {
+            if (errno != ETIMEDOUT && errno != EINTR)
+                clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL);
+            break;
+        }
+    }
+    atomic_fetch_sub(&g_gate_waiters, 1);
+}
+
+static int submit_sleep_run(u32 us) {
+    if (!tl_gate.label) return 0;
+    u64 start = now_ns(), deadline = start + (u64)us * 1000;
+    if (g_gate_wake) {
+        gate_wait(deadline);
+    } else {
+        if (tl_in_world_flip && tl_world_gate.packet && tl_gate.record == tl_world_gate.record)
+            atomic_store_explicit(&g_world_gate_packet, tl_world_gate.packet, memory_order_release);
+        nanosleep(&(struct timespec){(time_t)(us / 1000000), (long)(us % 1000000) * 1000}, NULL);
+    }
+    tl_gate.sleep_ns += now_ns() - start;
+    return 1;
+}
+
+static void gate_begin(u64 record, const u64* queue_slot, const u64* label_slot) {
+    memset(&tl_gate, 0, sizeof tl_gate);
+    u64 queue = __atomic_load_n(queue_slot, __ATOMIC_ACQUIRE);
+    u64 label = __atomic_load_n(label_slot, __ATOMIC_ACQUIRE);
+    if (!queue || !label || (label & 3) || !d1_mem_valid(label, 4)) return;
+    tl_gate.queue_slot = queue_slot;
+    tl_gate.label_slot = label_slot;
+    tl_gate.queue = queue;
+    tl_gate.record = record;
+    tl_gate.label = label;
+    tl_gate.target = __atomic_load_n((const u32*)(queue + 0xBC), __ATOMIC_ACQUIRE);
+    if (g_guest_timing) atomic_store_explicit(&g_gate_addr, label, memory_order_relaxed);
+}
+#endif
+
+// A packet about to be reused no longer stands for the frame being waited for.
+static void input_packet_new(u64 packet) {
+#ifdef __linux__
+    if (!packet || !g_guest_timing) return;
+    pthread_mutex_lock(&g_input_lock);
+    if (packet == atomic_load_explicit(&g_world_gate_packet, memory_order_relaxed))
+        atomic_store_explicit(&g_world_gate_packet, 0, memory_order_release);
+    if (g_late_extract && (packet == g_extract.building || packet == g_extract.rendering)) {
+        if (packet == g_extract.building) g_extract.building = 0;
+        extract_finish(0, 0, 0);
+    }
+    pthread_mutex_unlock(&g_input_lock);
+#else
+    (void)packet;
+#endif
+}
+
+static void input_mark(u64 key, unsigned stage) {
+    if (!key || !g_guest_timing) return;
+#ifdef __linux__
+    pthread_mutex_lock(&g_input_lock);
+    if (g_late_extract) extract_mark(key, stage, now_ns());
+    pthread_mutex_unlock(&g_input_lock);
+#else
+    (void)stage;
+#endif
+}
+
+static u64 render_packet(void) {
+    return __atomic_load_n((const u64*)(EB + VA_RENDER_PACKET), __ATOMIC_ACQUIRE);
 }
 
 // 0x7DCEC0 publishes RAX into the guest queue before incrementing its tail.
 // Only the flip path sets r14d. The consumer at 0x7DD183 loads that record
 // into r12 and passes &record->dcb[0] (0x7DD40A) to SubmitAndFlip (0x7DD43E).
 static void input_queue_record(u64 record, u32 flip) {
-    if (!flip || !record) return;
-    input_exchange(&g_submit_input, record + 0x30, tl_world_flip);
-    tl_world_flip = (InputTiming){0};
+    if (flip && record && tl_in_world_flip) tl_world_gate.record = record;
 }
 
-InputTiming d1_input_take_flip(u64 dcb_array) {
-    return input_exchange(&g_submit_input, dcb_array, (InputTiming){0});
+void d1_flip_submitted(u64 dcb_array, u64 gnm_ns) {
+#ifdef __linux__
+    if (g_guest_timing && tl_in_world_flip && tl_world_gate.end && dcb_array == tl_world_gate.record + 0x30 &&
+        !pthread_mutex_trylock(&g_input_lock)) {
+        tl_world_gate.gnm_ns = gnm_ns;
+        g_producer = (typeof(g_producer)){.gnm_ns = gnm_ns};
+        pthread_mutex_unlock(&g_input_lock);
+    }
+#else
+    (void)dcb_array, (void)gnm_ns;
+#endif
 }
 
 // Phase 1: Camera + Shader time interpolation
@@ -579,7 +1579,13 @@ static u32 g_cam_ticks, g_cam_snaps_seen, g_cam_span = 1, g_cam_tick;
 static int g_cam_have, g_cam_quarantine;
 static float g_span_yaw, g_span_pitch;  // Stage 3: mouse angles absorbed into (g_cam_cur - g_cam_prev)
 static int g_build_lock;
-static __thread CamPose tl_blend, tl_blend_late, tl_live;
+static __thread CamPose tl_blend, tl_live;
+static __thread struct {
+    u64 generation;
+    float yaw, pitch;
+    u64 director;
+    int refresh;
+} tl_late;
 static __thread int tl_serve, tl_have_late;
 static __thread u64 tl_out[3];
 static __thread u64 tl_vis_out;
@@ -763,6 +1769,11 @@ static void blend_mouse_cam(const CamPose* prev, const CamPose* cur, float t,
     blend_cam(&aligned, cur, t, out);
 }
 
+static int first_person_view(u64 cam, float fp_fov) {
+    u32 vis_mode = *(const u32*)(cam + CAM_VIS_OFF);
+    return (vis_mode == 0 || vis_mode == 2) && fp_fov > 0.0f;
+}
+
 static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, FpFrame* fp) {
     CamPose now;
     read_cam(cam, &now);
@@ -829,19 +1840,18 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
     // Mouse counts already consumed by the director belong in both views.
     // Pending and in-flight counts are applied once to the world view below.
     float late_y = 0.0f, late_p = 0.0f;
-    u32 vis_mode = *(const u32*)(cam + CAM_VIS_OFF);
-    int is_fp = (vis_mode == 0 || vis_mode == 2) && now.fp_fov > 0.0f;
+    int is_fp = first_person_view(cam, now.fp_fov);
     int mouse_active = 0;
-    MouseTiming motion = {0};
+    u64 generation = 0;
     if (g_late_latch_on && is_fp && !g_cam_quarantine) {
         float py, pp, ify, ifp;
-        motion = d1_mouse_pending_angles(&py, &pp, &ify, &ifp, &mouse_active);
+        generation = d1_mouse_pending_angles(&py, &pp, &ify, &ifp, &mouse_active);
         if (mouse_active) {
             late_y = ify + py;
             late_p = ifp + pp;
         }
     }
-    int have_late = fabsf(late_y) > 1e-6f || fabsf(late_p) > 1e-6f;
+    int refresh = g_mouse_refresh && mouse_active && d1_render_cap() > 0;
     if (have_blend) {
         blend_mouse_cam(&g_cam_prev, &g_cam_cur, t, mouse_active ? g_span_yaw : 0.0f,
                         mouse_active ? g_span_pitch : 0.0f, &tl_blend);
@@ -850,36 +1860,45 @@ static void camera_update(u64 cam, const u8* rec, u32 ticks_now, float alpha, Fp
         tl_blend = now;
     }
     if (is_fp) fp_frame(fp, &now, &tl_blend);
+    // Build and copy the unrotated FP view using exactly the camera stashed
+    // for the weapon. Arm the capped refresh even if the mouse is idle now.
+    int have_late = refresh || fabsf(late_y) > 1e-6f || fabsf(late_p) > 1e-6f;
     if (!have_blend && !have_late) return;
     tl_live = now;
-    // Serve base interpolated camera (without late-latch) during the first view build so
-    // FP_VIEW (0x26EFD50, copied from MAIN_VIEW at 0x814AD0) stays in exact lockstep with the
-    // interpolated first-person weapon/arms (rec->twin). At H_VIEW_FP (0x814ADD), after FP_VIEW
-    // has been finalized, we rebuild MAIN_VIEW with tl_blend_late so the world turns with zero
-    // latency while the gun model stays rock-solid on screen.
-    tl_serve = have_blend ? 1 : 0;
-    if (have_late) {
-        tl_blend_late = tl_blend;
-        int pitched = rotate_cam_late(&tl_blend_late, late_y, late_p);
-        if (fabsf(late_y) > 1e-6f) tl_late_motion = motion.yaw_ns;
-        if (pitched && motion.pitch_ns > tl_late_motion) tl_late_motion = motion.pitch_ns;
-        tl_have_late = 1;
-        cnt_add(&c_cam_late, 1);
+    tl_serve = have_blend;
+    tl_have_late = have_late;
+    if (tl_have_late) tl_late = (typeof(tl_late)){generation, late_y, late_p, p, refresh};
+}
+
+// 56578: the weapon view was copied at 0x814AD0. H_VIEW_FP (0x814ADD)
+// is the last existing rebuild point before distribution to render passes
+// at 0x814B58. Never change matrices once visibility work can consume them.
+static int prepare_world_view(void) {
+    if (!tl_have_late) return 0;
+    tl_have_late = 0;
+    if (tl_late.refresh) {
+        cnt_add(&c_mouse_checks, 1);
+        float yaw = tl_late.yaw, pitch = tl_late.pitch;
+        if (tl_late.director != __atomic_load_n(&g_dir_pub, __ATOMIC_ACQUIRE) ||
+            !d1_mouse_refresh_angles(tl_late.generation, &tl_late.yaw, &tl_late.pitch))
+            cnt_add(&c_mouse_fallback, 1);
+        else if (yaw != tl_late.yaw || pitch != tl_late.pitch)
+            cnt_add(&c_mouse_changed, 1);
     }
+    if (fabsf(tl_late.yaw) <= 1e-6f && fabsf(tl_late.pitch) <= 1e-6f) return 0;
+    rotate_cam_late(&tl_blend, tl_late.yaw, tl_late.pitch);
+    tl_serve = 1;
+    cnt_add(&c_cam_late, 1);
+    return 1;
 }
 
 static void on_view_fp(void) {
-    if (tl_have_late) {
-        tl_have_late = 0;
-        tl_blend = tl_blend_late;
-        tl_serve = 1;
+    if (prepare_world_view()) {
         u64 fn = 0;
         memcpy(&fn, (const void*)(EB + VA_VIEW_BUILD_FN), 8);
         if (fn && d1_module_by_addr(fn)) {
             PS4_SYSV_ABI void (*build_view)(u64) = (PS4_SYSV_ABI void (*)(u64))(uintptr_t)fn;
-            tl_rebuilding = 1;
             build_view(EB + VA_MAIN_VIEW);
-            tl_rebuilding = 0;
         }
         return;
     }
@@ -887,9 +1906,6 @@ static void on_view_fp(void) {
 }
 
 static void on_view_before(InterpRegs* r) {
-    tl_view_packet = r->rdi;
-    tl_late_motion = 0;
-    tl_view_input = (InputTiming){0};
     const u8* rec = frame_record();
     s32 due = 0;
     memcpy(&due, rec + REC_DUE, 4);
@@ -919,10 +1935,6 @@ static void on_getter_after(void) {
     memcpy(pos, tl_blend.pos, 12);
     memcpy(fwd, tl_blend.fwd, 12);
     memcpy(up,  tl_blend.up,  12);
-    // Only a successful getter substitution during the MAIN_VIEW rebuild
-    // counts. A candidate rotation, original view or failed getter does not.
-    if (tl_rebuilding && tl_late_motion && g_input_timing)
-        tl_view_input = (InputTiming){tl_late_motion, now_ns()};
     cnt_add(&c_cam_served, 1);
 }
 
@@ -1297,7 +2309,8 @@ static void publish_preview_layers(void) {
 // Unified trampoline dispatcher (SysV ABI on both Linux and Windows)
 static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     switch (id) {
-    case H_DIRECTOR:         return on_director(x);
+    case H_DIRECTOR:         return on_director();
+    case H_DIRECTOR_DT:      on_director_dt(x); return 0;
     case H_CAM_VIS_CLEAR:    __atomic_store_n(&g_cam_vis_clear_pending, 1, __ATOMIC_RELEASE); return 0;
     case H_DIRCALL_BEFORE:   return 0;
     case H_DIRCALL_AFTER:    publish_dir_run(); return 0;
@@ -1307,26 +2320,78 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
     case H_UI_GAME:          on_ui_clock(r, x, 0); return 0;
     case H_UI_WALL:          on_ui_clock(r, x, 1); return 0;
     case H_CLOTH:            on_cloth(r, x); return 0;
+    case H_CLOTH_BEGIN:      on_cloth_begin(r); return 0;
+    case H_CLOTH_XFER:       return on_cloth_xfer(r);
+    case H_CLOTH_PRESTEP:    return on_cloth_prestep(r);
+    case H_CLOTH_OP:         return tl_cloth_skip ? 1 : 0;
+    case H_CLOTH_POSTSTEP:   return on_cloth_poststep(r);
+    case H_CLOTH_TICK:       on_cloth_tick(x); return 0;
     case H_VIEW_BEFORE:      on_view_before(r); return 0;
-    case H_VIEW_AFTER:
+    case H_X2_VIEW_BEFORE:
+#ifdef __linux__
+        if (g_late_extract) {
+            int active = frame_record()[REC_LAST] && !guest_paused();
+            if (active && g_late_extract == 2) {
+                u64 cam = gptr_fast(VA_CAMERA_PTR, CAM_VIS_OFF + CAM_VIS_LEN);
+                active = cam && first_person_view(cam, *(const float*)(cam + CAM_FP_FOV));
+            }
+            extract_begin(active ? r->rdi : 0, (u64)(tick_h(NULL) * 1e9));
+        }
+#endif
+        on_view_before(r);
+        return 0;
+    case H_X2_VIEW_AFTER: case H_VIEW_AFTER:
         tl_serve = tl_have_late = 0;
-        input_exchange(&g_view_input, tl_view_packet, tl_view_input);
         return 0;
-    case H_PACKET_NEW:
-        // Invalidate before reusing a packet, including frames without a view.
-        input_exchange(&g_view_input, r->rdi, (InputTiming){0});
-        return 0;
+    case H_PACKET_NEW:       input_packet_new(r->rdi); return 0;
     case H_PACKET_NEW_AFTER: return 0;
+    case H_X5_END:           input_mark(r->rbx, EXTRACT_STAGE_X5_END); return 0;
+    case H_X6:               input_mark(r->rax, EXTRACT_STAGE_X6); return 0;
+    case H_Y6_END:
+        pthread_mutex_lock(&g_input_lock);
+#ifdef __linux__
+        atomic_store_explicit(&g_world_gate_packet, 0, memory_order_release);
+        if (g_late_extract && g_extract.rendering) extract_finish(0, 0, 0);
+#endif
+        g_world_y6_end = now_ns();
+        g_prior_gate = tl_world_gate;
+        pthread_mutex_unlock(&g_input_lock);
+        tl_world_gate = (WorldGate){0};
+        return 0;
     case H_WORLD_FLIP: {
         // Scope to this call only. The other 0x7DCE80 caller (0x7E6463)
         // presents outside the world path and must never inherit a stamp.
-        u64 packet;
-        memcpy(&packet, (const void*)(EB + VA_RENDER_PACKET), sizeof packet);
-        tl_world_flip = input_exchange(&g_view_input, packet, (InputTiming){0});
+        tl_in_world_flip = 1;
+        tl_world_gate = (WorldGate){.packet = render_packet()};
         return 0;
     }
-    case H_WORLD_FLIP_AFTER: tl_world_flip = (InputTiming){0}; return 0;
+    case H_WORLD_FLIP_AFTER:
+        tl_in_world_flip = 0;
+        return 0;
     case H_QUEUE_RECORD:     input_queue_record(r->rax, (u32)r->r14); return 0;
+    // R12 stays on the same dequeued record across the 0x7DD1CA
+    // counter check, job-help and optional sleep loop. Never time each poll.
+    case H_DEQUEUE:
+        // 0x7DCEAF tail-calls the drain. Count only the world record
+        // drained synchronously by this Y6, even on frames with no mouse.
+        if (tl_in_world_flip && r->r12 == tl_world_gate.record) tl_world_gate.begin = now_ns();
+#ifdef __linux__
+        if (g_gate_enabled)
+            gate_begin(r->r12, (const u64*)r->r14, (const u64*)(EB + GATE_LABEL));
+#endif
+        return 0;
+    case H_READY:
+        if (tl_in_world_flip && r->r12 == tl_world_gate.record) {
+#ifdef __linux__
+            atomic_store_explicit(&g_world_gate_packet, 0, memory_order_release);
+#endif
+            if (tl_world_gate.begin) tl_world_gate.end = now_ns();
+        }
+        input_mark(r->r12 + 0x30, EXTRACT_STAGE_READY);
+#ifdef __linux__
+        tl_gate.label = tl_gate.record = 0;
+#endif
+        return 0;
     case H_VIEW_FP:          on_view_fp(); return 0;
     case H_LAYER_BEFORE:     publish_preview_layers(); return 0;
     case H_LAYER_AFTER:      return 0;
@@ -1360,44 +2425,10 @@ static PS4_SYSV_ABI int interp_handler(InterpRegs* r, float* x, u32 id) {
 }
 
 // ------------------------------------------------------------------------------------------
-// Compact SysV-safe trampoline emitter (red-zone safe, dynamic 16-byte stack align, XMM0-15)
-static u8* put32(u8* w, s64 v) { s32 x = (s32)v; memcpy(w, &x, 4); return w + 4; }
-static u8* emit_xmm(u8* w, int i, u32 disp, int load) {
-    *w++ = 0xF3;
-    if (i >= 8) *w++ = 0x44;
-    *w++ = 0x0F;
-    *w++ = load ? 0x6F : 0x7F;
-    *w++ = (u8)(0x84 | ((i & 7) << 3));
-    *w++ = 0x24;
-    return put32(w, disp);
-}
-// vextractf128 [rsp+disp], ymm_i, 1 / vinsertf128 ymm_i, ymm_i, [rsp+disp], 1: the upper halves,
-// which the host code a handler calls may clear (vzeroupper), as detour.c keeps them
-static u8* emit_ymm_hi(u8* w, int i, u32 disp, int load) {
-    *w++ = 0xC4;
-    *w++ = i < 8 ? 0xE3 : 0x63;
-    *w++ = load ? (u8)(((~i & 15) << 3) | 0x05) : 0x7D;
-    *w++ = load ? 0x18 : 0x19;
-    *w++ = (u8)(0x84 | ((i & 7) << 3));
-    *w++ = 0x24;
-    w = put32(w, disp);
-    *w++ = 1;
-    return w;
-}
+// Unified AVX/YMM-safe trampoline emitter (red-zone safe, 32-byte aligned, full YMM0-15)
+static u8* put32(u8* w, s64 v) { return tramp_put32(w, v); }
 static u8* emit_enter(u8* w, u32 id) {
-    static const u8 pro[] = {
-        0x48, 0x8D, 0x64, 0x24, 0x80,                                           // lea rsp, [rsp-128]
-        0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57,                               // push rax..rdi
-        0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,                         // push r8..r11
-        0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,                         // push r12..r15
-        0x9C,                                                                   // pushfq
-        0x48, 0x89, 0xE3,                                                       // mov rbx, rsp
-        0x48, 0x83, 0xE4, 0xF0,                                                 // and rsp, -16
-        0x48, 0x81, 0xEC, 0x00, 0x02, 0x00, 0x00                                // sub rsp, 512
-    };
-    memcpy(w, pro, sizeof pro); w += sizeof pro;
-    for (int i = 0; i < 16; i++) w = emit_xmm(w, i, (u32)i * 16u, 0);
-    for (int i = 0; i < 16; i++) w = emit_ymm_hi(w, i, 256u + (u32)i * 16u, 0);
+    w = tramp_emit_save(w);
     // Call PS4_SYSV_ABI interp_handler(rdi = rbx, rsi = rsp, edx = id)
     *w++ = 0x48; *w++ = 0x89; *w++ = 0xDF;                                      // mov rdi, rbx
     *w++ = 0x48; *w++ = 0x89; *w++ = 0xE6;                                      // mov rsi, rsp
@@ -1407,20 +2438,7 @@ static u8* emit_enter(u8* w, u32 id) {
     *w++ = 0xFF; *w++ = 0xD0;                                                   // call rax
     return w;
 }
-static u8* emit_leave(u8* w) {
-    for (int i = 0; i < 16; i++) w = emit_xmm(w, i, (u32)i * 16u, 1);
-    for (int i = 0; i < 16; i++) w = emit_ymm_hi(w, i, 256u + (u32)i * 16u, 1);
-    static const u8 epi[] = {
-        0x48, 0x89, 0xDC,                                                       // mov rsp, rbx
-        0x9D,                                                                   // popfq
-        0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C,                         // pop r15..r12
-        0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58,                         // pop r11..r8
-        0x5F, 0x5E, 0x5D, 0x5B, 0x5A, 0x59, 0x58,                               // pop rdi..rax
-        0x48, 0x8D, 0xA4, 0x24, 0x80, 0x00, 0x00, 0x00                          // lea rsp, [rsp+128]
-    };
-    memcpy(w, epi, sizeof epi); w += sizeof epi;
-    return w;
-}
+static u8* emit_leave(u8* w) { return tramp_emit_restore(w); }
 static int emit_rel32(u8* w, const u8* at, u8 op, u64 target) {
     s64 rel = (s64)target - (s64)((u64)(uintptr_t)at + 5);
     if (rel < -0x7fffffffll || rel > 0x7fffffffll) return 0;
@@ -1435,7 +2453,7 @@ static int install_site(const InterpSite* s) {
         d1_log("[interp] %s not hooked: unexpected bytes at eboot+0x%lx", s->name, (unsigned long)s->va);
         return 0;
     }
-    u32 alloc_sz = s->kind == K_WRAP ? 1792 : (s->kind == K_ENTRY_SKIP ? 1472 : 1024);
+    u32 alloc_sz = s->kind == K_WRAP ? 1792 : (s->kind == K_ENTRY_SKIP || s->kind == K_CALL_SKIP ? 1472 : 1024);
     u8* t = d1_near_alloc(site_va, alloc_sz);
     if (!t) {
         d1_log("[interp] %s not hooked: near alloc failed", s->name);
@@ -1474,11 +2492,24 @@ static int install_site(const InterpSite* s) {
         memcpy(&rel, s->pinned + 1, 4);
         u64 target = site_va + 5 + (s64)rel;
         w = emit_enter(w, s->id);
+        u8* jnz_disp = NULL;
+        if (s->kind == K_CALL_SKIP) {
+            *w++ = 0x85; *w++ = 0xC0;               // test eax, eax
+            *w++ = 0x0F; *w++ = 0x85;               // jnz .skip
+            jnz_disp = w; w += 4;
+        }
         w = emit_leave(w);
         ok = emit_rel32(w, w, 0xE8, target); w += 5;
-        w = emit_enter(w, s->id + 1);
-        w = emit_leave(w);
+        if (s->kind == K_WRAP) {
+            w = emit_enter(w, s->id + 1);
+            w = emit_leave(w);
+        }
         ok = ok && emit_rel32(w, w, 0xE9, site_va + 5); w += 5;
+        if (jnz_disp) {
+            put32(jnz_disp, (s64)(w - (jnz_disp + 4)));
+            w = emit_leave(w);
+            ok = ok && emit_rel32(w, w, 0xE9, site_va + 5); w += 5;
+        }
     }
     if (!ok || (u32)(w - t) > alloc_sz) {
         d1_log("[interp] %s trampoline overflow/reach error (%u/%u)", s->name, (unsigned)(w - t), alloc_sz);
@@ -1488,8 +2519,31 @@ static int install_site(const InterpSite* s) {
     memset(jmp, 0x90, sizeof jmp);
     if (!emit_rel32(jmp, (const u8*)site_va, 0xE9, (u64)(uintptr_t)t)) return 0;
     memcpy((void*)site_va, jmp, s->len);
+    d1_detour_track_code(site_va, s->len);
     return 1;
 }
+
+#ifdef __linux__
+static PS4_SYSV_ABI s32 gate_sleep_thunk(u32 us) {
+    if (!submit_sleep_run(us))
+        nanosleep(&(struct timespec){(time_t)(us / 1000000), (long)(us % 1000000) * 1000}, NULL);
+    return 0;
+}
+
+// Only the gate loop's own sceKernelUsleep call is sent here; no other sleep is looked at.
+static int install_gate_sleep(void) {
+    u64 site = EB + GATE_RETURN - 5;
+    u8* stub = d1_near_alloc(site, 16);
+    u8 call[5], jump[12] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};  // mov rax, imm64; jmp rax
+    if (!stub || !emit_rel32(call, (const u8*)site, 0xE8, (u64)(uintptr_t)stub)) return 0;
+    u64 fn = (u64)(uintptr_t)gate_sleep_thunk;
+    memcpy(jump + 2, &fn, 8);
+    memcpy(stub, jump, sizeof jump);
+    memcpy((void*)site, call, sizeof call);
+    d1_detour_track_code(site, sizeof call);
+    return 1;
+}
+#endif
 
 static int install_preview_layers(void) {
     // Move only the nonempty F10 publish to X5. Keep the stock enable,
@@ -1500,10 +2554,64 @@ static int install_preview_layers(void) {
     if (!d1_module_by_addr((u64)tick) || memcmp(tick, call, sizeof call) ||
         !install_site(&k_layer_select)) return 0;
     memset(tick, 0x90, sizeof call);
+    d1_detour_track_code((u64)tick, sizeof call);
     return 1;
 }
 
+static int patch_cloth_mt_dt(const char* tag) {
+    u64 va = EB + VA_CLOTH_MT_DT;
+    if (!d1_module_by_addr(va)) return 0;
+    if (!memcmp((const void*)va, k_cloth_mt_dt_patch, sizeof k_cloth_mt_dt_patch)) return 1;
+    if (memcmp((const void*)va, k_cloth_mt_dt_orig, sizeof k_cloth_mt_dt_orig) != 0) {
+        d1_log("[%s] cloth MT dt override not patched: unexpected bytes at eboot+0x%lx",
+               tag, (unsigned long)VA_CLOTH_MT_DT);
+        return 0;
+    }
+    memcpy((void*)va, k_cloth_mt_dt_patch, sizeof k_cloth_mt_dt_patch);
+    d1_detour_track_code(va, sizeof k_cloth_mt_dt_patch);
+    return 1;
+}
+
+// All of the cloth hooks and the step override, or none of them: then cloth runs as without this.
+static int install_cloth_interp(void) {
+    if (getenv("D1_NO_CLOTH_INTERP")) return 0;
+    const unsigned n = sizeof k_cloth_interp_sites / sizeof *k_cloth_interp_sites;
+    u64 mt = EB + VA_CLOTH_MT_DT;
+    if (!d1_module_by_addr(mt) || memcmp((const void*)mt, k_cloth_mt_dt_orig, sizeof k_cloth_mt_dt_orig)) return 0;
+    for (unsigned i = 0; i < n; i++) {
+        u64 va = EB + k_cloth_interp_sites[i].va;
+        if (!d1_module_by_addr(va) || memcmp((const void*)va, k_cloth_interp_sites[i].pinned, k_cloth_interp_sites[i].len)) return 0;
+    }
+    for (unsigned i = 0; i < n; i++)
+        if (!install_site(&k_cloth_interp_sites[i])) {
+            while (i--) memcpy((void*)(EB + k_cloth_interp_sites[i].va), k_cloth_interp_sites[i].pinned, k_cloth_interp_sites[i].len);
+            return 0;
+        }
+    return patch_cloth_mt_dt("interp");  // its bytes were checked above
+}
+
 int d1_interp_enabled(void) { return g_interp_on; }
+
+void d1_cloth_tick_boot(void) {
+    const char* e = getenv("D1_CLOTH_FIX");
+    if (e && *e == '0') return;
+    const InterpSite* c = cloth_site();
+    for (int i = 0; i < 2; i++)  // both loads or neither
+        if (!d1_module_by_addr(EB + c[i].va) || memcmp((const void*)(EB + c[i].va), c[i].pinned, c[i].len)) {
+            d1_log("[rate] cloth step not hooked: unexpected code at eboot+0x%lx", (unsigned long)c[i].va);
+            return;
+        }
+    int ok = 1;
+    for (int i = 0; i < 2; i++) {
+        InterpSite s = c[i];
+        s.id = H_CLOTH_TICK;
+        ok = ok && install_site(&s);
+    }
+    d1_log("[rate] cloth %s", ok ? "steps by the tick length" : "step not hooked");
+    // off unless asked: without interpolation the game is left as it was
+    const char* t = getenv("D1_CLOTH_TICK_DT");
+    if (ok && t && !strcmp(t, "1") && patch_cloth_mt_dt("rate")) d1_log("[rate] cloth solver steps by the same length (D1_CLOTH_TICK_DT=1)");
+}
 
 int d1_interp_boot(void) {
     // Verify F0 frame serial increment (mov rax, [rip+0x1f7b5ad]; inc byte [rax])
@@ -1511,7 +2619,7 @@ int d1_interp_boot(void) {
     g_serial_ok = d1_module_by_addr(EB + 0x74BB24) && !memcmp((const void*)(EB + 0x74BB24), s_f0, 9);
 
     // Check core Phase 0+1 sites before patching anything
-    for (unsigned i = 0; i < 18; i++) {
+    for (unsigned i = 0; i < INTERP_CORE_SITES; i++) {
         u64 va = EB + k_sites[i].va;
         if (!d1_module_by_addr(va) || memcmp((const void*)va, k_sites[i].pinned, k_sites[i].len) != 0) {
             d1_log("[interp] disabled: unexpected bytes at %s (eboot+0x%lx)", k_sites[i].name, (unsigned long)k_sites[i].va);
@@ -1519,7 +2627,7 @@ int d1_interp_boot(void) {
         }
     }
     int installed = 0;
-    for (unsigned i = 0; i < 18; i++) {
+    for (unsigned i = 0; i < INTERP_CORE_SITES; i++) {
         if (!install_site(&k_sites[i])) {  // put the earlier ones back: half of this is worse than none
             while (i--) memcpy((void*)(EB + k_sites[i].va), k_sites[i].pinned, k_sites[i].len);
             g_dir_exit_ok = 0;
@@ -1530,20 +2638,23 @@ int d1_interp_boot(void) {
     }
     int skin_ok = install_site(&k_pose_owner);
     if (skin_ok) {
-        for (unsigned i = 18; i < 20; i++)
+        for (unsigned i = INTERP_CORE_SITES; i < INTERP_SKIN_SITES_END; i++)
             if (install_site(&k_sites[i])) skin_ok++;
     }
     g_phase2_fp_ok = (skin_ok == 3);
 
     int rigid_ok = 0;
-    u64 r0 = EB + k_sites[20].va, r1 = EB + k_sites[21].va, rb = EB + k_sites[22].va;
-    if (d1_module_by_addr(r0) && !memcmp((const void*)r0, k_sites[20].pinned, 5) &&
-        d1_module_by_addr(r1) && !memcmp((const void*)r1, k_sites[21].pinned, 5) &&
-        d1_module_by_addr(rb) && !memcmp((const void*)rb, k_sites[22].pinned, 5)) {
-        for (unsigned i = 20; i < 23; i++)
+    u64 r0 = EB + k_sites[INTERP_SKIN_SITES_END].va, r1 = EB + k_sites[INTERP_SKIN_SITES_END + 1].va, rb = EB + k_sites[INTERP_SKIN_SITES_END + 2].va;
+    if (d1_module_by_addr(r0) && !memcmp((const void*)r0, k_sites[INTERP_SKIN_SITES_END].pinned, 5) &&
+        d1_module_by_addr(r1) && !memcmp((const void*)r1, k_sites[INTERP_SKIN_SITES_END + 1].pinned, 5) &&
+        d1_module_by_addr(rb) && !memcmp((const void*)rb, k_sites[INTERP_SKIN_SITES_END + 2].pinned, 5)) {
+        for (unsigned i = INTERP_SKIN_SITES_END; i < INTERP_RIGID_SITES_END; i++)
             if (install_site(&k_sites[i])) rigid_ok++;
     }
-    g_interp_on = (installed == 18);
+    g_interp_on = (installed == INTERP_CORE_SITES);
+    g_cloth_interp_ok = g_interp_on && install_cloth_interp();
+    d1_log("[interp] cloth 30 Hz + VB interpolation: %s", g_cloth_interp_ok ? "on" : "off");
+    if (g_interp_on) d1_tele_note_tick_hook();
     int emitter_ok = g_interp_on && !getenv("D1_NO_EMITTER_INTERP") && install_site(&k_emitter);
     d1_log("[interp] particle attachment interpolation: %s", emitter_ok ? "on" : "off");
     static const u8 scale_load[] = {0xC5, 0xFA, 0x10, 0x05, 0x50, 0x10, 0xBB, 0x00};
@@ -1558,19 +2669,40 @@ int d1_interp_boot(void) {
     d1_log("[interp] UI backdrop layers: %s", layers_ok ? "per render frame" : "stock");
     const char* ll = getenv("D1_LATE_LATCH");
     g_late_latch_on = g_interp_on && !(ll && *ll == '0');
-#if defined(__linux__) && defined(D1_PRESENT_TIMING)
+    g_mouse_refresh = g_set.mouse_refresh && g_late_latch_on && g_phase2_fp_ok;
+    d1_log("[interp] mouse refresh at FP view switch: %s", g_mouse_refresh ? "capped only" : "off");
+#ifdef __linux__
+    // Every hook below is written only when something that needs it is switched on.
+    int extract = late_extract_mode(getenv("D1_LATE_EXTRACT"),
+        g_late_latch_on && g_phase2_fp_ok && d1_flip_immediate());
+    const char* wake = getenv("D1_SUBMIT_WAKE");
+    int want_wake = g_interp_on && wake && !strcmp(wake, "1");
     // Validate the render-stage packet load and GNM array address as well as
     // the hook instructions. A mismatch disables only this measurement.
     static const u8 packet_load[] = {0x48, 0x8B, 0x05, 0x1E, 0x87, 0xEF, 0x01};
     static const u8 dcb_lea[] = {0x49, 0x8D, 0x74, 0x24, 0x30};
-    if (g_late_latch_on && d1_module_by_addr(EB + 0x7EB4C3) && d1_module_by_addr(EB + 0x7DD40A) &&
+    int flips_ok = 0;
+    if (extract && d1_module_by_addr(EB + 0x7EB4C3) && d1_module_by_addr(EB + 0x7DD40A) &&
         !memcmp((const void*)(EB + 0x7EB4C3), packet_load, sizeof packet_load) &&
         !memcmp((const void*)(EB + 0x7DD40A), dcb_lea, sizeof dcb_lea))
-        g_input_timing = install_site(&k_input_sites[0]) && install_site(&k_input_sites[1]) &&
-                         install_site(&k_input_sites[2]);
-    d1_log("[interp] late-latched mouse to present timing: %s", g_input_timing ? "on" : "off");
+        flips_ok = install_site(&k_flip_sites[0]) && install_site(&k_flip_sites[1]) &&
+                   install_site(&k_flip_sites[2]);
+    // Validate the whole gate loop before hooking it.
+    int gate_known = (extract || want_wake) && g_interp_on && d1_module_by_addr(EB + GATE_LABEL) &&
+        d1_module_by_addr(EB + GATE_RETURN - 10) &&
+        !memcmp((const void*)(EB + GATE_RETURN - 10), gate_loop, sizeof gate_loop);
+    g_gate_enabled = gate_known && install_site(&k_gate_sites[0]) && install_site(&k_gate_sites[1]) &&
+                     install_gate_sleep();
+    g_gate_wake = g_gate_enabled && want_wake;
+    d1_log("[interp] submit counter wait: %s", g_gate_wake ? "graphics IRQ recheck" : "stock");
+    g_guest_timing = extract && flips_ok && g_gate_enabled;
+    for (unsigned i = 0; g_guest_timing && i < sizeof k_extract_sites / sizeof *k_extract_sites; ++i)
+        g_guest_timing = install_site(&k_extract_sites[i]);
+    g_late_extract = g_guest_timing ? extract : 0;
+    d1_log("[interp] adaptive late extraction: %s", g_late_extract == 2 ?
+           "next counter, decoupled" : g_late_extract ? "decoupled" : "off");
 #endif
-    d1_log("[interp] decoupled render interpolation active (phase 0+1: %d/18, pose/skin/FP: %d/3, rigid: %d/3, serial: %s, late-latch: %s)",
-           installed, skin_ok, rigid_ok, g_serial_ok ? "on" : "off", g_late_latch_on ? "on" : "off");
+    d1_log("[interp] decoupled render interpolation active (phase 0+1: %d/%u, pose/skin/FP: %d/3, rigid: %d/3, serial: %s, late-latch: %s)",
+           installed, (unsigned)INTERP_CORE_SITES, skin_ok, rigid_ok, g_serial_ok ? "on" : "off", g_late_latch_on ? "on" : "off");
     return g_interp_on;
 }

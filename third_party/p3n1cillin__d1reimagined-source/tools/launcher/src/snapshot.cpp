@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe --snapshot (see snapshot.h). A hidden window gives the Direct3D 11 device and Dear ImGui their surface; each
@@ -208,7 +208,7 @@ std::vector<Shot> screens() {
     };
     d1l_wizard::Preview p;
     p.game = "<Downloads>\\CUSA00219";
-    p.data = "<LocalAppData>\\D1Reimagined";
+    p.data = "<LocalAppData>\\ProjectTiger";
     p.checks = part;
     p.status = "Some checks failed. Follow the fix under each, then press Check again.";
     setup("setup-mixed", p);
@@ -248,7 +248,7 @@ std::vector<Shot> screens() {
     home("home-setup-complete-warning", 0, true, summaryFor(p.checks));
     p = {};
     p.game = "";
-    p.data = "<LocalAppData>\\D1Reimagined";
+    p.data = "<LocalAppData>\\ProjectTiger";
     p.dumpUsable = false;
     p.checks = none;
     p.status = "Choose your game dump folder, then press Check again.";
@@ -259,14 +259,14 @@ std::vector<Shot> screens() {
     setup("setup-found", p);
     p = {};
     p.game = "<Downloads>\\CUSA00219";
-    p.data = "<LocalAppData>\\D1Reimagined";
+    p.data = "<LocalAppData>\\ProjectTiger";
     p.pwshMissing = true;
     p.checks = {chk("pwsh", false, "PowerShell 7 (pwsh.exe) was not found.", "Install PowerShell 7 with the command below, then press Check again.")};
     p.status = "PowerShell 7 is needed first.";
     setup("setup-pwsh-missing", p);
     p = {};
     p.game = "";
-    p.data = "<LocalAppData>\\D1Reimagined";
+    p.data = "<LocalAppData>\\ProjectTiger";
     p.dumpUsable = false;
     p.busy = true;
     p.job = 0;
@@ -309,7 +309,7 @@ std::vector<Shot> screens() {
         d1l_wizard::Preview h;
         h.hosted = true;
         h.game = "<Downloads>\\CUSA00219";
-        h.data = "<LocalAppData>\\D1Reimagined";
+        h.data = "<LocalAppData>\\ProjectTiger";
         h.checks = hostedList();
         h.keyState = 0;
         h.needStep = 4;
@@ -518,7 +518,7 @@ int run(HINSTANCE instance, const Options& options, std::string& log) {
     WNDCLASSW wc{};
     wc.lpfnWndProc = plainProc;
     wc.hInstance = instance;
-    wc.lpszClassName = L"D1ReimaginedDestinySnapshot";
+    wc.lpszClassName = L"ProjectTigerSnapshot";
     RegisterClassW(&wc);
     std::vector<Options::Size> sizes = options.sizes;
     if (sizes.empty()) sizes.push_back({});

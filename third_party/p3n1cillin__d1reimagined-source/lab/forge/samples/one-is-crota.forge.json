@@ -1,0 +1,246 @@
+{
+ "forge": 1,
+ "build": 56578,
+ "id": "one-is-crota",
+ "kind": "mode",
+ "versus": true,
+ "title": "One Is Crota",
+ "author": "Forge",
+ "about": "One player is Crota, the lobby has to stop him. Crota begins alone in the middle of the Cauldron with his sword in front of him, everybody else comes from the tomb ship. Nobody comes back during a round, but teammates can revive each other. Three rounds win it.",
+ "world": "pvp_arena_hive",
+ "areas": [
+  {
+   "slice": 0,
+   "name": "The Cauldron"
+  }
+ ],
+ "match": {
+  "mode": "elimination",
+  "score": 0,
+  "minutes": 3,
+  "rounds": 3,
+  "points": {
+   "kill": 100,
+   "revive": 50
+  },
+  "sides": {
+   "1": {
+    "name": "Crota",
+    "players": 1,
+    "words": "Take your sword. Leave nobody standing."
+   },
+   "2": {
+    "name": "The fireteam",
+    "players": 5,
+    "words": "One of you holds Crota's sword. Bring him down, or outlast him."
+   }
+  }
+ },
+ "things": [
+  {
+   "id": "crota",
+   "type": "spawn",
+   "team": 1,
+   "area": 0,
+   "name": "",
+   "position": [
+    13.9,
+    0.1,
+    9.945
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "f1",
+   "type": "spawn",
+   "team": 2,
+   "area": 0,
+   "name": "",
+   "position": [
+    80.5,
+    13.6,
+    6.562
+   ],
+   "yaw": 225
+  },
+  {
+   "id": "f2",
+   "type": "spawn",
+   "team": 2,
+   "area": 0,
+   "name": "",
+   "position": [
+    80.3,
+    -13.5,
+    6.501
+   ],
+   "yaw": 135
+  },
+  {
+   "id": "sword",
+   "type": "relic",
+   "item": "sword",
+   "area": 0,
+   "name": "Sword of Crota",
+   "position": [
+    17.6,
+    0.1,
+    9.297
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "h1",
+   "type": "ammo",
+   "ammo": "heavy",
+   "area": 0,
+   "name": "",
+   "position": [
+    62.7,
+    0,
+    4.812
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "s1",
+   "type": "ammo",
+   "ammo": "special",
+   "area": 0,
+   "name": "",
+   "position": [
+    72,
+    9,
+    6.332
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "s2",
+   "type": "ammo",
+   "ammo": "special",
+   "area": 0,
+   "name": "",
+   "position": [
+    72,
+    -9,
+    6.478
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "p1",
+   "type": "prop",
+   "area": 0,
+   "template": 2165063977,
+   "kind": "loose",
+   "name": "",
+   "position": [
+    66,
+    6,
+    4.882
+   ],
+   "rotation": [
+    0,
+    0,
+    0.25882,
+    0.96593
+   ],
+   "scale": 1,
+   "box": [
+    -0.637,
+    -0.393,
+    -0.0,
+    0.637,
+    0.393,
+    0.566
+   ]
+  },
+  {
+   "id": "p2",
+   "type": "prop",
+   "area": 0,
+   "template": 2165063977,
+   "kind": "loose",
+   "name": "",
+   "position": [
+    66,
+    -6,
+    4.812
+   ],
+   "rotation": [
+    0,
+    0,
+    -0.25882,
+    0.96593
+   ],
+   "scale": 1,
+   "box": [
+    -0.637,
+    -0.393,
+    -0.0,
+    0.637,
+    0.393,
+    0.566
+   ]
+  },
+  {
+   "id": "p3",
+   "type": "prop",
+   "area": 0,
+   "template": 2165063967,
+   "kind": "loose",
+   "name": "",
+   "position": [
+    70,
+    11,
+    7.013
+   ],
+   "rotation": [
+    0,
+    0,
+    0.34202,
+    0.93969
+   ],
+   "scale": 1,
+   "box": [
+    -1.234,
+    -1.045,
+    0.003,
+    0.834,
+    1.064,
+    2.625
+   ]
+  },
+  {
+   "id": "p4",
+   "type": "prop",
+   "area": 0,
+   "template": 2165063967,
+   "kind": "loose",
+   "name": "",
+   "position": [
+    70,
+    -11,
+    7.013
+   ],
+   "rotation": [
+    0,
+    0,
+    -0.34202,
+    0.93969
+   ],
+   "scale": 1,
+   "box": [
+    -1.234,
+    -1.045,
+    0.003,
+    0.834,
+    1.064,
+    2.625
+   ]
+  }
+ ],
+ "steps": [],
+ "rules": []
+}

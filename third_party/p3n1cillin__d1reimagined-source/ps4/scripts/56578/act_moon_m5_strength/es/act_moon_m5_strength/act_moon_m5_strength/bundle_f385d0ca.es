@@ -16,6 +16,8 @@
 @activity_bundle(0xf385d0ca)
 bool hellmouth_done = false
 bool launch_stop = false
+bool scanned_one = false
+bool scanned_both = false
 sequence seq_d_o1_s02
 sequence seq_d_o1_s04
 sequence seq_d_o1_s01
@@ -81,6 +83,13 @@ def wait_fall(boss):
 def hellmouth_lines_done():
     return hellmouth_done
 
+def first_scanned():
+    scanned_one = true
+
+def second_scanned():
+    scanned_one = true
+    scanned_both = true
+
 def cine_trigger_reached():
     launch_stop = true
 
@@ -119,7 +128,7 @@ def ascent_music():
     seq_music_ascent.start()
 
 # The Ghost's lines and the intro music, from the moment the party is ready. Each line waits for the one before to end (is_done) and then
-# pauses the time one capture run shows between the two; those pauses are open values.
+# pauses the time one capture run shows between the two; those pauses are open values. The two lines about the scans wait for the scan.
 @startup()
 script sc_audio_main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
@@ -131,11 +140,11 @@ script sc_audio_main():
     sleep_until(seq_d_o1_s04.is_done())
     sleep(1.8)  # open value: from one capture run
     seq_d_o1_s01.start()
-    sleep_until(seq_d_o1_s01.is_done())
-    sleep(29)  # open value: from one capture run
+    sleep_until(scanned_one)
+    sleep(2.3)  # open value: from one capture run
     seq_d_o1_s075.start()
-    sleep_until(seq_d_o1_s075.is_done())
-    sleep(41.6)  # open value: from one capture run
+    sleep_until(scanned_both)
+    sleep(2.3)  # open value: from one capture run
     seq_d_o1_s078.start()
     sleep_until(seq_d_o1_s078.is_done())
     sleep(3.4)  # open value: from one capture run

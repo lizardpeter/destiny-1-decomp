@@ -12,12 +12,14 @@
 
 act_moon_m1_launchtubes_objective_nav pf_obj_moonbase_m1_terminal
 encounter_handle bundle_c4e501ec
+encounter_handle bundle_d66ce681  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_c4e501ec.make_recorded_3()
     pf_obj_moonbase_m1_terminal.announce()
     bundle_c4e501ec.arm_console()
     sleep_until_timeout(bundle_c4e501ec.console_used(), 600)  # stand-in, ours: an unreported use never stops the mission
@@ -25,3 +27,13 @@ script main():
     sleep(1)
     sleep(2)
     pf_obj_moonbase_m1_terminal.finish()
+    bundle_c4e501ec.open_recorded_3()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_obj_moonbase_m1_terminal.seq_is_up())
+    bundle_d66ce681.seq_d_o1_s14.cue_start()
+    bundle_d66ce681.seq_d_o2_s02.cue_start()
+    bundle_d66ce681.seq_d_o2_s04.cue_start()
+# end of recorded sequences

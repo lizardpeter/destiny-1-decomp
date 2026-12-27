@@ -63,8 +63,8 @@ describe("Chamber of Night script text", () => {
     const t = read("bundle_d53aaa20.es");
     assert.ok(!/sleep_until_timeout\(sq\.alive_count\(\) == 0, cap\)/.test(t), "no capped wait on the count is left");
     assert.match(t, /def wave_fell\(sq\):\s+return sq\.was_reported_alive\(\) and \(sq\.alive_count\(\) == 0 or sq\.count_at_firing_area\(\) == 0\)/);
-    for (const sq of ["sq_troopers_a", "sq_knights_b", "sq_troopers_b"]) {
-      assert.match(t, new RegExp(`gen_${sq} == mine and waited < 60 and not ${sq}\\.was_reported_alive\\(\\)`));
+    for (const sq of ["sq_knights_a", "sq_troopers_a", "sq_knights_b", "sq_troopers_b"]) {
+      assert.match(t, new RegExp(`gen_${sq} == mine and waited < 180 and not ${sq}\\.was_reported_alive\\(\\)`));
       assert.match(t, new RegExp(`int gen_${sq} = 0`));
       assert.match(t, new RegExp(`never_${sq} and not ${sq}\\.was_reported_alive\\(\\)`));
       assert.match(t, new RegExp(`dead_${sq} = sleep_until_dead_${sq}\\(\\)`));
@@ -87,14 +87,15 @@ describe("Chamber of Night script text", () => {
     for (const sq of ["sq_troopers_a", "sq_knights_b", "sq_troopers_b"]) {
       assert.match(t, new RegExp(`${sq} released by its count at 0`));
       assert.match(t, new RegExp(`${sq} released by credited kills`));
-      assert.match(t, new RegExp(`the client never reported ${sq} alive within 60 s of placing it, carrying on`));
+      assert.match(t, new RegExp(`the client never reported ${sq} alive within 180 s of placing it, carrying on`));
     }
   });
   it("opens each gate the waves use at a step of the chamber script", () => {
     const t = read("bundle_d53aaa20.es");
     for (const g of ["rush", "intro", "selection", "swords"]) assert.match(t, new RegExp(`o_gate_${g}\\.set_device_position\\(1\\)`));
     assert.match(t, /o_gate_intro\.set_device_position\(0\)/);
-    assert.match(t, /sleep_until\(pt_gate_rush\.is_triggered\(\) or ritual_started\)/);
+    assert.match(t, /sleep_until\(ritual_started\)\s+open_rush_gate\(\)/);
+    assert.match(read("enc_strength_m5.es"), /sq_cave_ledge\.held_down\(3\) and sq_cave_floor\.held_down\(3\), 180/);
     assert.match(t, /sq_troopers_c\.kill\(\)/);
   });
 });
@@ -164,11 +165,12 @@ async function play({ kills, maxSeconds, silent = [], unseen = [], zeroOnly = []
   for (let i = 1; i <= maxSeconds * hz && !done; i++) {
     t = i / hz;
     send({ now: i, type: "tick" });
+    if (phaseAge() > 30 && phase === "phase_2_hellmouth" && !once.has("cracks")) { once.add("cracks"); for (const n of [0, 1]) send({ type: "interaction", names: [rowOf(`obj_m5_multi_placement._objects[${n}]`).importIdent] }); }
     if (phaseAge() > 8) {
       if (phase === "phase_goto_launchtubes") trig("phase_goto_launchtubes.pf_objective_goto._player_trigger");
       if (phase === "phase_3_launchtubes") trig("phase_3_launchtubes.pf_obj_cine_trigger._player_trigger");
       if (phase === "phase_goto_strength") trig("phase_goto_strength.pf_objective_goto._player_trigger");
-      if (phase === "phase_strength_start") { trig("pt_gate_rush"); trig("pt_gate"); trig("phase_strength_start.pf_obj_ritual_trigger._player_trigger"); }
+      if (phase === "phase_strength_start") { trig("pt_gate"); trig("phase_strength_start.pf_obj_ritual_trigger._player_trigger"); }
     }
     if (phase === "phase_cinematic" && phaseAge() > 6 && !once.has("cine")) { once.add("cine"); send({ type: "cinematic_finished", ...rowOf("phase_cinematic.pf_cine_110a_mrt._cinematic") }); }
     // the enemy-status reports: a placed squad is seen with its members, then all of them gone in one report
@@ -216,14 +218,14 @@ describe("Chamber of Night, played with only the messages the activity host send
     assert.ok(r.placed.includes(r.key("sq_thrall_exploders_a1")), "the first wave was placed");
     assert.ok(r.logs.some((l) => /the wizards were seen standing and are gone/.test(l)), r.logs.join(" | "));
   });
-  it("carries on a wave squad the client never reports alive after 60 s, with the line, and still reaches the ogre wave", async () => {
+  it("carries on a wave squad the client never reports alive after 180 s, with the line, and still reaches the ogre wave", async () => {
     for (const mode of ["unseen", "zeroOnly"]) {
       const r = await play({ kills: true, maxSeconds: 3000, [mode]: ["sq_knights_b", "sq_troopers_b"] });
       assert.ok(r.done, `${mode}: stopped in ${r.phase}; waiting on ${r.waiting.join(" | ")}`);
       for (const n of ["sq_minibosses", "sq_thrall_miniboss", "sq_troopers_c"]) assert.ok(r.placed.includes(r.key(n)), `${mode}: ${n} was placed`);
       const all = r.logs.join("\n");
       for (const sq of ["sq_knights_b", "sq_troopers_b"]) {
-        const line = r.logs.find((l) => l.includes(`the client never reported ${sq} alive within 60 s of placing it, carrying on`));
+        const line = r.logs.find((l) => l.includes(`the client never reported ${sq} alive within 180 s of placing it, carrying on`));
         assert.ok(line, `${mode}: ${all}`);
         assert.ok(!all.includes(`${sq} released by its count at 0`) && !all.includes(`${sq} released by credited kills`), `${mode}: ${sq} was not a fall`);
       }
@@ -232,10 +234,10 @@ describe("Chamber of Night, played with only the messages the activity host send
   it("carries on the first wave's troopers only on the never-reported rule", async () => {
     const r = await play({ kills: true, maxSeconds: 3000, zeroOnly: ["sq_troopers_a"] });
     assert.ok(r.done, `stopped in ${r.phase}; waiting on ${r.waiting.join(" | ")}`);
-    const line = r.logs.find((l) => l.includes("the client never reported sq_troopers_a alive within 60 s of placing it, carrying on"));
+    const line = r.logs.find((l) => l.includes("the client never reported sq_troopers_a alive within 180 s of placing it, carrying on"));
     assert.ok(line);
-    const placedAt = r.logs.find((l) => /waiting for sq_troopers_a to be reported alive/.test(l));
-    assert.ok(parseFloat(line) - parseFloat(placedAt) >= 50, `${placedAt} -> ${line}`);
+    const placedAt = r.placeTimes.get(r.key("sq_troopers_a"))[0]; // its wait starts only after the knights' own
+    assert.ok(parseFloat(line) - placedAt >= 170, `${placedAt} -> ${line}`);
     assert.ok(!r.logs.some((l) => /sq_troopers_a released by/.test(l)));
   });
   it("waits for ever on a wave squad the client reported alive and never drops, with no release for 400 s", async () => {
@@ -280,10 +282,10 @@ describe("Chamber of Night, played with only the messages the activity host send
     assert.ok(parseFloat(lines.at(-1)) - parseFloat(lines[0]) >= 400, "the wait outlasted 400 s");
     assert.ok(!r.logs.some((l) => /never reported sq_minibosses|\(the ogre\) has fallen/.test(l)));
   });
-  // The 60 s is counted from THIS placement: a hard wipe in the strength phase does not stop the watcher thread of a wave squad.
-  const carryLines = (r, sq) => r.logs.filter((l) => l.includes(`the client never reported ${sq} alive within 60 s of placing it, carrying on`));
+  // The 180 s is counted from THIS placement: a hard wipe in the strength phase does not stop the watcher thread of a wave squad.
+  const carryLines = (r, sq) => r.logs.filter((l) => l.includes(`the client never reported ${sq} alive within 180 s of placing it, carrying on`));
   for (const [what, then] of [["never reported", "unseen"], ["reported alive before the wipe, silent after it", "unseen"]]) {
-    it(`after a hard wipe 9 s into a wave squad's placement (${what}), carries on 60 s after the re-placement (never earlier), once`, async () => {
+    it(`after a hard wipe 9 s into a wave squad's placement (${what}), carries on 180 s after the re-placement (never earlier), once`, async () => {
       const r = await play({ kills: true, maxSeconds: 3000, wipe: { name: "sq_troopers_a", after: 9, then }, ...(what === "never reported" ? { unseen: ["sq_troopers_a"] } : {}) });
       assert.ok(r.wiped !== false && r.wipedAt > 0, "the wipe was sent");
       const times = r.placeTimes.get(r.key("sq_troopers_a"));
@@ -292,7 +294,7 @@ describe("Chamber of Night, played with only the messages the activity host send
       const lines = carryLines(r, "sq_troopers_a");
       assert.equal(lines.length, 1, r.logs.join("\n"));
       const gap = parseFloat(lines[0]) - second;
-      assert.ok(gap >= 59.9 && gap <= 65, `carried on (never earlier than 60 s; the script clock polls on ticks, so a few seconds late at most) ${gap} s after the re-placement (placed at ${second}, wiped at ${r.wipedAt})`);
+      assert.ok(gap >= 179.9 && gap <= 185, `carried on (never earlier than 180 s; the script clock polls on ticks, so a few seconds late at most) ${gap} s after the re-placement (placed at ${second}, wiped at ${r.wipedAt})`);
       assert.ok(r.done, `stopped in ${r.phase}; waiting on ${r.waiting.join(" | ")}`);
     });
   }

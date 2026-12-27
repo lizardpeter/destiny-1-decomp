@@ -170,3 +170,37 @@ script sc_boss():
 
 def boss_dead():
     return boss_down
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_bossbattle_boss01.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_bossbattle_boss01.area_passed()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    dynamics[0].create()
+    dynamics[10].create()
+    dynamics[11].create()
+    dynamics[12].create()
+    dynamics[13].create()
+    dynamics[14].create()
+    dynamics[15].create()
+    dynamics[16].create()
+    dynamics[17].create()
+    dynamics[18].create()
+    dynamics[1].create()
+    dynamics[2].create()
+    dynamics[3].create()
+    dynamics[4].create()
+    dynamics[5].create()
+    dynamics[6].create()
+    dynamics[7].create()
+    dynamics[8].create()
+    dynamics[9].create()
+
+@startup()
+script sc_area():
+    make_area()

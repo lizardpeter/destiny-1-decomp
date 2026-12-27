@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Unit tests for playing on the hosted servers (d1l/hosted.h and the hosted parts of d1l/setup.h and d1l/report.h): the mode rule, the
@@ -251,7 +251,7 @@ int main() {
     EXPECT(!nextRetry(RetryKind::None, 0).retry);
     EXPECT(secondsLeft(30, 0) == 30 && secondsLeft(30, 1) == 30 && secondsLeft(30, 999) == 30 && secondsLeft(30, 1000) == 29);
     EXPECT(secondsLeft(30, 29001) == 1 && secondsLeft(30, 30000) == 0 && secondsLeft(30, 99999) == 0 && secondsLeft(15, -5) == 15);
-    EXPECT(retryText(RetryKind::Full, 30) == "The servers are full right now. Trying again in 30 s\xE2\x80\xA6");
+    EXPECT(retryText(RetryKind::Full, 30) == "The servers are full or being updated right now. Trying again in 30 s\xE2\x80\xA6");
     EXPECT(retryText(RetryKind::KeyNew, 15) ==
            "Your key is new, and the servers need about a minute to learn it. Trying again in 15 s\xE2\x80\xA6");
     EXPECT(has(retryText(RetryKind::Full, -3), "in 0 s"));
@@ -260,6 +260,11 @@ int main() {
     EXPECT(hostedWaitDetail(200, true).empty());
     EXPECT(!retryTitle(RetryKind::Full).empty() && !keyNewGaveUpText().empty());
     EXPECT(!has(retryText(RetryKind::Full, 5) + retryText(RetryKind::KeyNew, 5) + keyNewGaveUpText(), "!"));
+
+    // --- the boot's "still preparing its graphics" line on the start screen.
+    EXPECT(graphicsWaitDetail("2026-12-24T10:00:00Z emulator started\n").empty());
+    EXPECT(graphicsWaitDetail("2026-12-24T10:02:00Z the emulator is still preparing its graphics\n") ==
+          "The game is still preparing its graphics. This can take a few minutes.");
 
     // --- the child environment block.
     {
@@ -617,6 +622,23 @@ int main() {
             q.result = r;
             EXPECT(!linkStopText(q).empty());
         }
+    }
+
+    {  // "Start over" on a hosted server
+        EXPECT(guardianResetBody(false) == "{\"server\":\"ours\"}" && guardianResetBody(true) == "{\"server\":\"test\"}");
+        EXPECT(guardianResetAsk(true).find("on the Test server start again") != std::string::npos);
+        const ResetResult ok = guardianResetAnswer(false, 200, "{\"result\":\"ok\"}");
+        EXPECT(ok.done && ok.text.find("Our servers") != std::string::npos);
+        for (const int status : {200, 403, 404, 405, 426}) {
+            const ResetResult r = guardianResetAnswer(false, status, "Method Not Allowed");
+            EXPECT(!r.done && r.text == "Starting over is not available on this server yet.");
+        }
+        EXPECT(guardianResetAnswer(true, 0, "").text.find("Can't reach the Test server") == 0);
+        EXPECT(guardianResetAnswer(true, 409, "{\"result\":\"session_open\"}").text.find("still connected") != std::string::npos);
+        EXPECT(guardianResetAnswer(false, 429, "{\"result\":\"already_reset\",\"retry\":3601}").text.find("Try again in 2 hours.") != std::string::npos);
+        EXPECT(guardianResetAnswer(false, 401, "{\"result\":\"key_refused\"}").text.find("tester key") != std::string::npos);
+        EXPECT(guardianResetAnswer(false, 500, "{\"result\":\"failed\"}").text.find("unchanged") != std::string::npos);
+        EXPECT(guardianResetAnswer(false, 502, "").text.find("status 502") != std::string::npos);
     }
 
     if (failures) {

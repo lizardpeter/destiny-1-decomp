@@ -1,0 +1,428 @@
+# SPDX-FileCopyrightText: 2024 shadPS4 Emulator Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# The emulator (emulator/, the project's shadPS4): build and test on Windows, Linux and macOS, and on main publish the
+# pre-releases emulator-latest and emulator-<sha7> (never "Latest": the player releases are the vX.Y.Z ones).
+# The only workflow that fetches submodules. macOS builds only on pushes to main and manual runs: arm64 runners are often
+# not acquired at all. A push made by another workflow (an auto-merge) starts nothing, which is why pull requests that
+# touch the emulator are merged by hand (triage.yml, sweep.yml).
+name: emulator
+
+on:
+  push:
+    branches: [main]
+    paths: ['emulator/**', '.gitmodules', '.github/workflows/emulator.yml']
+  pull_request:
+    paths: ['emulator/**', '.gitmodules', '.github/workflows/emulator.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # one group per ref, so a push and a manual run of main never build side by side
+  group: emulator-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  reuse:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+    - uses: actions/checkout@v7
+    - uses: fsfe/reuse-action@v6
+      with:
+        args: --root emulator lint
+
+  clang-format:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+    - name: Install
+      run: |
+        . /etc/os-release
+        sudo install -d -m 0755 /etc/apt/keyrings
+        wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/apt.llvm.org.asc > /dev/null
+        echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
+        sudo apt update
+        sudo apt install clang-format-23
+    - name: Check the changed lines
+      env:
+        COMMIT_RANGE: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+      run: ./emulator/scripts/ci-clang-format.sh
+
+  get-info:
+    runs-on: ubuntu-latest
+    outputs:
+      date: ${{ steps.vars.outputs.date }}
+      shorthash: ${{ steps.vars.outputs.shorthash }}
+    steps:
+    - uses: actions/checkout@v7
+    - name: Get date and git hash
+      id: vars
+      run: |
+        echo "date=$(date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+        echo "shorthash=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Run C++ Tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: emulator
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS arm64 runners are often not acquired at all ("capacity constraints"), which
+        # cancelled the job and marked every push failed. macOS tests run on manual runs only.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["windows-latest", "ubuntu-latest", "macos-26"]' || '["windows-latest", "ubuntu-latest"]') }}
+
+    steps:
+      - name: Long paths (Windows only)
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: .
+        run: git config --global core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Setup CMake
+        uses: lukka/get-cmake@latest
+
+      - name: Setup Visual Studio shell (Windows only)
+        if: runner.os == 'Windows'
+        uses: egor-tensin/vs-shell@v2
+        with:
+          arch: x64
+
+      - name: Use Visual Studio's own clang-cl
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $bin = Join-Path $vs 'VC\Tools\Llvm\x64\bin'
+          if (-not (Test-Path (Join-Path $bin 'clang-cl.exe'))) {
+            Write-Error "Visual Studio's C++ Clang tools are not installed ($bin)"
+            exit 1
+          }
+          & (Join-Path $bin 'clang-cl.exe') --version
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "CLANG_CL=$((Join-Path $bin 'clang-cl.exe') -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libc++-dev libc++abi-dev ninja-build libx11-dev libxext-dev libwayland-dev libdecor-0-dev libxkbcommon-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxrandr-dev libxfixes-dev libudev-dev uuid-dev uuid-dev
+
+      - name: Configure CMake
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_CXX_COMPILER="${CLANG_CL:-clang++}" \
+            -DCMAKE_C_COMPILER="${CLANG_CL:-clang}" \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENABLE_TESTS=ON \
+            ${{ runner.os == 'Linux' && '-DCMAKE_CXX_FLAGS=-stdlib=libc++' || '' }} \
+            ${{ runner.os == 'macOS' && '-DCMAKE_OSX_ARCHITECTURES=x86_64' || '' }}
+        shell: bash
+
+      - name: Create shadPS4 user data directory (Linux)
+        if: runner.os == 'Linux'
+        run: mkdir -p ~/.local/share/shadPS4
+
+      - name: Create shadPS4 user data directory (macOS)
+        if: runner.os == 'macOS'
+        run: mkdir -p ~/Library/Application\ Support/shadPS4
+
+      - name: Create shadPS4 user data directory (Windows)
+        if: runner.os == 'Windows'
+        run: mkdir -p "$APPDATA/shadPS4"
+        shell: bash
+
+      - name: Build all tests
+        run: cmake --build build
+        shell: bash
+
+      - name: Run tests with CTest
+        run: ctest --test-dir build --output-on-failure --progress -E 'GcnTest'
+        shell: bash
+
+  windows-sdl:
+    runs-on: windows-2025-vs2026
+    needs: get-info
+    defaults:
+      run:
+        working-directory: emulator
+    steps:
+    - name: Long paths
+      shell: bash
+      working-directory: .
+      run: git config --global core.longpaths true
+
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+
+    - name: Cache CMake Build
+      uses: hendrikmuhs/ccache-action@v1.2.28
+      env:
+          cache-name: emulator-${{ runner.os }}-sdl-cache-cmake-build
+      with:
+        append-timestamp: false
+        key: ${{ env.cache-name }}-${{ hashFiles('emulator/**/CMakeLists.txt', 'emulator/cmake/**') }}
+
+    - name: Print CPU Info
+      run: bash -c "cat /proc/cpuinfo"
+
+    - name: Use Visual Studio's own clang-cl
+      shell: pwsh
+      run: |
+        $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+        $bin = Join-Path $vs 'VC\Tools\Llvm\x64\bin'
+        if (-not (Test-Path (Join-Path $bin 'clang-cl.exe'))) {
+          Write-Error "Visual Studio's C++ Clang tools are not installed ($bin)"
+          exit 1
+        }
+        & (Join-Path $bin 'clang-cl.exe') --version
+        $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        "CLANG_CL=$((Join-Path $bin 'clang-cl.exe') -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+    - name: Configure CMake
+      run: cmake --fresh -G Ninja -B ${{github.workspace}}/emulator/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON -DD1_PGO=${{github.workspace}}/emulator/d1/pgo/windows.profdata -DCMAKE_C_COMPILER="$env:CLANG_CL" -DCMAKE_CXX_COMPILER="$env:CLANG_CL" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+    - name: Build
+      run: cmake --build ${{github.workspace}}/emulator/build --config ${{env.BUILD_TYPE}} --parallel $env:NUMBER_OF_PROCESSORS
+
+    - name: Upload Windows SDL artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: shadps4-win64-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
+        path: ${{github.workspace}}/emulator/build/shadPS4.exe
+
+  macos-sdl:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: macos-15
+    needs: get-info
+    defaults:
+      run:
+        working-directory: emulator
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+
+    - name: Setup latest Xcode
+      uses: maxim-lobanov/setup-xcode@v1
+      with:
+        xcode-version: latest
+
+    - name: Install Build Dependencies
+      run: |
+        brew install cmake meson pkg-config llvm spirv-tools spirv-llvm-translator
+        pip3 install --break-system-packages mako packaging pyyaml
+
+    - name: Cache CMake Build
+      uses: hendrikmuhs/ccache-action@v1.2.28
+      env:
+          cache-name: emulator-${{runner.os}}-sdl-cache-cmake-build
+      with:
+        append-timestamp: false
+        create-symlink: true
+        key: ${{env.cache-name}}-${{ hashFiles('emulator/**/CMakeLists.txt', 'emulator/cmake/**') }}
+        max-size: 500M
+        variant: sccache
+
+    - name: Print CPU Info
+      run: sysctl hw machdep.cpu
+
+    - name: Configure CMake
+      run: cmake --fresh -B ${{github.workspace}}/emulator/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+
+    - name: Build
+      run: cmake --build ${{github.workspace}}/emulator/build --config ${{env.BUILD_TYPE}} --parallel "$(sysctl -n hw.ncpu)"
+
+    - name: Package and Upload macOS SDL artifact
+      run: |
+        mkdir upload
+        mv ${{github.workspace}}/emulator/build/shadps4 upload
+        mv ${{github.workspace}}/emulator/build/libvulkan.dylib upload
+        mv ${{github.workspace}}/emulator/build/libvulkan_kosmickrisp.dylib upload
+        mv ${{github.workspace}}/emulator/build/kosmickrisp_mesa_icd.json upload
+    - uses: actions/upload-artifact@v7
+      with:
+        name: shadps4-macos-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
+        path: emulator/upload/
+
+  linux-sdl:
+    runs-on: ubuntu-24.04
+    needs: get-info
+    defaults:
+      run:
+        working-directory: emulator
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+
+    - name: Add LLVM repository
+      run: |
+        wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
+        sudo add-apt-repository 'deb http://apt.llvm.org/noble/ llvm-toolchain-noble-19 main'
+
+    - name: Install dependencies
+      run: sudo apt-get update && sudo apt install -y libx11-dev libxext-dev libwayland-dev libdecor-0-dev libxkbcommon-dev libglfw3-dev libgles2-mesa-dev libfuse2 clang-19 mold build-essential libasound2-dev libpulse-dev libopenal-dev libudev-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev
+
+    - name: Cache CMake Build
+      uses: hendrikmuhs/ccache-action@v1.2.28
+      env:
+          cache-name: emulator-${{ runner.os }}-sdl-cache-cmake-build
+      with:
+        append-timestamp: false
+        key: ${{ env.cache-name }}-${{ hashFiles('emulator/**/CMakeLists.txt', 'emulator/cmake/**') }}
+
+    - name: Print CPU Info
+      run: cat /proc/cpuinfo
+
+    - name: Configure CMake
+      run: cmake --fresh -B ${{github.workspace}}/emulator/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON -DCMAKE_C_COMPILER=clang-19 -DCMAKE_CXX_COMPILER=clang++-19 -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold" -DCMAKE_SHARED_LINKER_FLAGS="-fuse-ld=mold" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+    - name: Build
+      run: cmake --build ${{github.workspace}}/emulator/build --config ${{env.BUILD_TYPE}} --parallel "$(nproc)"
+
+    - name: Package and Upload Linux(ubuntu64) SDL artifact
+      run: |
+        ls -la ${{ github.workspace }}/emulator/build/shadps4
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: shadps4-ubuntu64-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
+        path: ${{ github.workspace }}/emulator/build/shadps4
+
+    - name: Run AppImage packaging script
+      run: ./scripts/linux-appimage-sdl.sh
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: shadps4-linux-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
+        path: emulator/Shadps4-sdl.AppImage
+
+  linux-sdl-gcc:
+    runs-on: ubuntu-24.04
+    needs: get-info
+    defaults:
+      run:
+        working-directory: emulator
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+
+    - name: Install dependencies
+      run: sudo apt-get update && sudo apt install -y libx11-dev libxext-dev libwayland-dev libdecor-0-dev libxkbcommon-dev libglfw3-dev libgles2-mesa-dev libfuse2 gcc-14 mold build-essential libasound2-dev libpulse-dev libopenal-dev libudev-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev
+
+    - name: Cache CMake Build
+      uses: hendrikmuhs/ccache-action@v1.2.28
+      env:
+          cache-name: emulator-${{ runner.os }}-sdl-gcc-cache-cmake-build
+      with:
+        append-timestamp: false
+        key: ${{ env.cache-name }}-${{ hashFiles('emulator/**/CMakeLists.txt', 'emulator/cmake/**') }}
+
+    - name: Print CPU Info
+      run: cat /proc/cpuinfo
+
+    - name: Configure CMake
+      run: cmake --fresh -B ${{github.workspace}}/emulator/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=ON -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=mold" -DCMAKE_SHARED_LINKER_FLAGS="-fuse-ld=mold" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+    - name: Build
+      run: cmake --build ${{github.workspace}}/emulator/build --config ${{env.BUILD_TYPE}} --parallel "$(nproc)"
+
+  publish:
+    # emulator-latest is replaced by every green build of main, so a stable link always has the newest one.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [get-info, test, windows-sdl, macos-sdl, linux-sdl, linux-sdl-gcc]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: emulator-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+    - name: Download the Windows build
+      uses: actions/download-artifact@v8
+      with:
+        name: shadps4-win64-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
+        path: ./artifacts/win64
+
+    - name: Download the Linux build
+      uses: actions/download-artifact@v8
+      with:
+        name: shadps4-linux-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
+        path: ./artifacts/linux
+
+    - name: Download the macOS build
+      uses: actions/download-artifact@v8
+      with:
+        name: shadps4-macos-sdl-${{ needs.get-info.outputs.date }}-${{ needs.get-info.outputs.shorthash }}
+        path: ./artifacts/macos
+
+    - name: Package
+      run: |
+        mkdir dist
+        chmod -R a+x ./artifacts/linux ./artifacts/macos
+        (cd ./artifacts/win64 && zip -r ../../dist/shadps4-d1-win64.zip .)
+        (cd ./artifacts/linux && zip -r ../../dist/shadps4-d1-linux-appimage.zip .)
+        (cd ./artifacts/macos && zip -r ../../dist/shadps4-d1-macos.zip .)
+        (cd ./dist && sha256sum -- *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+    - name: Publish emulator-latest and emulator-<sha7>
+      env:
+        DATE: ${{ needs.get-info.outputs.date }}
+        SHORT: ${{ needs.get-info.outputs.shorthash }}
+      run: |
+        {
+          echo "Emulator build of ${GITHUB_SHA} (${DATE}), from emulator/."
+          echo
+          echo "- shadps4-d1-win64.zip: shadPS4.exe for Windows."
+          echo "- shadps4-d1-linux-appimage.zip: the Linux AppImage."
+          echo "- shadps4-d1-macos.zip: shadps4 for macOS with its Vulkan libraries."
+          echo "- SHA256SUMS.txt: checksums of all three."
+          echo
+          echo "This is the emulator only, with no game files. It is not a player release."
+        } > notes.md
+        if ! gh release view "emulator-$SHORT" > /dev/null 2>&1; then
+          gh release create "emulator-$SHORT" dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "emulator ${SHORT} (${DATE})" --notes-file notes.md
+        fi
+        gh release delete emulator-latest --cleanup-tag --yes || true
+        gh api -X DELETE "repos/${GH_REPO}/git/refs/tags/emulator-latest" >/dev/null 2>&1 || true
+        gh release create emulator-latest dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
+          --title "emulator latest (${SHORT}, ${DATE})" --notes-file notes.md
+
+    - name: Prune old emulator-<sha7> releases
+      # kept: the newest five, and every commit a player release (vX.Y.Z) names in its notes
+      shell: bash
+      run: |
+        named="$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" \
+          --jq '.[] | select(.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) | .body // ""' |
+          sed -n 's/^Emulator commit ([^)]*): *\([0-9a-f]\{7,40\}\).*/\1/p' | cut -c1-7)"
+        gh api --paginate "repos/${GH_REPO}/releases?per_page=100" \
+          --jq '.[] | select(.tag_name | test("^emulator-[0-9a-f]{7}$")) | .created_at + " " + .tag_name' |
+          sort -r | awk 'NR > 5 { print $2 }' |
+          while read -r old; do
+            if grep -qx "${old#emulator-}" <<< "$named"; then continue; fi
+            gh release delete "$old" --cleanup-tag --yes
+          done

@@ -11,7 +11,9 @@
 
 strike_starfish_goto_nav obj_s1_phase01_m1
 strike_starfish_objective obj_s1_phase01_m2
+nav_point ap_refinery_central01
 encounter_handle enc_refinery_starfish
+encounter_handle enc_blast_starfish
 trigger_volume tv_wake_trash01
 player_trigger pt_wake_trash01 bind(tv_wake_trash01)
 trigger_volume tv_wake_playfight01
@@ -24,20 +26,25 @@ script init(): pass
 script complete(): pass
 
 script main():
+    enc_refinery_starfish.place_area_2()
     obj_s1_phase01_m1.announce()
     pt_wake_trash01.reset()
     sleep_until(pt_wake_trash01.is_triggered())
     enc_refinery_starfish.begin_trash()
     # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
-    sleep_until(obj_s1_phase01_m1.reached() or enc_refinery_starfish.trash_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(obj_s1_phase01_m1.reached() or enc_refinery_starfish.trash_cleared() or enc_blast_starfish.passed())
     obj_s1_phase01_m1.finish()
     obj_s1_phase01_m2.announce()
+    obj_s1_phase01_m2._player_objective.nav_point_activate(ap_refinery_central01)  # waypoint: by analogy (ours)
     pt_wake_playfight01.reset()
     # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
-    sleep_until(pt_wake_playfight01.is_triggered() or enc_refinery_starfish.trash_cleared())
+    sleep_until(pt_wake_playfight01.is_triggered() or enc_refinery_starfish.trash_cleared() or enc_blast_starfish.passed())
     enc_refinery_starfish.begin_playfight()
-    sleep_until(enc_refinery_starfish.trash_cleared())
-    sleep_until(enc_refinery_starfish.playfight_cleared())
+    sleep_until(enc_refinery_starfish.trash_cleared() or enc_blast_starfish.passed())
+    sleep_until(enc_refinery_starfish.playfight_cleared() or enc_blast_starfish.passed())
     pt_refinery_central01.reset()
-    sleep_until(pt_refinery_central01.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_refinery_central01.is_triggered() or enc_blast_starfish.entered())
+    obj_s1_phase01_m2._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     obj_s1_phase01_m2.finish()

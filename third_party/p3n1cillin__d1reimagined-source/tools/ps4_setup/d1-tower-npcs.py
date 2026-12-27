@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Build a Tower record list that places the characters of all three Tower areas (56578).
 
-DIAGNOSTIC STAND-IN, not the original servers' values.
+The hand list `mission/sensor-clients-city_tower_default1-squads.txt` covers Tower North (record group
+0x8d3f1166). The generated world table `worlds/bundles.tsv` lists the records of the other two areas: bundle
+0x80c7a31a (group 0x8cc31436, plaza and underwatch, 18 squads) and bundle 0x80c7a2ee (group 0x19d43443,
+hangar, 16 squads). This tool appends those records to the hand list, then gives every record that
+`mission/tower-people.tsv` names the value the live Tower's host held for it: squads, their members (the
+vendors and civilians, each in their own place), idle performances, objects and objectives.
 
-The hand list `mission/sensor-clients-city_tower_default1-squads.txt` gives a member count to the 15
-squads of Tower North only (record group 0x8d3f1166), so the Gunsmith, Cryptarch, Postmaster,
-Vanguard and the other vendors and civilians (each a squad the server has to place) never appear.
-The generated world table `worlds/bundles.tsv` lists the records of the other two areas: bundle
-0x80c7a31a (group 0x8cc31436, plaza and underwatch, 18 squads) and bundle 0x80c7a2ee (group
-0x19d43443, hangar, 16 squads). This tool appends those records to the hand list and gives every
-new squad the record tail the Tower North squads have: one member wanted in the first two variants,
-generation 2, no encounter. Which variant of a vendor stands where is a guess. The values should come
-from a live Tower capture; until then this is the stand-in.
+A squad with no row there keeps the DIAGNOSTIC STAND-IN, not the original servers' values: one member wanted
+in the first two variants, generation 2, no encounter. Today that is Xûr's squad alone, which counts on his
+weekends. A fixtures folder without the file (an older release) gets the stand-in
+on every squad but those in EMPTY.
 
 --world-table OUT also writes a copy of `mission/world-table-tower.txt` whose Tower rows name the new
 list (the list's file name, so keep both files in one folder) and start on the plaza, the start slice
@@ -20,8 +20,7 @@ set `worlds/activities.tsv` has for the Tower. (The hand tables start in Tower N
 their own list has characters for.) --orbit-table OUT does the same for the orbit sessions'
 `mission/world-table-cine-live.txt`. Serve them with D1_AH_SENSOR_AUTHORITY=3,1,0.
 
-Ported from New-TowerNpcList.ps1 by xpbeats00-sudo (Platinum Banner), used with the owner's approval;
-the list is the same.
+Ported from New-TowerNpcList.ps1 by xpbeats00-sudo (Platinum Banner), used with the owner's approval.
 
   d1-tower-npcs.py --out LIST [--world-table OUT] [--orbit-table OUT] [--fixtures DIR] [--bundles 0x80c7a31a,0x80c7a2ee]
 """
@@ -33,12 +32,18 @@ from pathlib import Path
 
 HAND = 'mission/sensor-clients-city_tower_default1-squads.txt'
 TABLE = 'worlds/bundles.tsv'
+PEOPLE = 'mission/tower-people.tsv'
 WORLD_TABLE = 'mission/world-table-tower.txt'
 ORBIT_TABLE = 'mission/world-table-cine-live.txt'
 ACTIVITIES = 'worlds/activities.tsv'
 TOWER = 'city_tower_default1'
 DEFAULT_BUNDLES = ('0x80c7a31a', '0x80c7a2ee')
 NORTH_GROUP = '0x8d3f1166'
+# Ten recordings of the plaza and five of the hangar, 5 to 29 November 2026, weekdays and weekends: Xûr's
+# two other places and one group of the hangar's Hunters. (Tower North's own are in the hand list.)
+# Not Eris Morn, 44: the recorded build has one more squad of two before her, so its empty 44 is that one and she is
+# its 47, there in every recording (#1827). The member counts of all other squads match index for index.
+EMPTY = {('0x8cc31436', 41), ('0x19d43443', 9), ('0x19d43443', 38)}
 HEX = r'0x[0-9a-fA-F]+'
 RECORD = re.compile(rf'^({HEX}) ({HEX}) (\d+) ', re.I)
 TAIL = re.compile(rf'^{NORTH_GROUP} 0x1 \d+ 1 1 ({HEX} [0-9a-f]+)$', re.I)
@@ -85,12 +90,31 @@ def build(hand_lines, table_lines, bundles=DEFAULT_BUNDLES):
                 continue
             have.add(key)
             line = f'{group} 0x{int(p[0]):x} {p[1]} {p[2][0]} {p[2][1]}'
-            if int(p[0]) == 1:
+            if int(p[0]) == 1 and (group, int(p[1])) not in EMPTY:
                 line += f' {tail}'
                 squads += 1
             lines.append(line)
             added += 1
     return lines, added, squads
+
+
+def apply_people(lines, people_lines):
+    """Give each list record its own value from tower-people.tsv. Return (lines, records valued)."""
+    values = {}
+    for l in people_lines:
+        if l and not l.startswith('#'):
+            f = l.split('\t')
+            values[int(f[0], 16), int(f[1], 16), int(f[2])] = f'{f[4]} {f[5]}'
+    out, valued = [], 0
+    for l in lines:
+        m = RECORD.match(l)
+        value = m and values.get((int(m.group(1), 16), int(m.group(2), 16), int(m.group(3))))
+        if value:
+            f = l.split()
+            l = ' '.join(f[:3] + ['1', f[4], value])
+            valued += 1
+        out.append(l)
+    return out, valued
 
 
 def tower_start(activity_lines):
@@ -133,6 +157,12 @@ def main(argv=None):
     hand = read_lines(fx / HAND)
     bundles = [b for b in a.bundles.split(',') if b and b != 'none']
     lines, added, squads = build(hand, read_lines(fx / TABLE), bundles)
+    people = fx / PEOPLE
+    if people.is_file():
+        lines, valued = apply_people(lines, read_lines(people))
+        print(f'Tower people: {valued} records have their own recorded value')
+    else:
+        print(f'Tower people: no {PEOPLE} in {fx}; every squad keeps the stand-in')
     write_text(a.out, ''.join(l + '\n' for l in lines))
     n = sum(1 for l in hand if not l.startswith('#'))
     print(f'Tower list: {added} records added ({squads} squads) to the hand list of {n}; written to {a.out}')

@@ -3,9 +3,9 @@ name: Native offline checks
 on:
   push:
     branches: [main]
-    paths: ['native/**', '.github/workflows/native.yml']
+    paths: ['native/**', 'mods/**', '.github/workflows/native.yml']
   pull_request:
-    paths: ['native/**', '.github/workflows/native.yml']
+    paths: ['native/**', 'mods/**', '.github/workflows/native.yml']
 
 concurrency:
   group: native-${{ github.event.pull_request.number || github.ref }}

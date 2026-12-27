@@ -367,6 +367,205 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_research: no squad report from the game yet in this world: waits hold")
+        if cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_20.pending() or cw_21.pending() or cw_22.pending() or cw_23.pending() or cw_24.pending() or cw_25.pending() or cw_26.pending() or cw_29.pending() or cw_30.pending() or cw_31.pending() or cw_32.pending() or cw_33.pending() or cw_34.pending() or cw_35.pending() or cw_36.pending() or cw_37.pending() or cw_38.pending() or cw_39.pending() or cw_40.pending() or cw_43.pending() or cw_44.pending() or cw_45.pending() or cw_46.pending():
+            if idle_after([sq_wave1_frontleft, sq_wave1_frontright, sq_wave1_back, sq_wave2_back, sq_wave2_frontright, sq_wave2_frontleft, sq_wave3_frontright, sq_wave3_frontleft, sq_wave3_back, sq_left_arch, sq_left_ledge, sq_left_courtyard, sq_left_catwalk, sq_left_hallway, sq_left_fodder, sq_left_bomb_guards, sq_left_upper, sq_left_rooftop, sq_left_back_rooftop_1, sq_left_back_rooftop_2, sq_left_back_hallway, sq_right_arch, sq_right_ledge, sq_right_courtyard, sq_right_catwalk, sq_right_hallway, sq_right_fodder, sq_right_bomb_guards, sq_right_upper, sq_right_rooftop, sq_right_back_rooftop_1, sq_right_back_rooftop_2, sq_right_back_hallway, sq_boss, sq_boss_fodder1, sq_boss_fodder2, sq_boss_fodder3, sq_boss_fodder4], []) > 0:
+                cw_1.give_up("sq_wave1_frontleft", sq_wave1_frontleft, true)
+                cw_2.give_up("sq_wave1_frontright", sq_wave1_frontright, true)
+                cw_3.give_up("sq_wave1_back", sq_wave1_back, true)
+                cw_5.give_up("sq_wave2_back", sq_wave2_back, true)
+                cw_6.give_up("sq_wave2_frontright", sq_wave2_frontright, true)
+                cw_7.give_up("sq_wave2_frontleft", sq_wave2_frontleft, true)
+                cw_10.give_up("sq_wave3_frontright", sq_wave3_frontright, false)
+                cw_11.give_up("sq_wave3_frontleft", sq_wave3_frontleft, false)
+                cw_12.give_up("sq_wave3_back", sq_wave3_back, false)
+                cw_15.give_up("sq_left_arch", sq_left_arch, true)
+                cw_16.give_up("sq_left_ledge", sq_left_ledge, true)
+                cw_17.give_up("sq_left_courtyard", sq_left_courtyard, false)
+                cw_18.give_up("sq_left_catwalk", sq_left_catwalk, false)
+                cw_19.give_up("sq_left_hallway", sq_left_hallway, true)
+                cw_20.give_up("sq_left_fodder", sq_left_fodder, true)
+                cw_21.give_up("sq_left_bomb_guards", sq_left_bomb_guards, true)
+                cw_22.give_up("sq_left_upper", sq_left_upper, true)
+                cw_23.give_up("sq_left_rooftop", sq_left_rooftop, false)
+                cw_24.give_up("sq_left_back_rooftop_1", sq_left_back_rooftop_1, false)
+                cw_25.give_up("sq_left_back_rooftop_2", sq_left_back_rooftop_2, false)
+                cw_26.give_up("sq_left_back_hallway", sq_left_back_hallway, false)
+                cw_29.give_up("sq_right_arch", sq_right_arch, true)
+                cw_30.give_up("sq_right_ledge", sq_right_ledge, true)
+                cw_31.give_up("sq_right_courtyard", sq_right_courtyard, false)
+                cw_32.give_up("sq_right_catwalk", sq_right_catwalk, false)
+                cw_33.give_up("sq_right_hallway", sq_right_hallway, true)
+                cw_34.give_up("sq_right_fodder", sq_right_fodder, true)
+                cw_35.give_up("sq_right_bomb_guards", sq_right_bomb_guards, true)
+                cw_36.give_up("sq_right_upper", sq_right_upper, true)
+                cw_37.give_up("sq_right_rooftop", sq_right_rooftop, false)
+                cw_38.give_up("sq_right_back_rooftop_1", sq_right_back_rooftop_1, false)
+                cw_39.give_up("sq_right_back_rooftop_2", sq_right_back_rooftop_2, false)
+                cw_40.give_up("sq_right_back_hallway", sq_right_back_hallway, false)
+                cw_43.give_up("sq_boss_fodder1", sq_boss_fodder1, false)
+                cw_44.give_up("sq_boss_fodder2", sq_boss_fodder2, false)
+                cw_45.give_up("sq_boss_fodder3", sq_boss_fodder3, false)
+                cw_46.give_up("sq_boss_fodder4", sq_boss_fodder4, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_wave1_frontleft:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_wave1_frontright:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_wave1_back:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_wave2_back:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_wave2_frontright:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_wave2_frontleft:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_left_arch:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_left_ledge:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_left_hallway:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_left_fodder:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_left_bomb_guards:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_left_upper:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_right_arch:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_right_ledge:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_right_hallway:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_right_fodder:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_right_bomb_guards:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_right_upper:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_boss:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_wave1_frontleft:
+        return cw_1.still_for()
+    if sq == sq_wave1_frontright:
+        return cw_2.still_for()
+    if sq == sq_wave1_back:
+        return cw_3.still_for()
+    if sq == sq_wave2_back:
+        return cw_5.still_for()
+    if sq == sq_wave2_frontright:
+        return cw_6.still_for()
+    if sq == sq_wave2_frontleft:
+        return cw_7.still_for()
+    if sq == sq_wave3_frontright:
+        return cw_10.still_for()
+    if sq == sq_wave3_frontleft:
+        return cw_11.still_for()
+    if sq == sq_wave3_back:
+        return cw_12.still_for()
+    if sq == sq_left_arch:
+        return cw_15.still_for()
+    if sq == sq_left_ledge:
+        return cw_16.still_for()
+    if sq == sq_left_courtyard:
+        return cw_17.still_for()
+    if sq == sq_left_catwalk:
+        return cw_18.still_for()
+    if sq == sq_left_hallway:
+        return cw_19.still_for()
+    if sq == sq_left_fodder:
+        return cw_20.still_for()
+    if sq == sq_left_bomb_guards:
+        return cw_21.still_for()
+    if sq == sq_left_upper:
+        return cw_22.still_for()
+    if sq == sq_left_rooftop:
+        return cw_23.still_for()
+    if sq == sq_left_back_rooftop_1:
+        return cw_24.still_for()
+    if sq == sq_left_back_rooftop_2:
+        return cw_25.still_for()
+    if sq == sq_left_back_hallway:
+        return cw_26.still_for()
+    if sq == sq_right_arch:
+        return cw_29.still_for()
+    if sq == sq_right_ledge:
+        return cw_30.still_for()
+    if sq == sq_right_courtyard:
+        return cw_31.still_for()
+    if sq == sq_right_catwalk:
+        return cw_32.still_for()
+    if sq == sq_right_hallway:
+        return cw_33.still_for()
+    if sq == sq_right_fodder:
+        return cw_34.still_for()
+    if sq == sq_right_bomb_guards:
+        return cw_35.still_for()
+    if sq == sq_right_upper:
+        return cw_36.still_for()
+    if sq == sq_right_rooftop:
+        return cw_37.still_for()
+    if sq == sq_right_back_rooftop_1:
+        return cw_38.still_for()
+    if sq == sq_right_back_rooftop_2:
+        return cw_39.still_for()
+    if sq == sq_right_back_hallway:
+        return cw_40.still_for()
+    if sq == sq_boss:
+        return cw_42.still_for()
+    if sq == sq_boss_fodder1:
+        return cw_43.still_for()
+    if sq == sq_boss_fodder2:
+        return cw_44.still_for()
+    if sq == sq_boss_fodder3:
+        return cw_45.still_for()
+    if sq == sq_boss_fodder4:
+        return cw_46.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:

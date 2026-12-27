@@ -8,6 +8,7 @@
 
 venus_portal_2_objective pf_kill_fallen
 encounter_handle enc_technogod_portal2
+encounter_handle bundle_989f44bc  # recorded sequences
 
 script init(): pass
 
@@ -18,3 +19,15 @@ script main():
     enc_technogod_portal2.begin_fallen()
     sleep_until(enc_technogod_portal2.fallen_cleared())
     pf_kill_fallen.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_kill_fallen.seq_is_up())
+    bundle_989f44bc.md_vns02_040_20.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_kill_fallen.seq_is_done())
+    bundle_989f44bc.md_vns02_040_20.cue_stop()
+# end of recorded sequences

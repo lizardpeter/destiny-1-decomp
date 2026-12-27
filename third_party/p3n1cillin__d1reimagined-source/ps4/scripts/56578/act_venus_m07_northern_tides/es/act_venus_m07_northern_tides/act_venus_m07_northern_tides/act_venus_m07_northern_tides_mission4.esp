@@ -13,31 +13,41 @@
 # that run shows near it is not written), the adds with their goblins and the hobgoblins with
 # their clouds, in the order that run shows, and is done once the boss is dead (ours: which squads
 # it counts is not observed). The mega warpgate (one run of the live capture shows its object
-# change just before the mission completes) is placed after the kill. The phase's monitors, firing
-# area and respawn trigger group are not written.
+# change just before the mission completes) is placed after the kill. The phase's monitors and
+# firing area are not written.
 
 act_venus_m07_northern_tides_objective pf_summon_gatekeeper
+nav_point ap_boss
 act_venus_m07_northern_tides_objective pf_kill_gatekeeper
 act_venus_m07_northern_tides_altar pf_boss_pillar
 encounter_handle enc_north_tides_m07
 encounter_handle bundle_3854b365
+encounter_handle bundle_2b7394fe
+trigger_volume sv_boss_fight_respawn
+trigger_group tg_boss_fight_respawn bind(sv_boss_fight_respawn)
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_2b7394fe.open_tracker_door()
     pf_summon_gatekeeper.announce()
+    pf_summon_gatekeeper._player_objective.nav_point_activate(ap_boss)  # waypoint: the live capture's
     pf_boss_pillar.arm()
     sleep_until(pf_boss_pillar.held())
-    sleep(7)
+    pf_boss_pillar.charge()
     bundle_3854b365.music_step(7)
+    pf_summon_gatekeeper._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_summon_gatekeeper.finish()
     bundle_3854b365.summon_line()
     enc_north_tides_m07.begin_boss()
+    tg_boss_fight_respawn.activate()
     sleep(1)
     pf_kill_gatekeeper.announce()
+    pf_kill_gatekeeper._player_objective.nav_point_activate(ap_boss)  # waypoint: by analogy (ours)
     sleep_until(enc_north_tides_m07.boss_cleared())
     bundle_3854b365.music_step(15)
     enc_north_tides_m07.arm_warpgate()
+    pf_kill_gatekeeper._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pf_kill_gatekeeper.finish()

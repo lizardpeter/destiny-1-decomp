@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\raid_epiphany\raid_epiphany_patience.esu
+#
+# Ours: the end of a wait for a report that may never come. allow() starts the time, and the wait reads is_up() beside what it
+# waits for: sleep_until(cond or patience.is_up(), 0.25). A report that comes is acted on as soon as without it
+# (sleep_until_timeout looks only once a second). One of these for each thread that waits.
+
+int seconds = 0
+bool late = false
+
+def allow(most):
+    seconds = most
+    late = false
+    sc_time.restart()
+
+def is_up():
+    return late
+
+script sc_time():
+    sleep(seconds)
+    late = true

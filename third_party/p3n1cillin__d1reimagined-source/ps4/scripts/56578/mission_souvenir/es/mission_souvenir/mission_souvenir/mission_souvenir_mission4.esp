@@ -3,27 +3,38 @@
 #
 # es\mission_souvenir\mission_souvenir\mission_souvenir_mission4.esp
 #
-# Phase 4, lens_bomb_phase: the bomb phase. One objective, survive_taken_objective (announced in
-# the order one run of the live capture shows it, never shown active; scripted as reached,
-# labelled so). The plant-bomb objective (lens_plant_bomb_objective) never activates in that run
-# and is not scripted (open). The Taken effect object, the five blights and the ring controller
-# object (the bundle bundle_7cfedd66) are placed as the phase starts (ours). The Taken squads (the
-# bundle bundle_04c4619a) are placed in the steps that run shows them change, each once the one
-# before is dead (ours: that the steps are sequential is not observed), and the objective is done
-# once the last is dead. The phase's teleport success volume and monitor are not written.
+# Phase 4, lens_funeral_phase: the funeral. One objective, coffin_ghost_link_objective (its row
+# carries no phase prefix; placing it here is ours), in the order one run of the live capture
+# shows it. The sarcophagus object is placed as it starts, and so are the four deathsinger chants
+# objects (ours). The funeral's squads (the bundle bundle_04c4619a, served with the sentry group
+# on the entry to slice 32; the wizard, then the catwalk, tower and pit patrols, in the order that
+# run shows them change) are placed as it starts (ours) and the objective is done once they are
+# dead (ours: nothing observed says what counts). The phase's Crota ghost link is not written.
 
-mission_souvenir_objective survive_taken_objective
+object sarcophagus_object
+mission_souvenir_objective coffin_ghost_link_objective
+nav_point coffin_nav_point
 encounter_handle bundle_04c4619a
-encounter_handle bundle_7cfedd66
+encounter_handle bundle_2879c98c  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
-    bundle_04c4619a.arm_bomb()
-    bundle_7cfedd66.arm_ring()
-    survive_taken_objective.announce()
-    bundle_04c4619a.begin_bomb()
-    sleep_until(bundle_04c4619a.bomb_cleared())
-    survive_taken_objective.finish()
+    bundle_04c4619a.open_recorded_4()
+    coffin_ghost_link_objective.announce()
+    coffin_ghost_link_objective._player_objective.nav_point_activate(coffin_nav_point)  # waypoint: the live capture's
+    sarcophagus_object.create()
+    bundle_04c4619a.arm_chants()
+    bundle_04c4619a.begin_funeral()
+    sleep_until(bundle_04c4619a.funeral_cleared())
+    coffin_ghost_link_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
+    coffin_ghost_link_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(coffin_ghost_link_objective.seq_is_up())
+    bundle_2879c98c.mnm_svr_010_150_sequence.cue_start()
+# end of recorded sequences

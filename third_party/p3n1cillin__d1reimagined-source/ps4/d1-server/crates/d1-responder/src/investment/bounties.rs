@@ -118,6 +118,34 @@ pub(super) fn record_completion(s: &mut Snapshot, content: u16, b: &BountyRow, n
     Ok(())
 }
 
+/// `amount` experience for the character.
+fn character_xp(s: &mut Snapshot, amount: u32, curves: Option<&crate::progression::Curves>) -> Result<String, String> {
+    let g = crate::progression::add_xp(&mut s.profile, curves.ok_or("no curves")?, amount).map_err(|e| e.to_string())?;
+    s.touch(Touch::Profile);
+    Ok(format!("+{amount} XP (level {} -> {})", g.level_before, g.level_after))
+}
+
+/// The equipped gear's share of `amount` experience.
+fn gear_xp(s: &mut Snapshot, amount: u32) {
+    let share = (u64::from(amount) * u64::from(crate::rewards::placeholders::XP_SHARE_PER_MILLE) / 1000) as u32;
+    for id in s.equipped() {
+        let Some(mut e) = s.elements.get(&id).cloned() else { continue };
+        if el::u16_at(&e, el::GRID) == 0xFFFF {
+            continue;
+        }
+        let xp = el::u32_at(&e, el::XP).saturating_add(share);
+        el::set_i32(&mut e, el::XP, xp as i32);
+        s.set_element(id, e);
+    }
+}
+
+/// A Mote of Light's experience, for the character and the equipped gear. Refused (nothing changes) without curves.
+pub(super) fn mote_xp(s: &mut Snapshot, curves: Option<&crate::progression::Curves>) -> Result<String, Refusal> {
+    let done = character_xp(s, super::MOTE_XP, curves).map_err(|e| Refusal::new(Status::NotAvailable, format!("no experience for it: {e}")))?;
+    gear_xp(s, super::MOTE_XP);
+    Ok(done)
+}
+
 /// A turned-in item's rewards, into `s`; what could not be given is noted. False: a reward's bucket is full.
 pub(super) fn pay(s: &mut Snapshot, rewards: &[(u16, u32)], curves: Option<&crate::progression::Curves>, template: &[u8], notes: &mut Vec<String>) -> bool {
     let t = crate::tables::tables();
@@ -125,26 +153,11 @@ pub(super) fn pay(s: &mut Snapshot, rewards: &[(u16, u32)], curves: Option<&crat
     for &(reward, amount) in rewards {
         match reward_progression(t, reward) {
             Some(EXPERIENCE) => {
-                match curves {
-                    Some(c) => match crate::progression::add_xp(&mut s.profile, c, amount) {
-                        Ok(g) => {
-                            s.touch(Touch::Profile);
-                            notes.push(format!("+{amount} XP (level {} -> {})", g.level_before, g.level_after));
-                        }
-                        Err(e) => notes.push(format!("+{amount} XP not applied: {e}")),
-                    },
-                    None => notes.push(format!("+{amount} XP not applied: no curves")),
+                match character_xp(s, amount, curves) {
+                    Ok(done) => notes.push(done),
+                    Err(e) => notes.push(format!("+{amount} XP not applied: {e}")),
                 }
-                let share = (u64::from(amount) * u64::from(crate::rewards::placeholders::XP_SHARE_PER_MILLE) / 1000) as u32;
-                for id in s.equipped() {
-                    let Some(mut e) = s.elements.get(&id).cloned() else { continue };
-                    if el::u16_at(&e, el::GRID) == 0xFFFF {
-                        continue;
-                    }
-                    let xp = el::u32_at(&e, el::XP).saturating_add(share);
-                    el::set_i32(&mut e, el::XP, xp as i32);
-                    s.set_element(id, e);
-                }
+                gear_xp(s, amount);
             }
             Some(p) if t.progressions.contains_key(&p) => {
                 s.reputation_grants.push((t.progressions[&p].name.clone(), amount));
@@ -226,6 +239,25 @@ mod tests {
         assert_eq!(s.log.first(), Some(&Touch::Deleted(0x501)));
         assert_eq!(s.log[1], Touch::Item(0x401));
         assert_eq!(s.log.last(), Some(&Touch::Profile));
+    }
+
+    #[test]
+    fn a_motes_experience_reaches_the_equipped_gear_and_needs_the_curves() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = snapshot();
+        let mut gridded = vec![0; el::BYTES];
+        el::set_i32(&mut gridded, el::GRID, 7);
+        el::set_i32(&mut gridded, el::XP, 250);
+        with_instance(&mut s, 3598, 0x401, gridded);
+        equip(&mut s, 6, 0x401);
+        let before = s.clone();
+        assert!(mote_xp(&mut s, None).is_err());
+        assert_eq!(s, before, "refused: nothing given");
+        let what = mote_xp(&mut s, Some(&crate::progression::Curves::load())).unwrap();
+        assert!(what.starts_with("+1000 XP"), "{what}");
+        assert_ne!(s.profile, before.profile, "the character's progress");
+        assert_eq!(el::u32_at(&s.elements[&0x401], el::XP), 1250);
+        assert_eq!(s.log, vec![Touch::Profile, Touch::Item(0x401)]);
     }
 
     #[test]

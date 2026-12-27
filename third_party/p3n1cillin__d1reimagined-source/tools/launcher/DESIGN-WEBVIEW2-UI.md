@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors -->
+<!-- SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors -->
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 # Launcher 0.1.9 UI Redesign: WebView2 + React + shadcn/ui + Tailwind
 
@@ -13,7 +13,7 @@ This document defines the architecture, security boundaries, JS-to-C++ bridge, b
 ### Goals
 - Replace the Dear ImGui presentation layer (`home_ui.cpp`, `setup_wizard.cpp`, `destiny_settings.cpp`, `ui_draw.cpp`, `ui_controls.cpp`, `ui_gfx.cpp`) with React + TypeScript + Tailwind CSS + shadcn/ui running inside a Win32 WebView2 surface.
 - Keep every non-UI subsystem in C++ untouched in scope and contract:
-  - Single-instance mutex (`Local\D1ReimaginedDestinyLauncher`), job objects, `SessionTracker` (`session_track.cpp`), `FileGuard` (`file_guard.cpp`), `Start-D1Session.ps1` invocation, and `--dry-run`.
+  - Single-instance mutex (`Local\ProjectTigerLauncher`, and the name launchers up to 0.1.39 take), job objects, `SessionTracker` (`session_track.cpp`), `FileGuard` (`file_guard.cpp`), `Start-D1Session.ps1` invocation, and `--dry-run`.
   - Self-updater state machine (`update.cpp`, `update_win.cpp`), startup `recoverInterruptedSwap()`, and `--updated-from`.
   - Portable domain logic (`d1l_core`: `session.cpp`, `setup.cpp`, `hosted.cpp`, `report.cpp`, `upload.cpp`, `diag.cpp`, `bindings.cpp`).
   - Win32 OS integrations (`hosted_win.cpp`, `bug_report.cpp`, `report_upload.cpp`, `event_log.cpp`, `diag_win.cpp`).
@@ -32,16 +32,16 @@ This document defines the architecture, security boundaries, JS-to-C++ bridge, b
 ### Native Host Window
 - `destiny_main.cpp` continues to own the Win32 `HWND`, message loop, DPI awareness, dark titlebar (`DWMWA_USE_IMMERSIVE_DARK_MODE`), single-instance mutex, `WM_CLOSE` guard (`d1_update::closeAllowed()`, `stopEverything()`), and background worker threads.
 - A new thin host module (`src/webview_host.h`, `src/webview_host.cpp`) creates an `ICoreWebView2Environment` + `ICoreWebView2Controller` bound to the Win32 client rect (resizing cleanly on `WM_SIZE` / `WM_DPICHANGED`).
-- WebView2's user data folder lives under `%LOCALAPPDATA%\d1reimagined\webview2` (non-roaming, excluded from bug-report zips).
+- WebView2's user data folder lives under `%LOCALAPPDATA%\ProjectTiger\webview2` (non-roaming, excluded from bug-report zips).
 
 ### Offline Asset Serving & Lockdown
 No local HTTP/WebSocket port is opened for UI assets:
-1. **Production (`Destiny.exe`):** Static assets (`index.html`, hashed JS/CSS bundles and self-hosted Inter & Space Grotesk WOFF2 fonts) are embedded in `Destiny.exe` via `RCDATA` or loaded from a read-only build manifest in `.rc` and served through `AddWebResourceRequestedFilter` on a synthetic origin (`https://ui.d1reimagined.local/`). Wait-free memory serving eliminates broken relative paths, localhost port conflicts, and filesystem tampering. Decorative art is omitted; any future functional icon must come from an established, licensed icon set.
+1. **Production (`Destiny.exe`):** Static assets (`index.html`, hashed JS/CSS bundles and self-hosted Inter & Space Grotesk WOFF2 fonts) are embedded in `Destiny.exe` via `RCDATA` or loaded from a read-only build manifest in `.rc` and served through `AddWebResourceRequestedFilter` on a synthetic origin (`https://ui.projecttiger.local/`). Wait-free memory serving eliminates broken relative paths, localhost port conflicts, and filesystem tampering. Decorative art is omitted; any future functional icon must come from an established, licensed icon set.
 2. **Development (`D1_LAUNCHER_UI_DIR` override or dev flag, developer builds only):** Optionally maps a local `dist/` folder for rapid iteration.
 3. **Browser Lockdown in Release Builds:**
    - Strict Content-Security-Policy injected on every response: `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'none'; script-src 'self'; object-src 'none'`. (UI never makes `fetch()` calls; all HTTP goes through C++ WinHTTP.)
    - `AreDevToolsEnabled = FALSE`, `AreDefaultContextMenusEnabled = FALSE`, `IsStatusBarEnabled = FALSE`, `IsZoomControlEnabled = FALSE` in non-debug builds.
-   - `NavigationStarting` cancels any navigation away from `https://ui.d1reimagined.local/*`.
+   - `NavigationStarting` cancels any navigation away from `https://ui.projecttiger.local/*`.
    - `NewWindowRequested` cancels popup windows; explicit external actions (such as Discord invite) go through the bridge to C++ `ShellExecuteW`.
 
 ### WebView2 Runtime Availability

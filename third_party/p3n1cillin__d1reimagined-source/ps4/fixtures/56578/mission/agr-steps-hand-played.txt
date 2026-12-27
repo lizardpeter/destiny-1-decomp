@@ -2,8 +2,9 @@
 # only these waits differ, and they are design choices, not measured retail timings:
 #  - the dark room: the "lights" trigger (0xfc0e45a3/0x1d/120) falls back after 4 s instead of 900 s, and the
 #    fixed waits before and after it are trimmed (4 s, 3 s, 4 s instead of 10 s, 8 s, 10 s; hand-played wait
-#    cut from ~36 s to ~17 s while keeping trigger order). The Ghost's lines are not served
-#    (no mission scripts here), so the waits stood in for them in silence; and a player already past the trigger
+#    cut from ~36 s to ~17 s while keeping trigger order). When these waits were set the Ghost's
+#    lines were not served, so the waits stood in for them in silence (since #1520 the steps serve the lines
+#    inside the Wall, the weapon chest and the ship; which step each starts on is ours); and a player already past the trigger
 #    spot never reports it, so the step stood still (hand-played run agr-1, 2026-11-29).
 #  - the Divide gate to Dock 13: the three trigger steps (39, 40, 41) fall back after 120 s instead of 4 h, so a
 #    missed trigger volume cannot hold the mission.

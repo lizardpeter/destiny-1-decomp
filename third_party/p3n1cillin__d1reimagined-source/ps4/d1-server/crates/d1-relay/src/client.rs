@@ -43,6 +43,8 @@ pub struct ClientConfig {
     /// Added to every role 0 port below 1024 (TCP and UDP) the client binds, so a program that may not use
     /// low ports (Linux under Wine/Proton) can run it. The stream is still tagged with the original port.
     pub low_port_offset: u16,
+    /// A port that can't be bound (another program holds it) is opened elsewhere and said with a `moved` line.
+    pub move_taken_ports: bool,
     /// None: every role 1 port is bound on `loop_addr` (TCP and UDP). Some: only these TCP ports, no UDP.
     pub loop_ports: Option<Vec<u16>>,
     /// An activity index to ask the server for (only with the `mission1` session).
@@ -53,6 +55,9 @@ pub struct ClientConfig {
     /// First two octets of the addresses the game uses between players (`<net>.0.N`); only with the
     /// `together` session. Another value lets two games share one PC (lab).
     pub peer_net: [u8; 2],
+    /// Where the player's Discord status is written (`D1_DISCORD_STATUS_FILE`). None: the server is
+    /// not asked for it.
+    pub status_file: Option<std::path::PathBuf>,
 }
 
 /// The address block the fork emulator's games talk to each other on.
@@ -104,6 +109,8 @@ fn check_loop_ports(ports: &[u16], allow: &Allowlist) -> Result<(), String> {
 #[derive(Debug)]
 pub enum ClientEvent {
     Ready { session: String, slot: u32 },
+    /// Another program holds the game's port `port` on this PC: the client listens on `host` instead.
+    Moved { port: u16, host: u16 },
     Reconnecting,
     /// The items listener is up on 127.0.0.1 at this port (the real one, also when `--items-port 0` asked for any).
     Items { port: u16 },
@@ -121,6 +128,7 @@ impl ClientEvent {
         match self {
             ClientEvent::Ready { session, slot } => format!("d1-relay: ready session={session} slot={slot}"),
             ClientEvent::Reconnecting => "d1-relay: reconnecting".to_string(),
+            ClientEvent::Moved { port, host } => format!("d1-relay: moved {port}={host}"),
             ClientEvent::PeerAddress { n, player } => format!("d1-relay: peer address=10.78.0.{n} player={player}"),
             ClientEvent::Items { port } => format!("d1-relay: items port={port}"),
             ClientEvent::ItemsNotOffered => "d1-relay: items not offered".to_string(),
@@ -183,26 +191,110 @@ impl Drop for Guard {
 
 type Current = watch::Receiver<Option<Arc<Mux>>>;
 
-fn bind_all(cfg: &ClientConfig, cur: &Current) -> Result<Guard, ClientError> {
+/// One listener the client needs: the guest's `port`, bound at the host port `lport`.
+struct Want {
+    role: u8,
+    addr: IpAddr,
+    udp: bool,
+    port: u16,
+    lport: u16,
+}
+
+enum Bound {
+    Tcp(std::net::TcpListener),
+    Udp(std::net::UdpSocket),
+}
+
+fn bind_one(addr: SocketAddr, udp: bool) -> std::io::Result<Bound> {
+    if udp {
+        let s = std::net::UdpSocket::bind(addr)?;
+        s.set_nonblocking(true)?;
+        Ok(Bound::Udp(s))
+    } else {
+        let l = std::net::TcpListener::bind(addr)?;
+        l.set_nonblocking(true)?;
+        Ok(Bound::Tcp(l))
+    }
+}
+
+/// All of `group` or none: each at its own host port, or all at `moved`.
+fn bind_group(wants: &[Want], group: &[usize], moved: Option<u16>) -> Result<Vec<Bound>, ClientError> {
+    group
+        .iter()
+        .map(|&i| {
+            let w = &wants[i];
+            let port = moved.unwrap_or(w.lport);
+            bind_one(SocketAddr::new(w.addr, port), w.udp).map_err(|err| ClientError::Bind { addr: w.addr, port, err })
+        })
+        .collect()
+}
+
+/// Where a taken port `p` may move: `MOVED_BASE + p % 10000 + 100 * i`, i = 1..=20.
+const MOVED_BASE: u16 = 20000;
+
+fn moved_candidates(p: u16) -> impl Iterator<Item = u16> {
+    (1..=20u16).map(move |i| MOVED_BASE + p % 10000 + 100 * i)
+}
+
+/// Bind every listener; also returns the ports that moved, as (guest port, host port).
+fn bind_all(cfg: &ClientConfig, cur: &Current) -> Result<(Guard, Vec<(u16, u16)>), ClientError> {
     let mut guard = Guard(Vec::new());
     check_low_port_offset(cfg.low_port_offset).map_err(ClientError::Config)?;
     if let Some(lp) = &cfg.loop_ports {
         check_loop_ports(lp, &cfg.ports).map_err(ClientError::Config)?;
     }
+    let mut wants = Vec::new();
     for (role, addr, rp) in [
         (0u8, cfg.lab_addr, &cfg.ports.role0),
         (1u8, cfg.loop_addr, &cfg.ports.role1),
     ] {
         let only = if role == 1 { cfg.loop_ports.as_ref() } else { None };
         for &port in rp.tcp.iter().filter(|p| only.is_none_or(|o| o.contains(p))) {
-            let lport = listen_port(cfg, role, port);
-            let std_l = std::net::TcpListener::bind(SocketAddr::new(addr, lport))
-                .and_then(|l| l.set_nonblocking(true).map(|_| l))
-                .map_err(|err| ClientError::Bind { addr, port: lport, err })?;
-            let l = TcpListener::from_std(std_l)
-                .map_err(|err| ClientError::Bind { addr, port: lport, err })?;
-            let cur = cur.clone();
-            guard.0.push(
+            wants.push(Want { role, addr, udp: false, port, lport: listen_port(cfg, role, port) });
+        }
+        for &port in rp.udp.iter().filter(|_| only.is_none()) {
+            wants.push(Want { role, addr, udp: true, port, lport: listen_port(cfg, role, port) });
+        }
+    }
+    // never move a port onto a number this client needs for something else
+    let mut used: Vec<u16> = wants.iter().flat_map(|w| [w.port, w.lport]).chain(cfg.items_port).collect();
+    let mut socks: Vec<Option<Bound>> = wants.iter().map(|_| None).collect();
+    let mut moved = Vec::new();
+    for i in 0..wants.len() {
+        if socks[i].is_some() {
+            continue;
+        }
+        let p = wants[i].port;
+        // moving: every address and protocol of one port goes together
+        let group: Vec<usize> = if cfg.move_taken_ports {
+            (i..wants.len()).filter(|&j| wants[j].port == p).collect()
+        } else {
+            vec![i]
+        };
+        let bound = match bind_group(&wants, &group, None) {
+            Ok(b) => b,
+            Err(e) if cfg.move_taken_ports => {
+                let (q, b) = moved_candidates(p)
+                    .filter(|q| !used.contains(q))
+                    .find_map(|q| bind_group(&wants, &group, Some(q)).ok().map(|b| (q, b)))
+                    .ok_or(e)?;
+                used.push(q);
+                moved.push((p, q));
+                b
+            }
+            Err(e) => return Err(e),
+        };
+        for (j, b) in group.into_iter().zip(bound) {
+            socks[j] = Some(b);
+        }
+    }
+    for (w, sock) in wants.into_iter().zip(socks) {
+        let Want { role, addr, port, lport, .. } = w;
+        let fail = |err| ClientError::Bind { addr, port: lport, err };
+        let cur = cur.clone();
+        let task = match sock.expect("every listener is bound") {
+            Bound::Tcp(std_l) => {
+                let l = TcpListener::from_std(std_l).map_err(fail)?;
                 tokio::spawn(async move {
                     loop {
                         match l.accept().await {
@@ -216,19 +308,9 @@ fn bind_all(cfg: &ClientConfig, cur: &Current) -> Result<Guard, ClientError> {
                         }
                     }
                 })
-                .abort_handle(),
-            );
-        }
-        for &port in rp.udp.iter().filter(|_| only.is_none()) {
-            let lport = listen_port(cfg, role, port);
-            let std_s = std::net::UdpSocket::bind(SocketAddr::new(addr, lport))
-                .and_then(|s| s.set_nonblocking(true).map(|_| s))
-                .map_err(|err| ClientError::Bind { addr, port: lport, err })?;
-            let sock = Arc::new(
-                UdpSocket::from_std(std_s).map_err(|err| ClientError::Bind { addr, port: lport, err })?,
-            );
-            let cur = cur.clone();
-            guard.0.push(
+            }
+            Bound::Udp(std_s) => {
+                let sock = Arc::new(UdpSocket::from_std(std_s).map_err(fail)?);
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 65536];
                     loop {
@@ -244,11 +326,11 @@ fn bind_all(cfg: &ClientConfig, cur: &Current) -> Result<Guard, ClientError> {
                         }
                     }
                 })
-                .abort_handle(),
-            );
-        }
+            }
+        };
+        guard.0.push(task.abort_handle());
     }
-    Ok(guard)
+    Ok((guard, moved))
 }
 
 /// Stand in for every other player: bind `<net>.0.M:p` for each M but `me` and each peer port. A
@@ -441,6 +523,7 @@ async fn handshake(cfg: &ClientConfig, sink: &mut BoxSink, stream: &mut BoxStrea
         launcher_version: cfg.launcher_version.clone(),
         release: cfg.release.clone(),
         activity: cfg.activity,
+        status: cfg.status_file.is_some(),
     };
     if sink.send(WsOut::Text(serde_json::to_string(&hello).unwrap())).await.is_err() {
         return Handshake::Failed("send failed".into());
@@ -476,14 +559,18 @@ fn terminal(end: &End) -> Option<&'static str> {
 }
 
 /// Bind every listener, then keep a session up. Returns only on a bind failure (exit 2) or a
-/// refused handshake (exit 3), or a close that must not be retried (exit 4); a dropped connection is retried with backoff 1, 2, 4 ... 30 s.
+/// refused handshake (exit 3), or a close that must not be retried (exit 4); a dropped connection is retried with backoff 1, 2, 4 ... 30 s,
+/// and so is `server full` once a session was up.
 /// Dropping the future releases the listeners.
 pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) -> ClientError {
     let (cur_tx, cur_rx) = watch::channel::<Option<Arc<Mux>>>(None);
-    let mut _guard = match bind_all(&cfg, &cur_rx) {
+    let (mut _guard, moved) = match bind_all(&cfg, &cur_rx) {
         Ok(g) => g,
         Err(e) => return e,
     };
+    for (port, host) in moved {
+        let _ = events.send(ClientEvent::Moved { port, host });
+    }
     let mut items_bound: Option<u16> = None;
     let mut items_bind_failed = false;
     let mut items_state: Option<ItemsState> = None;
@@ -493,6 +580,8 @@ pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) 
     let mut backoff = 1u64;
     let mut announced = false;
     let mut busy_since: Option<tokio::time::Instant> = None;
+    // one writer across reconnects, so an unchanged status is not rewritten
+    let status = cfg.status_file.clone().map(crate::status::file_writer);
     loop {
         let attempt = async {
             let (mut sink, mut stream) = match connect(&cfg.url).await {
@@ -564,6 +653,9 @@ pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) 
                     advertised.then_some(0),
                     peers.clone().map(PeerLink::Client),
                 );
+                if let Some(write) = &status {
+                    let _ = mux.on_status.set(write.clone());
+                }
                 // install the session before announcing it: a connection accepted after Ready must find it
                 let _ = cur_tx.send(Some(mux.clone()));
                 if peer.is_some() && peer != peer_told {
@@ -579,6 +671,9 @@ pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) 
                 }
                 let end = pump(mux, stream, sink, out_rx, None).await;
                 let _ = cur_tx.send(None);
+                if let Some(write) = &status {
+                    write(&[]); // nobody vouches for the activity now
+                }
                 tracing::warn!(%session, ?end, "relay session ended");
                 if let Some(why) = terminal(&end) {
                     return ClientError::Ended(why.into());
@@ -590,6 +685,11 @@ pub async fn run(cfg: ClientConfig, events: mpsc::UnboundedSender<ClientEvent>) 
                 if since.elapsed() >= cfg.busy_retry {
                     return ClientError::Refused(r);
                 }
+            }
+            // The servers are paused for an update, or full, with a game running: it gets back in when they open.
+            Attempt::Refused(r) if r == "server full" && announced => {
+                busy_since = None;
+                tracing::warn!("the servers take no one in now; trying again");
             }
             Attempt::Refused(r) => return ClientError::Refused(r),
             Attempt::Failed(e) => tracing::warn!("relay connect failed: {e}"),
@@ -678,6 +778,110 @@ mod tests {
         assert_eq!(ClientEvent::ItemsNotOffered.line(), "d1-relay: items not offered");
         assert_eq!(ClientEvent::ItemsCannotBind.line(), "d1-relay: items cannot bind");
         assert_eq!(ClientEvent::Reconnecting.line(), "d1-relay: reconnecting");
+        assert_eq!(ClientEvent::Moved { port: 8080, host: 28180 }.line(), "d1-relay: moved 8080=28180");
         assert_eq!(ClientEvent::Ready { session: "s-1".into(), slot: 2 }.line(), "d1-relay: ready session=s-1 slot=2");
+    }
+
+    /// A port number free for now, and a config whose lab and loopback addresses both need it (TCP on both, UDP on the lab one).
+    fn move_cfg(move_taken_ports: bool) -> (ClientConfig, u16) {
+        let p = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let ports = Allowlist {
+            role0: crate::ports::RolePorts { tcp: vec![p], udp: vec![p] },
+            role1: crate::ports::RolePorts { tcp: vec![p], udp: vec![] },
+        };
+        let cfg = ClientConfig {
+            url: String::new(),
+            key: String::new(),
+            install_id: String::new(),
+            release: String::new(),
+            launcher_version: String::new(),
+            session_name: String::new(),
+            busy_retry: Duration::ZERO,
+            lab_addr: "127.0.0.1".parse().unwrap(),
+            loop_addr: "127.0.0.3".parse().unwrap(),
+            ports: Arc::new(ports),
+            port_offset: 0,
+            low_port_offset: 0,
+            move_taken_ports,
+            loop_ports: None,
+            activity: None,
+            items_port: None,
+            peer_net: DEFAULT_PEER_NET,
+            status_file: None,
+        };
+        (cfg, p)
+    }
+
+    /// Whether the client holds `port` on every address and protocol `move_cfg` needs.
+    fn client_holds(port: u16) -> bool {
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_err()
+            && std::net::UdpSocket::bind(("127.0.0.1", port)).is_err()
+            && std::net::TcpListener::bind(("127.0.0.3", port)).is_err()
+    }
+
+    #[tokio::test]
+    async fn a_free_port_stays() {
+        let (cfg, p) = move_cfg(true);
+        let cur = watch::channel(None).1;
+        let (_g, moved) = bind_all(&cfg, &cur).unwrap();
+        assert_eq!(moved, []);
+        assert!(client_holds(p));
+    }
+
+    #[tokio::test]
+    async fn a_held_port_moves_on_every_address_and_protocol() {
+        let cur = watch::channel(None).1;
+        // held on one address and one protocol only: all of the port moves
+        let (cfg, p) = move_cfg(true);
+        let _held = std::net::TcpListener::bind(("127.0.0.3", p)).unwrap();
+        let (_g, moved) = bind_all(&cfg, &cur).unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].0, p);
+        assert!(moved_candidates(p).any(|q| q == moved[0].1));
+        assert!(client_holds(moved[0].1));
+        // nothing of the port stays at P
+        drop(std::net::TcpListener::bind(("127.0.0.1", p)).unwrap());
+
+        let (cfg, p) = move_cfg(true);
+        let _held = std::net::UdpSocket::bind(("127.0.0.1", p)).unwrap();
+        let (_g2, moved) = bind_all(&cfg, &cur).unwrap();
+        assert_eq!(moved[0].0, p);
+        assert!(std::net::TcpListener::bind(("127.0.0.3", moved[0].1)).is_err());
+    }
+
+    /// With the low-port offset, P is the game's own port: what is held is P + offset, and the line names P.
+    #[tokio::test]
+    async fn a_moved_low_port_is_named_by_the_games_port_not_the_offset_one() {
+        let p: u16 = 81;
+        // the system may hand out a port that no offset may reach (held - p > 64512): take another
+        let (mut cfg, held) = std::iter::repeat_with(|| move_cfg(true))
+            .find(|(_, held)| check_low_port_offset(held - p).is_ok())
+            .unwrap();
+        let _held = std::net::TcpListener::bind(("127.0.0.1", held)).unwrap();
+        cfg.low_port_offset = held - p;
+        cfg.ports = Arc::new(Allowlist {
+            role0: crate::ports::RolePorts { tcp: vec![p], udp: vec![] },
+            role1: crate::ports::RolePorts::default(),
+        });
+        let (_g, moved) = bind_all(&cfg, &watch::channel(None).1).unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].0, p);
+        assert!(moved_candidates(p).any(|q| q == moved[0].1));
+    }
+
+    #[tokio::test]
+    async fn without_the_flag_or_with_no_free_port_the_error_is_the_one_for_p() {
+        let cur = watch::channel(None).1;
+        let (cfg, p) = move_cfg(false);
+        let _held = std::net::TcpListener::bind(("127.0.0.3", p)).unwrap();
+        let e = bind_all(&cfg, &cur).err().unwrap().to_string();
+        assert!(e.starts_with(&format!("d1-relay: cannot bind 127.0.0.3:{p}: ")), "{e}");
+
+        let (cfg, p) = move_cfg(true);
+        let _held = std::net::TcpListener::bind(("127.0.0.3", p)).unwrap();
+        // one of the two may already be held by someone else: then it is taken just the same
+        let _all: Vec<_> = moved_candidates(p).map(|q| std::net::TcpListener::bind(("127.0.0.3", q))).collect();
+        let e = bind_all(&cfg, &cur).err().unwrap().to_string();
+        assert!(e.starts_with(&format!("d1-relay: cannot bind 127.0.0.3:{p}: ")), "{e}");
     }
 }

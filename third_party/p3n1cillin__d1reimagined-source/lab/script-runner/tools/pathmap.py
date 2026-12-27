@@ -62,7 +62,7 @@ def world_paths(o, ex):
         if not d:
             continue
         refs = list(dict.fromkeys(v for v in (u32(d, i) for i in range(0, len(d) - 3, 4))
-                                  if v >> 24 == 0x80 and v >> 16 != 0x8080 and v != b['tag']))
+                                  if v >> 24 in (0x80, 0x81) and v >> 16 != 0x8080 and v != 0x811C9DC5 and v != b['tag']))
         hosts = []
         for t in refs:
             w = o.tag(t)

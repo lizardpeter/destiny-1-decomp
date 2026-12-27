@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <map>
 #include <string>
 
 #include "imgui.h"
@@ -13,8 +14,8 @@
 namespace d1l_settings {
 
 // Opens the screen over the home screen. Saving writes:
-//   %APPDATA%\d1reimagined\launcher.env     the D1_* knobs (read by tools/launcher/Start-D1Session.ps1);
-//   %APPDATA%\d1reimagined\input\*.ini      the key bindings, when a key is changed.
+//   %APPDATA%\ProjectTiger\launcher.env     the D1_* knobs (read by tools/launcher/Start-D1Session.ps1);
+//   %APPDATA%\ProjectTiger\input\*.ini      the key bindings, when a key is changed.
 // A session applies the render size to <emulator>\user\config.json and copies the key bindings into <emulator>\user\input_config for
 // its own length only (destiny_main.cpp), and puts the originals back. Everything applies at the next start.
 void open();
@@ -32,9 +33,12 @@ bool takeRenameRequest();
 // The name now shown (account.json), for the dialog's box; "" when there is none.
 std::string guardianName();
 // True once after "Start over on This PC": the caller asks to confirm, then sets the saved Guardian aside.
-bool takeStartOverRequest();
+int takeStartOverRequest();  // 0 none, 1 This PC, 2 Our servers, 3 the Test server
 // The Guardian name the servers gave this key (account.json cache); "" when none is saved. Settings need not be open.
 std::string savedGuardianName();
+// The key bindings (action id -> key name) in the launcher's own files, and keeping them there; false when they could not be written.
+std::map<std::string, std::string> loadKeys();
+bool saveKeys(const std::map<std::string, std::string>& keys);
 // Reads the saved account again (after a rename went through).
 void refreshAccount();
 

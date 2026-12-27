@@ -76,12 +76,12 @@ function nameIndex(bundles) {
 }
 
 describe("A Stranger's Call sensors and conflux follow the reference", () => {
-  it("arms each sensor terminal, waits for its use, then scans 54 s and 40 s, and arms the conflux as a filter interaction", () => {
+  it("arms each sensor terminal, waits for its use, then scans 18 s and 11 s, and arms the conflux as a filter interaction", () => {
     const sensors = text(`${WORLD}_mission2.esp`).replace(/\r/g, "");
     const SENS = "bundle_22859cf8";
-    assert.match(sensors, new RegExp(`pf_sensor01\\.announce\\(\\)\\n\\s+${SENS}\\.arm_sensor01\\(\\)\\n\\s+sleep_until\\(${SENS}\\.sensor01_used\\(\\)\\)\\n\\s+${SENS}\\.sensor01_disarm\\(\\)\\n\\s+sleep\\(54\\)`));
-    assert.match(sensors, new RegExp(`pf_sensor02\\.announce\\(\\)\\n\\s+${SENS}\\.arm_sensor02\\(\\)\\n\\s+sleep_until\\(${SENS}\\.sensor02_used\\(\\)\\)\\n\\s+${SENS}\\.sensor02_disarm\\(\\)\\n\\s+sleep\\(40\\)`));
-    assert.match(sensors, /STAND-IN: that the scan length follows the use/, "the stand-in is labelled in the phase header");
+    assert.match(sensors, new RegExp(`pf_sensor01\\.announce\\(\\)\\n\\s+${SENS}\\.arm_sensor01\\(\\)\\n(?:\\s+#.*\\n)?\\s+sleep_until\\(${SENS}\\.sensor01_used\\(\\) or enc_entrance_m01\\.passed\\(\\)\\)\\n\\s+${SENS}\\.sensor01_disarm\\(\\)\\n\\s+${SENS}\\.sensor01_scan\\(\\)\\n\\s+sleep\\(18\\)`));
+    assert.match(sensors, new RegExp(`pf_sensor02\\.announce\\(\\)\\n\\s+${SENS}\\.arm_sensor02\\(\\)\\n\\s+sleep_until\\(${SENS}\\.sensor02_used\\(\\) or enc_entrance_m01\\.passed\\(\\)\\)\\n\\s+${SENS}\\.sensor02_disarm\\(\\)\\n\\s+${SENS}\\.sensor02_scan\\(\\)\\n\\s+sleep\\(11\\)`));
+    assert.match(sensors, /whether the player must stay for the scan is not observed/, "what is not observed is said in the phase header");
     const sensEnc = text(`${SENS}.es`);
     assert.ok(sensEnc.split(/\r?\n/).includes("@activity_bundle(0x22859cf8)"), "the sensors' bundle is declared by its group id");
     for (const n of ["pf_sensor01", "pf_sensor02"]) assert.ok(sensEnc.includes(`${WORLD}_interact ${n}`), `${n} is an interact member`);
@@ -421,7 +421,8 @@ describe("Venus entrance without assist", { skip: skipReplay }, () => {
     assert.ok(r.objectives.some((o) => o.name.includes("pf_kill_vex") && o.state === 2 && o.tick < right));
     assert.ok(r.objectives.some((o) => o.name.includes("pf_resist_vex") && o.state === 1 && o.tick === right));
     for (const name of ["pf_kill_vex", "pf_resist_vex"]) {
-      const changes = r.objectives.filter((o) => o.name.includes(name));
+      // one entry per state: the waypoint calls resend the row
+      const changes = r.objectives.filter((o) => o.name.includes(name)).filter((o, i, all) => o.state !== all[i - 1]?.state);
       assert.ok(changes.some((o) => o.state === 2 && o.tick < r.placedAt("sq_def_anchor01")), JSON.stringify(changes));
       assert.deepEqual(changes.map((o) => o.state), [1, 2, 3, 0], "incoming, active, complete, clear");
       assert.ok(changes[2].tick >= cleared && changes[2].tick < closing, JSON.stringify(changes));

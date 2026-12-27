@@ -20,6 +20,7 @@ quest_lithium_wave quest_encounter_wave01
 quest_lithium_skirmish quest_encounter_skirmish00
 quest_lithium_wave_b quest_encounter_wave02
 quest_lithium_squadwait cw_0
+encounter_handle bundle_525631ef  # recorded sequences
 
 def arm_squad(sq):
     pass
@@ -123,3 +124,16 @@ script sc_boss():
 
 def boss_cleared():
     return boss_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_spider_boss.area_entered()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sq_spider_boss.was_reported_alive())
+    sleep_until(sq_spider_boss.alive_count() == 0)
+    sleep(2.4)
+    bundle_525631ef.msm_lit_050_010_seq.cue_start()
+# end of recorded sequences

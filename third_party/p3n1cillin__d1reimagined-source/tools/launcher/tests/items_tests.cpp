@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Unit tests for the "Items (This PC)" button's pure rules (d1l/items_path.h). Run: build.ps1 -Test
@@ -26,6 +26,10 @@ int main() {
     EXPECT(bundledPythonExe(L"rel") == L"rel\\bin\\python\\pythonw.exe");
     EXPECT(bundledPythonExe(L"rel\\") == L"rel\\bin\\python\\pythonw.exe");
     EXPECT(bundledPythonExe(L"").empty());
+    EXPECT(d1l::sandboxNode(L"rel\\") == L"rel\\bin\\node\\node.exe");
+    EXPECT(d1l::sandboxScript(L"rel") == L"rel\\tools\\script-host\\tools\\launch.mjs");
+    EXPECT(d1l::sandboxCommandLine(L"n", L"s", L"D:\\my games\\CUSA00219\\", 7) == L"\"n\" \"s\" --game \"D:\\my games\\CUSA00219\" --parent 7");
+    EXPECT(d1l::sandboxCommandLine(L"n", L"s", L"", 7) == L"\"n\" \"s\" --parent 7");
     EXPECT(itemManagerScript(L"rel dir x/") == L"rel dir x\\tools\\item_manager\\item_manager.py");
     EXPECT(itemManagerScript(L"").empty());
 

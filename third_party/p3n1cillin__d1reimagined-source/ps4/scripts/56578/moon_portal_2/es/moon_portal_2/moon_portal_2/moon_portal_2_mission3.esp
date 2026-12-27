@@ -10,6 +10,7 @@
 
 moon_portal_2_goto_nav pf_tv_lowercitadel_entrance
 encounter_handle enc_uppercitadel_portal2
+encounter_handle enc_wormway_portal2
 sequence moon_portal2_ogreroar01
 sequence moon_portal2_ogreroar02
 
@@ -20,9 +21,10 @@ script complete(): pass
 script main():
     enc_uppercitadel_portal2.arm_roars()
     pf_tv_lowercitadel_entrance.announce()
-    sleep_until(enc_uppercitadel_portal2.first_roar() or enc_uppercitadel_portal2.second_roar() or pf_tv_lowercitadel_entrance.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(enc_uppercitadel_portal2.first_roar() or enc_uppercitadel_portal2.second_roar() or pf_tv_lowercitadel_entrance.reached() or enc_wormway_portal2.entered())
     moon_portal2_ogreroar01.start()
-    sleep_until(enc_uppercitadel_portal2.second_roar() or pf_tv_lowercitadel_entrance.reached())
+    sleep_until(enc_uppercitadel_portal2.second_roar() or pf_tv_lowercitadel_entrance.reached() or enc_wormway_portal2.entered())
     moon_portal2_ogreroar02.start()
     sleep_until_timeout(pf_tv_lowercitadel_entrance.reached(), 15)  # open value: ours, the few steps from the second roar to the entrance
     pf_tv_lowercitadel_entrance.finish()

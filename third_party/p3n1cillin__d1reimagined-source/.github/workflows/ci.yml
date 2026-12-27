@@ -12,6 +12,12 @@ on:
 permissions:
   contents: read
 
+# Keep cargo test and the package controls (cargo run) on matching profiles.
+# CI does not publish these binaries. Local debugging and releases keep their defaults.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -97,6 +103,10 @@ jobs:
       - run: test "${{ needs.python-windows-part.result }}" = success
 
   rust-package-tools:
+    # Both OS checks are required. Keep the matrix even when the files cannot
+    # affect Rust. Only an explicit skip from the base revision saves the build.
+    needs: inputs
+    if: always() && !cancelled()
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -106,17 +116,25 @@ jobs:
       run:
         working-directory: ps4/d1-server
     steps:
+      - name: Report unaffected package tools
+        working-directory: .  # no checkout on this path
+        if: needs.inputs.outputs.skip_rust == 'true'
+        run: echo "No Rust inputs changed"
       - uses: actions/checkout@v7
+        if: needs.inputs.outputs.skip_rust != 'true'
       - name: Package and platform tests
+        if: needs.inputs.outputs.skip_rust != 'true'
         run: cargo test --locked -p d1-pkg --bin d1-byte-scan --bin d1-platform --bin d1-pkg-header-audit
       - name: Scanner and platform controls
+        if: needs.inputs.outputs.skip_rust != 'true'
         run: |
           cargo run --locked -p d1-pkg --bin d1-byte-scan -- controls
           cargo run --locked -p d1-pkg --bin d1-platform -- controls
       - name: Synthetic tracer and gate tests
+        if: needs.inputs.outputs.skip_rust != 'true'
         run: cargo test --locked --manifest-path ../d1-trace/Cargo.toml --no-default-features
 
-  # Left out: d1-activity-host (needs private game inputs), d1-pkg (covered above),
+  # d1-activity-host's tests that need private game inputs skip themselves. Left out: d1-pkg (covered above),
   # and d1-live live-process tests (a fixture process and ptrace debug registers).
   rust-workspace:
     needs: inputs
@@ -134,14 +152,17 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ps4/d1-server/target
-          key: rust-workspace-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
-          restore-keys: rust-workspace-
+          key: rust-ci-linux-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          restore-keys: rust-ci-linux-
       - name: Native build dependencies for shadnet-proto and d1-oracle
         run: (sudo apt-get -o Acquire::Retries=3 update -q || echo "::warning::apt-get update reported an error; installing from the index that was fetched") && sudo apt-get -o Acquire::Retries=3 install -y -q protobuf-compiler libclang-dev ninja-build
       - name: Workspace tests
+        # The test harness runs several multi-threaded Tokio runtimes in parallel.
+        env:
+          TOKIO_WORKER_THREADS: "2"
         run: >-
           cargo test --locked --no-fail-fast --workspace
-          --exclude d1-activity-host --exclude d1-pkg --exclude d1-live
+          --exclude d1-pkg --exclude d1-live
       - name: Explain d1-oracle tests skipped without private inputs
         run: cargo test --locked -p d1-oracle -- --show-output
       - name: d1-live library tests
@@ -164,8 +185,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ps4/d1-server/target
-          key: rust-workspace-windows-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
-          restore-keys: rust-workspace-windows-
+          key: rust-ci-windows-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          restore-keys: rust-ci-windows-
       - name: Native build dependencies for shadnet-proto and d1-oracle
         shell: pwsh
         run: |
@@ -182,6 +203,9 @@ jobs:
           }
           "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Workspace tests
+        # The test harness runs several multi-threaded Tokio runtimes in parallel.
+        env:
+          TOKIO_WORKER_THREADS: "2"
         shell: pwsh
         run: python tools/check.py --rust
       - name: d1-live library tests
@@ -190,44 +214,25 @@ jobs:
         run: cargo test --locked -p d1-live --lib
 
   # The mission-script sidecar's Node tests (tools/script-host), against BullShcript (MIT) built
-  # from Blam Network's public tiger repository at a pinned commit. The sparse checkout leaves out
-  # packages/fukugen-daihon: those scripts are unlicensed and stay out of CI as well as the repo,
-  # so the tests that need them skip here. Not a required check.
-  # Since 22 Nov 2026 that repository is no longer public. When it can't be cloned, the job warns and
-  # skips instead of failing every pull request. Run the tests locally against your own copy:
-  # D1_TIGER_DIR=<your tiger checkout> node --test (in tools/script-host).
+  # from the copy in tools/script-host/third_party/tiger. The unlicensed script set (fukugen-daihon) is not
+  # part of it, so the tests that need it skip here. Not a required check.
   script-host:
     needs: inputs
     if: always() && !cancelled() && needs.inputs.outputs.skip_scripts != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      TIGER_COMMIT: 82c57cb482767e0ba07030e988b7bfaa6b1a4bd9
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Build BullShcript
-        id: tiger
-        env:
-          GIT_TERMINAL_PROMPT: '0'
+        working-directory: tools/script-host/third_party/tiger
         run: |
-          if ! git clone --quiet --filter=blob:none --no-checkout https://github.com/Blam-Network/tiger.git "$RUNNER_TEMP/tiger"; then
-            echo "::warning title=script-host tests skipped::Blam Network's tiger repository could not be cloned (it is no longer public). The script-host Node tests did not run; run them locally with D1_TIGER_DIR set."
-            echo "skip=1" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          cd "$RUNNER_TEMP/tiger"
-          git sparse-checkout set --cone packages/bullshcript packages/gibbon packages/poodle packages/rsat packages/datamine packages/tiger-packets scripts
-          git checkout --quiet "$TIGER_COMMIT"
           npm ci --ignore-scripts --no-audit --no-fund
-          npm run build -w @blamnetwork/bullshcript
+          npm run build -w @blamnetwork/poodle -w @blamnetwork/gibbon -w @blamnetwork/bullshcript
       - name: Node tests
-        if: steps.tiger.outputs.skip != '1'
         working-directory: tools/script-host
-        env:
-          D1_TIGER_DIR: ${{ runner.temp }}/tiger
         run: node --test
 
   launcher-ui:
@@ -250,6 +255,34 @@ jobs:
           npm test
           npm run build
 
+  # The website and the Discord bot (website/): page build, Worker tests, browser and performance checks. Runs only
+  # when website/ or the CI files change. Not a required check.
+  website:
+    needs: inputs
+    if: always() && !cancelled() && needs.inputs.outputs.skip_website != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run check
+      # A new advisory must not turn a pull request red.
+      - run: npm audit || echo "::warning::npm audit found advisories"
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: npm run test:browser
+        env:
+          # On failure, the responsive test prints which elements overflow at 320 px.
+          QA_DEBUG: '1'
+      - run: npm run performance:ci
+
   # No game files, firmware, keys or large binaries. After reviewing an exception, a maintainer labels
   # the PR "inputs-reviewed" and re-runs this job.
   inputs:
@@ -257,6 +290,7 @@ jobs:
       skip_rust: ${{ steps.scope.outputs.skip_rust }}
       skip_scripts: ${{ steps.scope.outputs.skip_scripts }}
       skip_launcher: ${{ steps.scope.outputs.skip_launcher }}
+      skip_website: ${{ steps.scope.outputs.skip_website }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -371,10 +405,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ps4/d1-server/target
-          key: clippy-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
+          key: clippy-ci-linux-${{ hashFiles('ps4/d1-server/Cargo.lock') }}
           restore-keys: |
-            clippy-
-            rust-workspace-
+            clippy-ci-linux-
+            rust-ci-linux-
       - name: Native build dependencies for shadnet-proto and d1-oracle
         run: (sudo apt-get -o Acquire::Retries=3 update -q || echo "::warning::apt-get update reported an error; installing from the index that was fetched") && sudo apt-get -o Acquire::Retries=3 install -y -q protobuf-compiler libclang-dev ninja-build
       - name: Clippy, warnings are errors

@@ -35,6 +35,8 @@ pub struct SetConfig {
     pub launch_cmd: Option<String>,
     pub stop_cmd: Option<String>,
     pub store_root: PathBuf,
+    /// Where `d1-slot` writes each shared set's `<slot>.seat` secret (hosting's `D1H_ENV_DIR`).
+    pub seat_dir: PathBuf,
     pub log_root: PathBuf,
     pub ready_timeout: Duration,
     pub idle_stop: Duration,
@@ -67,6 +69,7 @@ impl Default for SetConfig {
             launch_cmd: None,
             stop_cmd: None,
             store_root: PathBuf::from("store"),
+            seat_dir: PathBuf::from("/run/d1set"),
             log_root: PathBuf::from("logs"),
             ready_timeout: Duration::from_secs(120),
             idle_stop: Duration::from_secs(600),
@@ -129,7 +132,20 @@ pub enum Sets {
     Managed(Arc<Manager>),
 }
 
+fn read_seat_secret(seat_dir: &std::path::Path, slot: u32) -> Option<String> {
+    let secret = std::fs::read_to_string(seat_dir.join(format!("{slot}.seat"))).ok()?;
+    Some(secret.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
 impl Sets {
+    /// The secret `d1-slot` made when it started the shared set in `slot`: what that set takes a seat line with.
+    pub fn seat_secret(&self, slot: u32) -> Option<String> {
+        match self {
+            Sets::Static { .. } => None,
+            Sets::Managed(m) => read_seat_secret(&m.cfg.seat_dir, slot),
+        }
+    }
+
     pub async fn acquire(
         &self,
         tester: &str,
@@ -197,6 +213,24 @@ impl Sets {
         match self {
             Sets::Static { .. } => (end_and_wait(ender, tester, why).await, false),
             Sets::Managed(m) => m.end_tester(tester, ender, why).await,
+        }
+    }
+
+    /// Where the sets' player stores are; None for fixed targets.
+    pub fn store_root(&self) -> Option<&std::path::Path> {
+        match self {
+            Sets::Static { .. } => None,
+            Sets::Managed(m) => Some(&m.cfg.store_root),
+        }
+    }
+
+    /// Stop `tester`'s own set if it runs with no session on it.
+    pub async fn stop_idle(&self, tester: &str) {
+        let Sets::Managed(m) = self else { return };
+        let Some(ts) = m.inner.lock().unwrap().by_tester.get(tester).cloned() else { return };
+        let mut st = ts.state.lock().await;
+        if !st.dead && !st.dying && st.running && st.refs == 0 {
+            m.stop_locked(&ts, &mut st).await;
         }
     }
 
@@ -841,6 +875,7 @@ mod env_tests {
     fn cfg() -> SetConfig {
         SetConfig {
             store_root: PathBuf::from("store"),
+            seat_dir: PathBuf::from("/run/d1set"),
             ..SetConfig::default()
         }
     }
@@ -923,5 +958,17 @@ mod env_tests {
             Some(PathBuf::from("store").join("alice"))
         );
         assert_eq!(get(&env, "D1R_SLOT"), Some("3"));
+    }
+}
+
+#[cfg(test)]
+mod seat_tests {
+    #[test]
+    fn a_shared_sets_secret_is_read_from_the_store_root() {
+        let dir = std::env::temp_dir().join(format!("d1-relay-seat-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("3.seat"), "abc\n").unwrap();
+        assert_eq!(super::read_seat_secret(&dir, 3).as_deref(), Some("abc"));
+        assert_eq!(super::read_seat_secret(&dir, 4), None);
     }
 }

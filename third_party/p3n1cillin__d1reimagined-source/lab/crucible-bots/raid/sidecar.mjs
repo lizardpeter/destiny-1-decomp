@@ -7,6 +7,7 @@
 // - what stands where in the raid goes to content/generated/raid.json, which the bots read (raid_state.mjs, bodylab/raid.py)
 // - a player monitor counts everybody in its volume, the player and the bots (raid_people.mjs): the client counts by identity, and
 //   the bots have the player's
+// - what a bot carries is his, and what he used is reported as his console would (raid_hands.mjs)
 // - who is dead: the client reports a bot's death as the player's own. While there are bots, everybody is dead when the player is
 //   down and no bot stands, or none has got him up in GIVE_UP_S
 // Without bots in the game it says what the scripts say.
@@ -15,6 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { makeHands } from "./raid_hands.mjs";
 import { makePeople } from "./raid_people.mjs";
 import { makeRaidState } from "./raid_state.mjs";
 
@@ -28,6 +30,7 @@ const BRAINS_BACK_S = 60;      // ours: so long the brains may be silent (a rest
 const note = (text) => process.stderr.write(`crucible-bots: ${text}\n`);
 const raid = makeRaidState({ file: join(GEN, "raid.json"), note });
 const people = makePeople({ note });
+const hands = makeHands({ note });
 
 const read = { at: 0, poses: undefined };
 // What the brains last wrote (bot-poses.json), read at most four times a second; undefined while they are not running.
@@ -74,7 +77,7 @@ function main() {
     const start = (hello) => {
         const file = hello.bundles_path ?? (process.env.D1_BUNDLES_DIR && join(process.env.D1_BUNDLES_DIR, `${hello.activity}.json`));
         const places = join(GEN, "bundles-export", `${hello.activity}.places.json`);
-        if (file && existsSync(file) && existsSync(places)) { people.load(hello.activity, file, places); raid.load(hello.activity, file); }
+        if (file && existsSync(file) && existsSync(places)) { people.load(hello.activity, file, places); hands.load(hello.activity, file, places); raid.load(hello.activity, file); }
         child = spawn(process.execPath, [SIDECAR], { stdio: ["pipe", "pipe", "inherit"] });
         child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
         createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", fromScripts);
@@ -85,7 +88,7 @@ function main() {
             const m = JSON.parse(line);
             if (m.type === "phase") { raid.phaseIs(m.name); people.again(); }
             if (m.type === "hard_wipe_armed") raid.darkIs(!!m.armed);
-            if (m.type === "rows") raid.rows(m);
+            if (m.type === "rows") { raid.rows(m); hands.rows(m); }
             if (m.type === "all_dead") {
                 if (withBots()) return;                  // (one player and one death: everybody, to the scripts)
                 raid.wipeIs(m.dead);
@@ -94,7 +97,7 @@ function main() {
                 raid.write();
                 const word = partyWord();
                 if (word) { toHost(word); if (word.type === "all_dead") raid.wipeIs(word.dead); }
-                for (const h of people.tick(poses())) { toScripts(h); raid.report(h); }
+                for (const h of [...people.tick(poses()), ...hands.uses(poses())]) { toScripts(h); raid.report(h); }
             }
         }
         process.stdout.write(line + "\n");
@@ -105,6 +108,7 @@ function main() {
         if (!child) start(m ?? {});
         if (raid.on && m) {
             if (m.type === "player_monitor") { const count = people.report(m, poses()); if (count !== m.count) { m = { ...m, count }; line = JSON.stringify(m); } }
+            if (m.type === "object_held") { m = hands.held(m, poses()); line = JSON.stringify(m); }
             raid.report(m);
         }
         child.stdin.write(line + "\n");

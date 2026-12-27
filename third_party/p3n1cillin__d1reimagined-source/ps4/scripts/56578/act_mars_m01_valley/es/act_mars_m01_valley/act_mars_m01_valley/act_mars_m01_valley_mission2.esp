@@ -8,10 +8,13 @@
 # own; each has a placement, sp_placement_vent and sp_placement_control, an object with its filter
 # in the plains bundle). The phase's triggers (pt_dunes, pt_control, pt_control_near, each with
 # its volume) are read from the names (ours): the party reaching the dunes is what starts the
-# plains' squads, and the party near the control is what places the control's object; pt_control
-# is declared and not waited on. Each placement is placed as its objective starts and the
-# objective is done once a player has used it (ours). What using them does in the world is not
-# written.
+# plains' squads. The vent objective is done and the control's announced when the vent's scan ends
+# (3 s after the use), and the control's object is placed 1.8 s later (ours); pt_control_near is
+# declared and not waited on. A recording of the original has the vent used and, about 25 s later,
+# the control's object and the holo control move (the cage, the door and the lights follow 3 s
+# after), which with our 6 + 14 s puts the start about 5 s after the vent; pt_control is declared
+# and not waited on. Each placement is placed as its objective starts and the objective is done
+# once a player has used it (ours). What using them does in the world is not written.
 
 act_mars_m01_valley_objective_nav sp_objective_vent
 act_mars_m01_valley_objective_nav sp_objective_control
@@ -22,6 +25,7 @@ trigger_volume tv_control
 player_trigger pt_control bind(tv_control)
 trigger_volume tv_control_near
 player_trigger pt_control_near bind(tv_control_near)
+encounter_handle bundle_11b7a83e  # recorded sequences
 
 script init(): pass
 
@@ -30,17 +34,42 @@ script complete(): pass
 script main():
     sp_objective_vent.announce()
     pt_dunes.reset()
-    sleep_until(pt_dunes.is_triggered())
+    sleep_until_timeout(pt_dunes.is_triggered(), 180)  # ours: the waypoint is outside this volume
     enc_plains_m01.begin_plains()
     enc_plains_m01.place_garage()
     enc_plains_m01.arm_vent()
     sleep_until(enc_plains_m01.vent_used())
     enc_plains_m01.vent_disarm()
+    sleep(3)  # the Ghost's scan of the vent, as vent_disarm starts it
     sp_objective_vent.finish()
     sp_objective_control.announce()
-    pt_control_near.reset()
-    sleep_until(pt_control_near.is_triggered())
+    sleep(1.8)  # ours; the vent's object is deleted within this wait
     enc_plains_m01.arm_control()
     enc_plains_m01.begin_garage_control()
     sleep_until(enc_plains_m01.garage_opened())
     sp_objective_control.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_vent.seq_is_up())
+    sleep(1)
+    bundle_11b7a83e.seq_dialog_plains_intro.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(sp_objective_vent.seq_is_done())
+    bundle_11b7a83e.seq_dialog_plains_vent_complete.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(bundle_11b7a83e.seq_dialog_plains_vent_complete.is_done())
+    sleep(2.7)
+    bundle_11b7a83e.seq_dialog_plains_control.cue_start()
+
+@startup()
+script seq_cue_4():
+    sleep_until(bundle_11b7a83e.seq_dialog_plains_intro.is_done())
+    sleep(0.3)
+    bundle_11b7a83e.seq_dialog_plains_dunes.cue_start()
+# end of recorded sequences

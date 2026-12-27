@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_deltas_com01\patrol_deltas_com01_vip_target.esu
+#
+# The target of a VIP mission and its guards (rows <name>._squad[0], ._squad[1] and ._objective). Ours: one target, as many guards as any squad has.
+# Not written: _player_monitor, _trigger_volume and _squad_group.
+
+static_array<squad, 2> _squad
+objective _objective
+
+def user_import():
+    _squad[0].set_objective(_objective)
+    _squad[1].set_objective(_objective)
+
+def place():
+    _squad[0].place(1)
+    _squad[1].place()
+
+def remove():
+    _squad[0].clear()
+    _squad[1].clear()
+
+def is_away():
+    return _squad[0].is_away()
+
+def is_down():
+    return _squad[0].was_reported_alive() and not _squad[0].is_alive()

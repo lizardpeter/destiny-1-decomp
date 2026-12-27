@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\raid_epiphany\raid_epiphany_portal.esu
+#
+# Where Oryx' fist came down (rows portal[n].*, one beside each plate of the field): the tear in the
+# world he leaves there. Whoever steps into it is torn out of the world, and the client says who.
+# The rows o_darkness_volume and o_darkness_mode_applier were never made in the one run of the
+# original seen, only taken away with the other. Our name for the class.
+
+object o_darkness_object
+object o_darkness_volume
+object o_darkness_mode_applier
+
+def open():
+    o_darkness_object.create()
+
+def close():
+    o_darkness_object.delete_object()
+    o_darkness_volume.delete_object()
+    o_darkness_mode_applier.delete_object()

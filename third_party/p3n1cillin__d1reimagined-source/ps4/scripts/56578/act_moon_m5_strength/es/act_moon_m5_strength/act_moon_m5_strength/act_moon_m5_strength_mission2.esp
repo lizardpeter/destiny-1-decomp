@@ -10,6 +10,7 @@
 
 act_moon_m5_strength_goto_area_nav pf_objective_goto
 location launchtubes
+encounter_handle bundle_d53aaa20
 
 script init(): pass
 
@@ -20,5 +21,6 @@ def user_import():
 
 script main():
     pf_objective_goto.announce()
-    sleep_until(pf_objective_goto.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_objective_goto.reached() or bundle_d53aaa20.entered())
     pf_objective_goto.finish()

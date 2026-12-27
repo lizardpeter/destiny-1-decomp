@@ -13,14 +13,21 @@ player_objective _player_objective
 sequence _incoming_sequence
 sequence _completion_sequence
 
+bool seq_up = false  # recorded sequences
 def announce():
     _incoming_sequence.start()
     _player_objective.set_incoming()
     sleep_until_timeout(_incoming_sequence.is_done(), 15)  # open value (see above)
     _player_objective.set_active()
+    seq_up = true  # recorded sequences
 
 def finish():
     _player_objective.set_complete()
     _completion_sequence.start()
     sleep_until_timeout(_completion_sequence.is_done(), 15)  # open value (see above)
     _player_objective.clear()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+def seq_is_up():
+    return seq_up
+# end of recorded sequences

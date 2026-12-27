@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_accel_com01\patrol_accel_com01_taken_area.esu
+#
+# A place of a Taken hunt (rows <name>._blight_group[0] and [1] and ._taken_area_fx, the darkness). Not written: the squads the Taken
+# summon (_sq_trooper_summon, _sq_wizard_summon) and the utilities.
+
+static_array<patrol_accel_com01_taken_group, 2> _blight_group
+object _taken_area_fx
+
+def group(which):
+    return _blight_group[which]
+
+def darken():
+    if not _taken_area_fx.is_present():
+        _taken_area_fx.create()
+
+def lighten():
+    if _taken_area_fx.is_present():
+        _taken_area_fx.delete_object()

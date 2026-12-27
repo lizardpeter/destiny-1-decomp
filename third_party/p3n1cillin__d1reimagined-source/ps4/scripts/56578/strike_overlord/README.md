@@ -102,7 +102,7 @@ slice set 96) are fought while the first phase is still in 152, and the boss wav
 Replay (script seconds, from the test): `overlord_hold_door_phase` begins at 44 s,
 `overlord_hold_tank_phase` 110, `overlord_deck_goto_phase` 280, `overlord_crux_goto_phase` 403,
 `overlord_crux_boss_phase` 426, `overlord_crux_post_boss_phase` 593, `activity_complete` at about 596 s with
-29 assists; nearly all of it assist waits (20 s each) where a player would be the real wait. 107 declared
+29 assists; nearly all of it assist waits (20 s each) where a player would be the real wait. 113 declared
 members, every one a row of its bundle with the row's type; no member is "not a row".
 
 ## Values that are not content rows
@@ -123,15 +123,30 @@ members, every one a row of its bundle with the row's type; no member is "not a 
   after the bosses and not before: inferred from names.
 - No hard wipe is armed (`@hard_wipe()` appears nowhere): retail's flags for this strike are unknown.
 
+## Doors
+
+The doors and vents are device rows (type 22), ordered only with `D1_AH_SCRIPTS_DEVICE_ROWS=1`. The positions and the
+moments they change at are `capture` (one run); tying a moment inside a phase to our events is **inferred**. Offline only.
+
+| Bundle (script) | Rows ordered |
+|---|---|
+| `0x3fb99687` (`enc_bow_overlord`) | the ship's bow door: open as the strike starts |
+| `0x02a9932b` (`enc_doors_overlord`) | the wall door (hold goto), the engine bay and hangar doors (hall), the deck door (deck goto) |
+| `0xeff1b0c8` (`enc_hold_overlord`) | the six vents: closed at the start, open for the hall, closed again when the tank is down |
+| `0xf5e6b957` (`enc_hull_overlord`) | the hull door (deck goto), the crux door (crux goto) |
+| `0x74c2d39e` (`enc_arena_overlord`) | the arena door and the boss door, open as the boss phase starts; the capture's shutting of the arena door is not written |
+
 ## Not written (open items)
 
-- The `_taken` variants of the squads, the Taken turrets and goto-deck squads, the mines, vents, the ammo
+- The `_taken` variants of the squads, the Taken turrets and goto-deck squads, the mines, the ammo
   squads and crates, the fx objects.
 - The squad groups, the firing areas and their sets, the boss machines and safeguards, the central pillar and
   generator of the crux, the slippery and ultra-health hop-ons.
 - The deck's retreat, hull and crux volumes (`pt_retreat01`, `pt_retreat02`, `pt_enter_hull`,
   `pt_enter_crux`), the dynamic objects and the racial loot.
-- The objectives' own object rows (encounter bindings), their nav points and the `navigation` rows;
+- The objectives' own object rows (encounter bindings) and the `navigation` rows. (Waypoints are written:
+  an objective's own nav point where it has one, and the phase's `_nav_point` for `pf_destroy_tank` and
+  `pf_disable_turrets`, as the live capture carries it. `pf_kill_bosses` has none.)
   `pf_interact_boss_placement`'s object filter is declared and unused.
 - The block's ambient layer (`enc_block_amb`, 552 rows: a blight and glyph encounter; no phase names it).
 
@@ -152,4 +167,28 @@ profile's `[sidecar]` section) and `D1_AH_SCRIPTS_ASSIST=15` run the strike's ow
 
 ## The wait on a squad (ours)
 
-**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `strike_overlord_squadwait.esu` and in the `carry_clock` thread of each encounter script that waits on squads. A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()` or `count_at_firing_area()`) has then read 0 for 3 s; a count above 0 in that time starts the 3 s again. A squad reported alive has no cap. A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `strike_overlord: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. A boss (a one-member squad whose row name ends in `boss`, `boss_squad` or `miniboss`; ours, the export has no boss flag) is never carried on: the script says what it waits for every 60 s. Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss rule and the carry-on itself are open values of ours. A squad of this world that the scripts wait on in another way (a prefab class, a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.
+**Ours, a stand-in: how long to wait on a squad the client never senses is not in the game's data.** The waits on squads in this world's encounter scripts (`squads_dead()` and `fight()`) go through one shared rule, written in `strike_overlord_squadwait.esu` and in the `carry_clock` thread of each script that waits on squads.
+- A squad counts as fallen only after the client reported it alive (`was_reported_alive()`: a count above 0 for this placement; the placed roster does not count, and a 0 reported before the squad spawned is not a kill) and its count (`alive_count()`, or `count_at_firing_area()` when a named member keeps the roster up) has then held at 0 for 3 s (`held_down()`, measured by the host from the client's own reports; a count above 0 in that time starts the 3 s again). A squad reported alive has no cap of its own, but the wait on every ordinary squad (never a boss, a tank or a named mini-boss, nor a one-member squad of a last fight that was reported alive) also goes on once nothing in the fight of its script has changed for 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party is in the area with nobody down, also when the squad was never reported alive; so a stuck or unreachable enemy cannot hold the mission, and a fight left alone for that long goes on too (ours).
+- A squad the client has not reported alive (never reported, or reported only at 0) more than 60 s after ITS OWN placement is carried on: the wait ends and the script writes one line, `strike_overlord: the client never reported <squad> alive within 60 s of placing it, carrying on`, never earlier, never for a squad that is not placed, never twice; a new placement (after a hard wipe) starts the 60 s again. No squad is carried on until the client has reported at least one squad alive in this world (`reports_flowing()`); until then every wait holds and one line per 60 s says "no squad report from the game yet in this world: waits hold".
+- Never carried on: a boss (a one-member squad whose row name ends in `boss`, `boss_squad`, `miniboss` or `ultra`, with none of cloud, trash, add, minion or wave in it; ours, the export has no boss flag) and the squads of the world's last kill wait before its end unless it is written as squads_spent() (computed by the generator from the phase scripts). They log what they wait for every 60 s. Also never carried on: the squads of the world's last kill wait(s) before its end (a last wait written as squads_spent() is not one of these) (and, for a phase that ends on an interaction, the fight before it), and the named bosses of the footage of the original (carry.mjs NAMED_TARGETS; The Coming War's Taken knight, Syrok).
+- Not waited on: a squad whose members are all transport archetypes (dropship, pilot, skiff, cloud) AND that is a vehicle (its archetypes include a dropship, skiff or cloud, or its name holds dropship, drop, skiff, cutter, hawk, cloud or harvester; a name with pike, tank, cyclops, minion or anchor never is (bar a harvester), nor is a boss that is not a skiff; a name with cloud always is). It is placed as before; the script says "not waited on (transport)" once per run. A squad with no member archetype in the export is not tracked: it keeps the plain count, released at once.
+- Open, not seen: a squad re-placed after a hard wipe at the same count may not be re-reported by the client; a never-carried squad would then hold.
+- Open, not changed: footage of the original shows a mission-end countdown of about 30 s after the complete banner (one observation); ours waits 3 s before set_activity_complete().
+- Every wait writes a line when it starts and one naming what released it. The 3 s, 60 s and 60 s, the boss and transport rules and the carry-on itself are open values of ours. No clock ends a fight in which something still happens; the 180 s idle release above is the one time limit on a squad. A squad of this world that the scripts wait on in another way (a hand-written wait) is not covered. Offline results only: nothing here says how it plays in game.
+
+## A party already past the spot (ours)
+
+Ours: phase 2 ended on a spot on the way out. That wait now also ends when the client reports a later area past the spot (the host says which area bundles are active), so a party that ran or fell past the spot is not held. Offline results only: nothing here says how it plays in game.
+
+## A fight already left behind (ours)
+
+Ours: in phases 1, 2, 4 a wait on a fight, console or flag of an area also ends once every player has been in a later area, one the mission has not used before: the area's own scripts stop running when no player is left there, so the wait could never end. In a fireteam the fight goes on while one player has not been further, and its area's scripts keep running. A squad left behind is not removed. Not covered: bosses, hard-wipe rooms, ways the script itself keeps shut. Offline results only: nothing here says how it plays in game.
+
+## Opening orders taken from a recording of the original
+
+Written by `tools/script-host/tools/strike-gen/recorded.mjs`. This replaces anything above that calls these rows not written. The
+rows and their opening are recorded; the phase or step they are given in is ours. None is closed again: a door the original shuts
+again later stays open, as an open door blocks nothing. Recorded rows that are not ordered, and why: `recorded_data.mjs`
+(`LEFT_OUT`). In all worlds: 90 rows are written this way, in 35 worlds; of 1038 recorded rows, 447 are ordered by a script and 591 are left out.
+
+- after `pf_disable_turrets.finish()` in `overlord_crux_boss_phase`: `o_generator`

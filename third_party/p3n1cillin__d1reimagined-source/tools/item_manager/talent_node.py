@@ -162,6 +162,8 @@ def sets_of(grid):
         return s
     r = subprocess.run([sys.executable, "-I", grids.TOOL, str(grid), "--sets"], env=grids._env(),
                        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode:
+        raise RuntimeError(f"d1-talent-grid.py {grid} --sets: {(r.stderr or r.stdout).strip()[-200:]}")
     s = json.loads(r.stdout)
     cache[str(grid)] = s
     try:  # atomic: a reader never sees a half-written file
@@ -185,13 +187,13 @@ def sets_of(grid):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--element", required=True)
-    ap.add_argument("--peer", required=True)
+    ap.add_argument("--peer", help="the peer view; without it (and --out-peer) only the item is written")
     ap.add_argument("--node", type=int, required=True)
     ap.add_argument("--grid", type=int, default=None,
                     help="first give the element this talent grid with its default nodes (a created Guardian's subclass, "
                          "which starts as a copy of another subclass's element)")
     ap.add_argument("--out-element", required=True)
-    ap.add_argument("--out-peer", required=True)
+    ap.add_argument("--out-peer")
     ap.add_argument("--ornaments", action="store_true",
                     help="also record the chosen ornament in the item element's first extra content index (+0x26; "
                          "observed in game on one setup, layout not confirmed from the client), only where that slot is empty or already holds one of this grid's own ornaments")
@@ -283,6 +285,9 @@ def _run(a):
                 struct.pack_into("<H", el, 0x26, ornament["plug"] if ornament["plug"] is not None else 0xFFFF)
     with open(a.out_element, "wb") as f:
         f.write(m.encode(m.ITEM_TAG, bytes(el), "talent-el"))
+    if a.peer is None:
+        print(json.dumps({"ok": True, "grid": grid, "active": active, "changed": active != before}))
+        return 0
     # Only a subclass's nodes are abilities on the peer view. A weapon's or armour's node changes the
     # item alone (14 Nov: a weapon's grid 1358 node rebuilt the subclass rows from the weapon's grid).
     content = struct.unpack_from("<H", el, 0x24)[0]
@@ -343,4 +348,9 @@ def serve():
 
 
 if __name__ == "__main__":
-    sys.exit(serve() if sys.argv[1:] == ["serve"] else main())
+    if sys.argv[1:] == ["serve"]:
+        # The responder talks UTF-8; Windows would read the pipe in the PC's code page and garble a path with an accent.
+        sys.stdin.reconfigure(encoding="utf-8")
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.exit(serve())
+    sys.exit(main())

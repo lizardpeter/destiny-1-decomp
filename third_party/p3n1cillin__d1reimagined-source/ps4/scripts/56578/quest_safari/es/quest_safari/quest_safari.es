@@ -50,6 +50,8 @@ quest_safari_mission2 phase_baby_ruins
 quest_safari_mission3 phase_raid_bridge
 quest_safari_mission4 phase_raid_bridge_boss
 quest_safari_mission5 phase_raid_bridge_end
+sequence fallen_kill_dialog  # recorded sequences
+sequence mission_done_dialog  # recorded sequences
 
 @startup()
 script ss_quest_safari():

@@ -12,6 +12,7 @@
 # when the lift is up. The elevator's object and device are driven from the bundle's table.
 
 mission_traitor_objective pf_eliminate_vanguard
+nav_point ap_kill_fallen
 mission_traitor_objective_nav pf_tower_elevator
 object invisible_device_networked
 encounter_handle bundle_253d3c66
@@ -24,8 +25,10 @@ script main():
     invisible_device_networked.create()
     invisible_device_networked.set_device_position(0)
     pf_eliminate_vanguard.announce()
+    pf_eliminate_vanguard._player_objective.nav_point_activate(ap_kill_fallen)  # waypoint: the live capture's
     bundle_253d3c66.begin_vanguard()
     sleep_until(bundle_253d3c66.is_vanguard_cleared())
+    pf_eliminate_vanguard._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_eliminate_vanguard.finish()
     pf_tower_elevator.announce()
     bundle_253d3c66.arm_elevator()

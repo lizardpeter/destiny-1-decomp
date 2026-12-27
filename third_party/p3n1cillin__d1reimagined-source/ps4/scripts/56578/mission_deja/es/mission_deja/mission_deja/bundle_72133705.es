@@ -7,16 +7,17 @@
 # one run of the live capture shows change, in that order: ambient squads 0, 1, 2 and 3, 4, 5; the
 # boss squad with the ambient reinforcement squads 0 to 2; boss thrall squad 0; boss thrall squad
 # 1 with the boss anchors 0 to 3; Oryx's squad; the Taken boss squad, the rear squads, the chaser
-# squads and the forward squads A, B and C. Not written: the boss door, Taken fx, blight and
-# crystal objects, the invulnerability hop-on and filter, the blight and closet spawners, the
-# performances, the boss, forward and rear-advance triggers and volumes, the objective rows and
-# the squad groups: one run of the live capture does not show them change and what places them is
-# not in the rows.
+# squads and the forward squads A, B and C. The boss door object is created and moved. Not
+# written: the Taken fx, blight and crystal objects, the invulnerability hop-on and filter, the
+# blight and closet spawners, the performances, the boss, forward and rear-advance triggers and
+# volumes, the objective rows and the squad groups: one run of the live capture does not show them
+# change and what places them is not in the rows.
 
 @activity_bundle(0x72133705)
 bool ambient_done = false
 bool boss_done = false
 bool escape_done = false
+object boss_door_object
 static_array<squad, 6> ambient_squads
 static_array<squad, 3> ambient_reinforcement_squads
 static_array<squad, 2> boss_thrall_squads
@@ -30,6 +31,7 @@ squad boss_squad
 squad oryx_squad
 squad taken_boss_squad
 mission_deja_squadwait cw_0
+encounter_handle bundle_28edd4dd  # recorded sequences
 
 def arm_squad(sq):
     pass
@@ -106,6 +108,13 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+def create_boss_door():
+    boss_door_object.create()
+    boss_door_object.set_device_position(0)
+
+def open_boss_door():
+    boss_door_object.set_device_position(1)
+
 def begin_ambient():
     sc_ambient.wake()
 
@@ -146,3 +155,14 @@ script sc_escape():
 
 def escape_cleared():
     return escape_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return ambient_squads[0].area_entered()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(ambush_forward_a_squads[0].was_reported_alive())
+    bundle_28edd4dd.dialog_60_sequence.cue_start()
+# end of recorded sequences

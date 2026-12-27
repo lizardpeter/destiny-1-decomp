@@ -14,6 +14,7 @@ raid_promise_objective po_foundry
 trigger_volume tv_complete_phase
 player_trigger pt_complete_phase bind(tv_complete_phase)
 encounter_handle raid_promise_foundry
+encounter_handle raid_promise_nest_boss
 
 script init(): pass
 
@@ -26,5 +27,6 @@ script main():
     raid_promise_foundry.begin()
     sleep_until(raid_promise_foundry.cleared())
     pt_complete_phase.reset()
-    sleep_until(pt_complete_phase.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_complete_phase.is_triggered() or raid_promise_nest_boss.entered())
     po_foundry.finish()

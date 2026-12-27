@@ -12,6 +12,7 @@
 # lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).
 
 mission_beagle_objective obj_sensor_grid
+nav_point nav_grid
 mission_beagle_objective obj_clear_out_hostiles
 encounter_handle bundle_9cf102d4
 
@@ -22,7 +23,9 @@ script complete():
 
 script main():
     obj_sensor_grid.announce()
+    obj_sensor_grid._player_objective.nav_point_activate(nav_grid)  # waypoint: by analogy (ours)
     sleep(10)  # open value: ours, nothing observed says what completes the sensor grid
+    obj_sensor_grid._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     obj_sensor_grid.finish()
     obj_clear_out_hostiles.announce()
     bundle_9cf102d4.begin_hostiles()

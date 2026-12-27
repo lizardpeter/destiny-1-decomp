@@ -160,6 +160,7 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle) {
         if (STAND_IN_ROW_TYPE[type]) continue;
         // an activity flag is on the players, bound by identifier: no row
         if (type === "activity_flag") continue;
+        if (/^(c_)?command_script$/.test(type)) continue; // the scripts' own, no row
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);

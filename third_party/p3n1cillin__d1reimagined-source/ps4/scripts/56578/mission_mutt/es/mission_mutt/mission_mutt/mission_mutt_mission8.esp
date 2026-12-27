@@ -12,6 +12,7 @@
 
 mission_mutt_objective_nav mutt_tomb_start_destruct_objective
 mission_mutt_objective mutt_tomb_escape_objective
+nav_point tomb_escape_nav_point
 encounter_handle bundle_eff29b22
 
 script init(): pass
@@ -25,6 +26,8 @@ script main():
     bundle_eff29b22.disarm_console()
     mutt_tomb_start_destruct_objective.finish()
     mutt_tomb_escape_objective.announce()
+    mutt_tomb_escape_objective._player_objective.nav_point_activate(tomb_escape_nav_point)  # waypoint: by analogy (ours)
     bundle_eff29b22.begin_escape()
     sleep_until(bundle_eff29b22.escape_cleared())
+    mutt_tomb_escape_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     mutt_tomb_escape_objective.finish()

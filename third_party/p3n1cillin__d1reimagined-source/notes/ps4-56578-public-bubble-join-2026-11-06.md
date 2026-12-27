@@ -49,6 +49,8 @@ The udt 22 at 36.6 s (public instance only) carried the client's fireteam id at 
 - So do `0x2A1A80` (held test), `0x2A2200` (send gate), and `0x240A60`/`0x240AC0` with the hooks `0xBA2C20`/`0xBA2CC0`.
 - `0x2A1C40` compares the current block's whole 12-byte entry (`0x685A0`) only to arm a 5 s timer (`world+0xDA8`).
 
+**What `0x2A1AB0` does with a changed entry [V, read again on 23 December]:** a `seq` other than the stored one sets the block's bit in `world+0xA70` (granted) and `world+0xA7C` (waiting), for machine 0 and seq 0 as well; the game takes a waiting block up when it enters it (`0x2A1440`). Only `applied` clears both bits. So "machine 0, seq 0" without `applied` is not a release: a host that shares an instance out must take a block away with `applied` set, or both games run it (#1306).
+
 That is why `D1_AH_SENSOR_AUTHORITY=3,1,0` and `12,2,0` worked with any "machine" value.
 
 **The "local id" is the bubble [V].**

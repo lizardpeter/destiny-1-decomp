@@ -9,6 +9,7 @@
 
 act_moon_m4_uppercitadel_goto_area_nav pf_objective_uppercitadel_goto
 location uppercitadel
+encounter_handle bundle_861cc3e2  # recorded sequences
 
 script init(): pass
 
@@ -21,3 +22,10 @@ script main():
     pf_objective_uppercitadel_goto.announce()
     sleep_until(pf_objective_uppercitadel_goto.reached())
     pf_objective_uppercitadel_goto.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_uppercitadel_goto.seq_is_done())
+    bundle_861cc3e2.seq_d_hellmouth_to_upperc_s01.cue_start()
+# end of recorded sequences

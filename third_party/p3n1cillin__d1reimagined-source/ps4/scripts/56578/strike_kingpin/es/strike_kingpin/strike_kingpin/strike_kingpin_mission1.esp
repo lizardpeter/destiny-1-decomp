@@ -15,14 +15,19 @@
 
 strike_kingpin_goto_nav pf_obj_goto_wormway_exit
 encounter_handle strike_kingpin_wormway
+encounter_handle strike_kingpin_lowercitadel
+encounter_handle bundle_43f9e8c3
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_43f9e8c3.open_recorded_1()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    strike_kingpin_wormway.open_start()
     pf_obj_goto_wormway_exit.announce()
-    sleep_until(pf_obj_goto_wormway_exit.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_obj_goto_wormway_exit.reached() or strike_kingpin_lowercitadel.entered())
     pf_obj_goto_wormway_exit.finish()

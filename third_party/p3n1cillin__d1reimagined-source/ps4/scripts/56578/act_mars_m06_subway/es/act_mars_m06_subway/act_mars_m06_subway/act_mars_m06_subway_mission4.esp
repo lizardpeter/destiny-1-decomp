@@ -11,6 +11,8 @@
 
 act_mars_m06_subway_goto_nav pf_objective_lobby_s_trigger
 encounter_handle enc_lobby_m06
+encounter_handle enc_subway_m06
+encounter_handle bundle_04e6ac69  # recorded sequences
 
 script init(): pass
 
@@ -19,5 +21,13 @@ script complete(): pass
 script main():
     pf_objective_lobby_s_trigger.announce()
     enc_lobby_m06.begin_south()
-    sleep_until(pf_objective_lobby_s_trigger.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_objective_lobby_s_trigger.reached() or enc_subway_m06.entered())
     pf_objective_lobby_s_trigger.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_lobby_s_trigger.seq_is_done())
+    bundle_04e6ac69.seq_d_lobby_dark_s01.cue_start()
+# end of recorded sequences

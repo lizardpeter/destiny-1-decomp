@@ -24,7 +24,8 @@
 # The encounters are the mission's own bundles; none has a name found, so each is a file named for
 # its group id. Which phase and objective a squad belongs to is ours; that one run of the live
 # capture serves it, and in which order, is capture (see the README). The bundles of the slices
-# that run does not visit are not used.
+# that run does not visit are not used. Doors that are device rows (type 22) are sent only with
+# D1_AH_SCRIPTS_DEVICE_ROWS=1.
 
 @activity_bundle("mission_elevator")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes: blast is slice
@@ -47,7 +48,12 @@ mission_elevator_mission3 climb_ball_phase
 mission_elevator_mission4 boss_ball_phase
 mission_elevator_mission5 get_item_ball_phase
 
+# flags every player holds for the whole activity (recorded; no name found for them)
+activity_flag player1_activity_flag
+
 @startup()
 script ss_mission_elevator():
     print("script startup")
+    player1_activity_flag.import_only_bind("0x785D7FBE")
+    player1_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)

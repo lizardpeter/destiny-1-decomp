@@ -49,11 +49,16 @@ SLOTS = 5
 NO_ABILITY = 0xFF
 
 
+def whole_table(b):
+    return len(b) >= 0x18 and 0 < u64(b, 8) <= (len(b) - 0x20 - u64(b, 0x10)) // 0x18
+
+
 def entry(tag):
     cache = d1paths.staging() / 'content-cache'
     cache.mkdir(parents=True, exist_ok=True)
     out = cache / f'{tag:08x}.bin'
-    if not out.exists():
+    # Up to 0.1.39 a dump with its update in a folder of its own left another package's entry here.
+    if not out.exists() or (tag == GRID_TABLE and not whole_table(out.read_bytes())):
         oracle = os.environ.get('D1_ORACLE') or str(d1paths.workspace() / 'd1-server' / 'target' / 'release' / 'd1-oracle.exe')
         r = subprocess.run([oracle, 'oodle', 'entry', '--tag', f'{tag:#010x}', '-o', str(out)], capture_output=True, text=True)
         if r.returncode or not out.exists():

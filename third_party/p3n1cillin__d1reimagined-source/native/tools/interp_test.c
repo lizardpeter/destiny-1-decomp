@@ -8,6 +8,7 @@
 int d1_mem_valid(u64 addr, u64 len) { return addr && len; }
 
 enum { SLOT = 7, OWNER = MAX_SLOTS + SLOT };
+static int g_test_module, g_test_allocs;
 static u8 frame[0x38];
 static const FpFrame identity = {.inv_live = {0,0,0,1}, .view = {0,0,0,1}};
 static void extract(u64 packet, u32 owner, u32 tick, float alpha) {
@@ -169,16 +170,65 @@ static void test_emitters(void) {
 
 // what the handler's other cases call: none of them runs here
 void d1_log(const char* fmt, ...) { (void)fmt; }
-Module* d1_module_by_addr(u64 a) { (void)a; return NULL; }
+Module* d1_module_by_addr(u64 a) { static int m; (void)a; return g_test_module ? (Module*)&m : NULL; }
+u8* d1_near_alloc(u64 near, u32 n) {
+    (void)near;
+    if (g_test_allocs-- <= 0) return NULL;
+    static uintptr_t at = 0x20000000;  // within a jump of EB
+    u8* p = mmap((void*)(at += 0x10000), n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+void d1_detour_track_code(u64 a, u32 n) { (void)a; (void)n; }
+int d1_tele_tick(void) { return 0; }
 void d1_mouse_latch_tick(float* y, float* p, int reset) { (void)y; (void)p; (void)reset; }
-MouseTiming d1_mouse_pending_angles(float* a, float* b, float* c, float* d, int* on) {
-    *a = *b = *c = *d = 0; *on = 0; return (MouseTiming){0};
+int d1_mouse_look_active(void) { return 0; }
+int d1_mouse_refresh_angles(u64 m, float* y, float* p) { (void)m; (void)y; (void)p; return 0; }
+int d1_render_cap(void) { return 0; }
+int d1_rate_current(void) { return 0; }
+int d1_ui_open(void) { return 0; }
+u64 d1_mouse_pending_angles(float* a, float* b, float* c, float* d, int* on) {
+    *a = *b = *c = *d = 0; *on = 0; return 0;
+}
+
+static void test_capped_fp_alignment(void) {
+    // At 30 FPS cap (due = 1, slowly drifting alpha), mouse rotation consumed by the
+    // simulation tick is folded into the blended view so FP weapon root (aligned to the
+    // unrotated blended view) stays locked to FP_VIEW while late-latch rotates only the
+    // world view and obeys the +-1.4922565 pitch clamp.
+    CamPose prev = {.pos = {0, 0, 0}, .fwd = {1, 0, 0}, .up = {0, 0, 1}, .fov = 1.2f, .fp_fov = 0.9f};
+    CamPose cur = prev;
+    cur.pos[0] = 0.5f;
+    rotate_cam_late(&cur, 0.35f, 0.2f);
+
+    CamPose blended;
+    blend_mouse_cam(&prev, &cur, 0.25f, 0.35f, 0.2f, &blended);
+    assert(fabsf(blended.pos[0] - 0.125f) < 1e-5f);
+    near3(blended.fwd, cur.fwd);
+    near3(blended.up, cur.up);
+
+    // FP weapon root transformed via fp_frame(live=cur, view=blended) stays aligned to blended.
+    FpFrame fp;
+    fp_frame(&fp, &cur, &blended);
+    Xform root = pose(0), nodes[2] = {pose(0), pose(1)};
+    assert(camera_quat(&cur, root.q));
+    for (int j = 0; j < 3; j++) root.ps[j] = 0.4f * cur.fwd[j] - 0.2f * cur.up[j];
+    pkt_stash_put(77, frame, 40, 0.25f, &fp);
+    on_pose_owner(&(InterpRegs){.r14 = 77, .rcx = OWNER + 2 * MAX_SLOTS});
+    root = prepare(77, 100, 1, 0, root, nodes);
+    assert(fabsf(dot3(root.ps, blended.fwd) - 0.4f) < 1e-5f);
+    assert(fabsf(dot3(root.ps, blended.up) + 0.2f) < 1e-5f);
+
+    // Late-latch pitch past the hard stop clamps cleanly and reports pitched == 0 when saturated.
+    CamPose top = {.fwd = {1, 0, 0}, .up = {0, 0, 1}};
+    assert(rotate_cam_late(&top, 0.0f, 2.0f) == 1);
+    assert(fabsf(asinf(clampf(top.fwd[2], -1.0f, 1.0f)) - 1.4922565f) < 1e-5f);
+    assert(rotate_cam_late(&top, 0.0f, 0.5f) == 0);
 }
 
 // The trampoline keeps every YMM register whole, whatever the handler's host code does to them:
 // load ymm0-15, enter, vzeroupper (as host code may), leave, store them.
 static void test_trampoline_keeps_ymm(void) {
-    u8* code = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    u8* code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(code != MAP_FAILED);
     u8* w = code;
     for (int i = 0; i < 16; i++) {  // vmovdqu ymm_i, [rdi+32i]
@@ -193,6 +243,7 @@ static void test_trampoline_keeps_ymm(void) {
         w = put32(w, i * 32);
     }
     *w++ = 0xC3;
+    assert(mprotect(code, 4096, PROT_READ | PROT_EXEC) == 0);
     u8 in[512], out[512];
     for (int i = 0; i < 512; i++) in[i] = (u8)(i * 7 + 1);
     ((void (*)(const u8*, u8*))code)(in, out);
@@ -200,8 +251,257 @@ static void test_trampoline_keeps_ymm(void) {
     munmap(code, 4096);
 }
 
+static void test_director_gating(void) {
+    // 0x4CCA40 runs both director_update (0x8E3290) and observer_update (0x8EFAB0)
+    // using the dt saved at 0x4CCA60. Verify the site table and tick/dt gating.
+    assert(k_sites[0].va == 0x4CCA40 && k_sites[0].id == H_DIRECTOR && k_sites[0].kind == K_ENTRY_SKIP);
+    assert(k_sites[1].va == 0x4CCA60 && k_sites[1].id == H_DIRECTOR_DT && k_sites[1].kind == K_MID);
+    assert(k_sites[2].va == 0x4CCA7C && k_sites[2].id == H_DIRCALL_BEFORE && k_sites[2].kind == K_WRAP);
+
+    g_dir_seen = 0;
+    g_dir_exit_ok = 1;
+    g_dir_run = (typeof(g_dir_run)){0};
+    g_dir_stalled = 0;
+    const float h = 1.0f / 30.0f;
+    u64 t = 1000000000ull;
+
+    // First call runs with stock dt (no override) and queues a snap tick.
+    float xmm[8] = {h};
+    assert(on_director_step(100, h, 0, t) == 0);
+    assert(g_dir_run.pending && g_dir_run.span == 1 && g_dir_run.snap == 1 && g_dir_run.tick == 100);
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - h) < 1e-7f);
+    publish_dir_run();
+    assert(!g_dir_run.pending);
+
+    // Zero-tick rendered frames skip both director_update and observer_update.
+    t += 11000000ull;
+    assert(on_director_step(100, h, 0, t) == 1);
+    assert(!g_dir_run.pending && !tl_dir_dt_override && !g_dir_stalled);
+    t += 11000000ull;
+    assert(on_director_step(100, h, 0, t) == 1);
+    assert(!g_dir_run.pending && !tl_dir_dt_override && !g_dir_stalled);
+
+    // Single simulation tick runs both with dt = h and clears override after one use.
+    t += 11333333ull;
+    xmm[0] = 0.0f;
+    assert(on_director_step(101, h, 0, t) == 0);
+    assert(g_dir_run.pending && g_dir_run.span == 1 && g_dir_run.snap == 0 && g_dir_run.tick == 101);
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - h) < 1e-7f && !tl_dir_dt_override);
+    xmm[0] = 0.123f;
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - 0.123f) < 1e-7f);
+    publish_dir_run();
+
+    // Two-tick catch-up passes 2*h to both director_update and observer_update.
+    t += 66666667ull;
+    xmm[0] = h;
+    assert(on_director_step(103, h, 0, t) == 0);
+    assert(g_dir_run.pending && g_dir_run.span == 2 && g_dir_run.snap == 0 && g_dir_run.tick == 103);
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - 2.0f * h) < 1e-7f);
+    publish_dir_run();
+
+    // Paused zero-tick frame falls back to clamped wall time without advancing sim ticks.
+    t += 16000000ull;
+    xmm[0] = h;
+    assert(on_director_step(103, h, 1, t) == 0);
+    assert(g_dir_stalled == 1 && !g_dir_run.pending);
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - 0.016f) < 1e-6f);
+
+    // Tick resumes cleanly after stall.
+    t += 17000000ull;
+    xmm[0] = 0.0f;
+    assert(on_director_step(104, h, 0, t) == 0);
+    assert(g_dir_stalled == 0 && g_dir_run.pending && g_dir_run.span == 1 && g_dir_run.snap == 0);
+    on_director_dt(xmm);
+    assert(fabsf(xmm[0] - h) < 1e-7f);
+    publish_dir_run();
+}
+
+static void test_cloth_dt(void) {
+    static u8 pkt[PKT_ACCEPTED + 8];
+    u64 addr = (u64)(uintptr_t)pkt;
+    InterpRegs regs = {.rdx = addr};
+    float xmm[8] = {0};
+
+    // High-FPS frame (fallback path with cloth VB interp off): uses PKT_ACCEPTED directly.
+    g_cloth_interp_ok = 0;
+    float dt = 1.0f / 120.0f;
+    memcpy(pkt + PKT_ACCEPTED, &dt, 4);
+    on_cloth(&regs, xmm);
+    assert(fabsf(xmm[0] - dt) < 1e-7f);
+
+    // Multi-tick catch-up frame (due == 2): preserves full PKT_ACCEPTED elapsed time.
+    dt = 2.0f / 30.0f;
+    memcpy(pkt + PKT_ACCEPTED, &dt, 4);
+    on_cloth(&regs, xmm);
+    assert(fabsf(xmm[0] - dt) < 1e-7f);
+
+    // Paused (0.0f), clamped (> 0.1f), negative, and NaN inputs.
+    dt = 0.0f;
+    memcpy(pkt + PKT_ACCEPTED, &dt, 4);
+    on_cloth(&regs, xmm);
+    assert(xmm[0] == 0.0f);
+
+    dt = 0.5f;
+    memcpy(pkt + PKT_ACCEPTED, &dt, 4);
+    on_cloth(&regs, xmm);
+    assert(fabsf(xmm[0] - 0.1f) < 1e-7f);
+
+    dt = -0.02f;
+    memcpy(pkt + PKT_ACCEPTED, &dt, 4);
+    on_cloth(&regs, xmm);
+    assert(xmm[0] == 0.0f);
+
+    dt = NAN;
+    memcpy(pkt + PKT_ACCEPTED, &dt, 4);
+    on_cloth(&regs, xmm);
+    assert(xmm[0] == 0.0f);
+
+    // the packet's published share wins over its accepted time, as on main
+    u8 rec[0x38] = {0};
+    float share = 1.0f / 240.0f;
+    dt = 1.0f / 30.0f;
+    memcpy(rec + REC_ACCEPTED, &dt, 4);
+    memcpy(rec + REC_SHARE, &share, 4);
+    memcpy(pkt + PKT_ACCEPTED, &dt, 4);
+    pkt_stash_put(addr, rec, 1, 0.0f, &identity);
+    on_cloth(&regs, xmm);
+    assert(xmm[0] == share);
+}
+
+// An instance not captured whole keeps main's path: its transfer runs and its job steps by the packet's share.
+static void test_cloth_fallback(void) {
+    const u64 inst = 0x2000;
+    float job = 1.0f / 30.0f;
+    InterpRegs regs = {.rdi = inst, .rsi = (u64)(uintptr_t)&job};
+    memset(g_cloth_ok, 0, sizeof g_cloth_ok);
+    g_cloth_frame = (ClothFrameState){.should_step = 0, .step_dt = job, .share = 1.0f / 120.0f};
+    assert(!on_cloth_xfer(&regs) && !on_cloth_prestep(&regs) && job == 1.0f / 120.0f && !tl_cloth_skip);
+    *cloth_ok_at(inst) = inst;
+    g_cloth_frame.should_step = 1;
+    job = 1.0f / 30.0f;
+    assert(!on_cloth_xfer(&regs) && !on_cloth_prestep(&regs) && job == 1.0f / 30.0f);
+    g_cloth_frame.should_step = 0;
+    assert(on_cloth_xfer(&regs));
+    job = 0.0f;  // frozen stays frozen
+    assert(!on_cloth_prestep(&regs) && job == 0.0f);
+    memset(g_cloth_ok, 0, sizeof g_cloth_ok);
+}
+
+// The opt-out and a hook that fails part way both leave the game's code as it was.
+static void test_cloth_install(void) {
+    const unsigned n = sizeof k_cloth_interp_sites / sizeof *k_cloth_interp_sites;
+    const u64 pages[] = {0x7F2000, 0x84D000};
+    for (int i = 0; i < 2; i++)
+        assert(mmap((void*)(uintptr_t)(EB + pages[i]), 0x1000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != MAP_FAILED);
+    for (unsigned i = 0; i < n; i++) memcpy((void*)(uintptr_t)(EB + k_cloth_interp_sites[i].va), k_cloth_interp_sites[i].pinned, k_cloth_interp_sites[i].len);
+    memcpy((void*)(uintptr_t)(EB + VA_CLOTH_MT_DT), k_cloth_mt_dt_orig, sizeof k_cloth_mt_dt_orig);
+    static u8 before[2][0x1000];
+    for (int i = 0; i < 2; i++) memcpy(before[i], (void*)(uintptr_t)(EB + pages[i]), 0x1000);
+    g_test_module = 1;
+    for (int opt_out = 1; opt_out >= 0; opt_out--) {
+        if (opt_out) setenv("D1_NO_CLOTH_INTERP", "1", 1);
+        else unsetenv("D1_NO_CLOTH_INTERP");
+        g_test_allocs = 3;  // the fourth hook finds no room
+        assert(!install_cloth_interp() && g_test_allocs == (opt_out ? 3 : -1));
+        for (int i = 0; i < 2; i++) assert(!memcmp(before[i], (void*)(uintptr_t)(EB + pages[i]), 0x1000));
+    }
+    g_test_allocs = 100;
+    assert(install_cloth_interp() && !memcmp((void*)(uintptr_t)(EB + VA_CLOTH_MT_DT), k_cloth_mt_dt_patch, sizeof k_cloth_mt_dt_patch));
+    g_test_module = 0;
+}
+
+static void test_cloth_interp(void) {
+    // 1. Verify 30 Hz sim-tick decision logic vs due == 0 skip and stalled/menu fallback.
+    const float h = 1.0f / 30.0f;
+    int seen = 0;
+    u32 last_tick = 0;
+
+    // First active frame steps once with h, no blend (snaps initial state).
+    ClothFrameState cf = cloth_frame_decide(100, 0.25f, h, 1.0f / 120.0f, 0, &seen, &last_tick);
+    assert(cf.should_step == 1 && cf.blend_ok == 0 && cf.snap_all == 1 && fabsf(cf.step_dt - h) < 1e-7f);
+
+    // Intermediate due == 0 frames (same tick 100): skip sim, enable VB interpolation.
+    cf = cloth_frame_decide(100, 0.50f, h, 1.0f / 120.0f, 0, &seen, &last_tick);
+    assert(cf.should_step == 0 && cf.blend_ok == 1 && cf.snap_all == 0 && fabsf(cf.alpha - 0.50f) < 1e-7f);
+
+    // Next 30 Hz sim tick (101): steps once with exact 1/30 s and blends by alpha.
+    cf = cloth_frame_decide(101, 0.10f, h, 1.0f / 120.0f, 0, &seen, &last_tick);
+    assert(cf.should_step == 1 && cf.blend_ok == 1 && cf.snap_all == 0 && fabsf(cf.step_dt - h) < 1e-7f);
+
+    // Catch-up tick (due == 2: 101 -> 103): steps with 2*h.
+    cf = cloth_frame_decide(103, 0.20f, h, 2.0f / 30.0f, 0, &seen, &last_tick);
+    assert(cf.should_step == 1 && cf.blend_ok == 1 && cf.snap_all == 0 && fabsf(cf.step_dt - 2.0f * h) < 1e-6f);
+
+    // Large tick jump (103 -> 120): snaps cleanly instead of smearing.
+    cf = cloth_frame_decide(120, 0.40f, h, 1.0f / 60.0f, 0, &seen, &last_tick);
+    assert(cf.should_step == 1 && cf.blend_ok == 0 && cf.snap_all == 1 && fabsf(cf.step_dt - h) < 1e-7f);
+
+    // Stalled / paused (e.g. menu preview): falls back to wall pkt_dt and resets seen.
+    cf = cloth_frame_decide(120, 1.0f, h, 1.0f / 240.0f, 1, &seen, &last_tick);
+    assert(cf.should_step == 1 && cf.blend_ok == 0 && cf.snap_all == 1 && seen == 0 &&
+           fabsf(cf.step_dt - 1.0f / 240.0f) < 1e-7f);
+
+    // 2. Verify ClothBufSlot capture + 48-byte vertex interpolation (pos lerp, nrm/tan nlerp, .w preserved).
+    memset(g_cloth_slots, 0, sizeof g_cloth_slots);
+    cnt_take(&c_cloth_snaps);
+    const u64 buf_key = 0x1000, inst_key = 0x2000;
+    float vb[2 * CLOTH_VERT_FLTS];
+    // Tick 10: vert 0 at (0,0,0), nrm (0,0,1), tan (1,0,0,-1); vert 1 at (1,2,3), nrm (1,0,0), tan (0,1,0,+1)
+    float v10[2 * CLOTH_VERT_FLTS] = {
+        0.0f, 0.0f, 0.0f, 1.0f,   0.0f, 0.0f, 1.0f, 0.0f,   1.0f, 0.0f, 0.0f, -1.0f,
+        1.0f, 2.0f, 3.0f, 1.0f,   1.0f, 0.0f, 0.0f, 0.0f,   0.0f, 1.0f, 0.0f,  1.0f,
+    };
+    float v11[2 * CLOTH_VERT_FLTS] = {
+        2.0f, 0.0f, 0.0f, 1.0f,   0.0f, 1.0f, 0.0f, 0.0f,   0.0f, 0.0f, 1.0f, -1.0f,
+        3.0f, 4.0f, 5.0f, 1.0f,   0.0f, 1.0f, 0.0f, 0.0f,   1.0f, 0.0f, 0.0f,  1.0f,
+    };
+
+    ClothBufSlot* s = cloth_slot_find(buf_key, inst_key, 1, 1);
+    assert(s != NULL);
+    ClothFrameState f10 = {.tick_now = 10, .alpha = 0.0f, .should_step = 1, .blend_ok = 0, .snap_all = 1};
+    memcpy(vb, v10, sizeof vb);
+    cloth_slot_capture(s, inst_key, vb, 2, &f10);
+    assert(fabsf(vb[0] - 0.0f) < 1e-6f && cnt_take(&c_cloth_snaps) == 1);
+
+    // Tick 11 with alpha = 0.25: captures v11 and blends 25% from v10 -> v11.
+    ClothFrameState f11 = {.tick_now = 11, .alpha = 0.25f, .should_step = 1, .blend_ok = 1, .snap_all = 0};
+    memcpy(vb, v11, sizeof vb);
+    cloth_slot_capture(s, inst_key, vb, 2, &f11);
+    assert(fabsf(vb[0] - 0.5f) < 1e-6f && fabsf(vb[12] - 1.5f) < 1e-6f);
+    assert(vb[11] == -1.0f && vb[23] == 1.0f);  // tangent handedness preserved
+
+    // Intermediate due == 0 frame at alpha = 0.50: emits 50% blend without simulating.
+    ClothFrameState f11_mid = {.tick_now = 11, .alpha = 0.50f, .should_step = 0, .blend_ok = 1, .snap_all = 0};
+    memset(vb, 0, sizeof vb);
+    assert(cloth_slot_emit(s, inst_key, vb, 2, &f11_mid) == 1);
+    assert(fabsf(vb[0] - 1.0f) < 1e-6f && fabsf(vb[12] - 2.0f) < 1e-6f && fabsf(vb[13] - 3.0f) < 1e-6f);
+    // Normal at 50% between (0,0,1) and (0,1,0) is normalized (0, 1/sqrt(2), 1/sqrt(2)).
+    float inv_sqrt2 = 0.70710678f;
+    assert(fabsf(vb[5] - inv_sqrt2) < 1e-5f && fabsf(vb[6] - inv_sqrt2) < 1e-5f);
+    assert(vb[11] == -1.0f && vb[23] == 1.0f);
+
+    // Teleport jump (> 7.5 m in 1 tick): snaps cleanly without smearing.
+    float v12_far[2 * CLOTH_VERT_FLTS];
+    memcpy(v12_far, v11, sizeof v12_far);
+    v12_far[0] = 50.0f;
+    ClothFrameState f12 = {.tick_now = 12, .alpha = 0.50f, .should_step = 1, .blend_ok = 1, .snap_all = 0};
+    memcpy(vb, v12_far, sizeof vb);
+    cloth_slot_capture(s, inst_key, vb, 2, &f12);
+    assert(fabsf(vb[0] - 50.0f) < 1e-6f && cnt_take(&c_cloth_snaps) == 1);
+}
+
 int main(void) {
     test_trampoline_keeps_ymm();
+    test_director_gating();
+    test_cloth_dt();
+    test_cloth_interp();
+    test_cloth_fallback();
+    test_cloth_install();
     test_projectile();
     test_emitters();
     extract(1, OWNER, 10, 0);
@@ -231,7 +531,6 @@ int main(void) {
     on_vis_after();
     on_fov_after(&fov);
     assert(vis[1] == 1.125f && fov == vis[1] && vis[2] == 0.8125f);
-
     // A new generation in the same slot starts fresh. An older draw cannot
     // resurrect its predecessor. Derived finger bones must not blend twice.
     extract(4, OWNER + MAX_SLOTS, 12, 0.5f);
@@ -251,6 +550,7 @@ int main(void) {
     assert(c_pose_misses == 1 && !pose_sample(1, SLOT, &sample, NULL));
     cnt_take(&c_pose_misses);
     test_swipes();
+    test_capped_fp_alignment();
     puts("rigid, particle attachment, pose ownership, packet reuse, ADS and swipe interpolation passed");
     return 0;
 }

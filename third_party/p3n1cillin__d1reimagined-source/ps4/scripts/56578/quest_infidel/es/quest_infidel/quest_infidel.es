@@ -23,8 +23,9 @@
 # The encounters are the mission's own bundles; neither has a name found, so each is a file named
 # for its group id. Which phase and objective a squad belongs to is ours; that one run of the live
 # capture serves it, and in which order, is capture (see the README). The slice-96 content
-# (graveyard) is the public instance's, not ours, and is not written; the breach bundle shared
-# with other worlds (0x4e11ec55) and the other slice bundles are not written.
+# (graveyard) is the public instance's, not ours, and is not written; of the breach bundle shared
+# with other worlds (0x4e11ec55) only the barrier control and its lights are opened; the other
+# slice bundles are not written.
 
 @activity_bundle("quest_infidel")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes: graveyard is
@@ -47,8 +48,24 @@ quest_infidel_mission1 phase_graveyard
 quest_infidel_mission2 phase_breach
 quest_infidel_mission3 phase_highway
 quest_infidel_mission4 phase_highway_end
+sequence escape_dialog  # recorded sequences
+sequence fang_dialog  # recorded sequences
+sequence graveyard_exit_dialog  # recorded sequences
+sequence highway_enter_dialog  # recorded sequences
+sequence landing_dialog  # recorded sequences
+sequence music_intro  # recorded sequences
+sequence traps_dialog  # recorded sequences
 
 @startup()
 script ss_quest_infidel():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    graveyard_exit_dialog.cue_start()
+    landing_dialog.cue_start()
+    music_intro.cue_start()
+# end of recorded sequences

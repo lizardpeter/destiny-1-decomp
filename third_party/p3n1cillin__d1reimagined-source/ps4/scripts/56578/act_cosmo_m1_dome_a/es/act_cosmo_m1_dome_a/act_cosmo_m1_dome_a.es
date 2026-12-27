@@ -44,8 +44,23 @@
 act_cosmo_m1_dome_a_mission1 cosmo_m1_phase00_dome_a
 act_cosmo_m1_dome_a_mission2 cosmo_m1_phase01_dome_a
 act_cosmo_m1_dome_a_mission3 cosmo_m1_phase_end
+encounter_handle bundle_8bd80dbe  # recorded sequences
 
 @startup()
 script ss_act_cosmo_m1_dome_a():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    sleep(1.1)
+    bundle_8bd80dbe.seq_d_o3_s05.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_8bd80dbe.seq_m_cue1.cue_mask(3)
+    bundle_8bd80dbe.seq_m_cue1.cue_start()
+# end of recorded sequences

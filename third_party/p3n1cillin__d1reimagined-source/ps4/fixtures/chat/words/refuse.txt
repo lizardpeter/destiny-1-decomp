@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Never sent: slurs, and telling someone to harm themselves or threatening them. Whole words or phrases, one per line.
+# `^` = an order to the reader, passed only after a word that makes it a description (chat.rs), `=` = only with its accents. allow.txt wins over this list.
+# en
+kys
+^kill yourself
+^kill your self
+just kill yourself
+go kill yourself
+pls kill yourself
+please kill yourself
+you should kill yourself
+u should kill yourself
+why dont you kill yourself
+why don't you kill yourself
+why not kill yourself
+hope you kill yourself
+wish you kill yourself
+can you kill yourself
+could you kill yourself
+will you kill yourself
+would you kill yourself
+why dont you hang yourself
+why don't you hang yourself
+why not hang yourself
+hope you hang yourself
+wish you hang yourself
+can you hang yourself
+could you hang yourself
+will you hang yourself
+would you hang yourself
+why dont you go die
+why don't you go die
+why not go die
+hope you go die
+wish you go die
+can you go die
+could you go die
+will you go die
+would you go die
+why dont you end your life
+why don't you end your life
+why not end your life
+hope you end your life
+wish you end your life
+can you end your life
+could you end your life
+will you end your life
+would you end your life
+^go die
+^just go die
+^you go die
+^u go die
+pls go die
+please go die
+^go and kill yourself
+^hang yourself
+just hang yourself
+go hang yourself
+neck yourself
+^end your life
+just end your life
+go end your life
+drink bleach
+i will kill you
+i will rape you
+i hope you die
+faggot
+faggots
+kike
+tranny
+you retard
+u retard
+what a retard
+youre a retard
+you re a retard
+ur a retard
+u r a retard
+such a retard
+total retard
+you are a retard
+fucking retard
+send nudes
+suck my dick
+suck my cock
+show me your tits
+show me your boobs
+i will fuck you
+i'll kill you
+heil hitler
+sieg heil
+# de
+neger
+nigger
+kanake
+schwuchtel
+kampflesbe
+^bring dich um
+geh bring dich um
+^häng dich auf
+geh häng dich auf
+^geh sterben
+geh doch sterben
+ich bringe dich um
+ich bring dich um
+# fr
+nègre
+=pédé
+gouine
+suicide toi
+va te pendre
+je vais te tuer
+# es
+maricón
+mariconazo
+marica
+bollera
+^suicídate
+^mátate
+^muérete
+te voy a matar
+# pt
+paneleiro
+^vai te matar
+^vai se matar
+vou te matar
+# it
+frocio
+froscio
+culattone
+recchione
+^ammazzati
+^ucciditi
+ti ammazzo
+# pl
+ty pedał
+ty pedale
+^zabij się
+zabiję cię
+# nl
+flikker
+nikker
+pleeg zelfmoord
+ik maak je dood

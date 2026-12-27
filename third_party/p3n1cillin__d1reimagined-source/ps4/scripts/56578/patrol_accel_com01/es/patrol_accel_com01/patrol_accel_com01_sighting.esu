@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_accel_com01\patrol_accel_com01_sighting.esu
+#
+# A survey (rows <name>._player_objective, ._nav_point and .pm_bubble, the player monitor whose volume
+# is the place to look from): the counter goes up while somebody stands there. Capture: about ten
+# steps a second. Incidents by name hash: one of the four the original hosts said for a survey taken
+# (capture: two of them); done, bounty_complete and the one recorded for it. 50 Vanguard reputation
+# as since the update of April 2016 (Game Informer, 3 April 2016). Ours: 100 steps, 50 Glimmer and 250 XP.
+# Not written: the two sequences at the place (_seq_attract, _seq_enter_ping).
+
+player_objective _player_objective
+nav_point _nav_point
+player_monitor pm_bubble
+bool dropped = false
+
+def drop():
+    dropped = true
+
+def run():
+    int done = 0
+    dropped = false
+    announce_incident(0x69eda96c + random_range(0, 3))
+    _player_objective.set_patrol(6)
+    _player_objective.nav_point_activate(_nav_point)
+    _player_objective.progress_activate(0, 100)
+    _player_objective.set_incoming()
+    sleep(2)
+    _player_objective.set_active()
+    while done < 100 and not dropped:
+        sleep_until(pm_bubble.test_any_inside() or dropped)
+        done = done + 1
+        _player_objective.progress_update(done)
+        sleep(0.1)
+    if not dropped:
+        pay_patrol_mission(50, 50, 250, 0x382e9e8f)
+        _player_objective.show_complete()
+        sleep(5)  # as long as the game keeps it on the screen
+    _player_objective.clear()

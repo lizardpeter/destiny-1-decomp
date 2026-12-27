@@ -14,7 +14,9 @@
 # objective after its main one; what brings it is not observed, the phase's
 # objective_fallback_trigger or a timer; the 60 s hold is an open value: ours) and is done at its
 # own trigger. The phase's other trigger sets (platforms, caves, exploring, the ghost prompt) and
-# nav points are not written.
+# nav points are not written. The caves' six bridges rise as the squads come (capture: as the
+# party enters; ordered as the phase starts, inferred) One run of the live capture retracts them
+# after the second cave squad; not written, so that nobody is shut out.
 
 mission_touchdown_goto_nav goto_core
 mission_touchdown_goto_nav find_path
@@ -23,6 +25,8 @@ trigger_volume fallback_volume
 player_trigger objective_fallback_trigger bind(fallback_volume)
 encounter_handle bundle_9405a5b0
 encounter_handle bundle_9e35e180
+encounter_handle bundle_9e7d3c02
+encounter_handle bundle_5476e5b1  # recorded sequences
 
 script init(): pass
 
@@ -33,12 +37,20 @@ script main():
     bundle_9405a5b0.place_caves()
     bundle_9e35e180.place_courtyard()
     find_path.announce()
-    sleep_until(find_path.reached())
+    sleep_until(find_path.reached() or bundle_9e7d3c02.entered())
     find_path.finish()
     goto_core.announce()
     objective_fallback_trigger.reset()
-    sleep_until(objective_fallback_trigger.is_triggered())
+    sleep_until(objective_fallback_trigger.is_triggered() or bundle_9e7d3c02.entered())
     goto_core.finish()
     goto_core_fallback.announce()
-    sleep_until(goto_core_fallback.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(goto_core_fallback.reached() or bundle_9e7d3c02.entered())
     goto_core_fallback.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(goto_core.seq_is_done())
+    bundle_5476e5b1.tch0025_ghost_dialogue.cue_start()
+# end of recorded sequences

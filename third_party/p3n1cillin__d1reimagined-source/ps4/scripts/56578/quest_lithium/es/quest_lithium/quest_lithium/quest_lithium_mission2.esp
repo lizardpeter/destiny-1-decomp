@@ -9,6 +9,7 @@
 # stall if the trigger never fires).
 
 quest_lithium_goto_nav lithium_goto_mesa_objective
+encounter_handle bundle_75bb76f0
 
 script init(): pass
 
@@ -16,5 +17,6 @@ script complete(): pass
 
 script main():
     lithium_goto_mesa_objective.announce()
-    sleep_until(lithium_goto_mesa_objective.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(lithium_goto_mesa_objective.reached() or bundle_75bb76f0.entered())
     lithium_goto_mesa_objective.finish()

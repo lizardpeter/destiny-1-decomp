@@ -188,7 +188,7 @@ pub fn resolve(table: &[ActivityRow], playlists: &Playlists) -> Vec<Resolution> 
 
 /// The activity table: `generated`'s bindings plus the types from `activities.tsv` text.
 pub fn rows_from(generated: &GeneratedWorlds, activities_tsv: &str) -> Vec<ActivityRow> {
-    let types = crate::discord_status::parse_activities(activities_tsv);
+    let types = d1_status::parse_tables(activities_tsv, "");
     generated
         .activities
         .values()
@@ -196,7 +196,7 @@ pub fn rows_from(generated: &GeneratedWorlds, activities_tsv: &str) -> Vec<Activ
             index: a.index,
             hash: a.hash,
             name: a.name.clone(),
-            ty: types.get(&a.index).map(|(_, t)| t.clone()).unwrap_or_default(),
+            ty: types.get(&a.index).map(|a| a.kind.clone()).unwrap_or_default(),
             world: a.world.clone(),
         })
         .collect()

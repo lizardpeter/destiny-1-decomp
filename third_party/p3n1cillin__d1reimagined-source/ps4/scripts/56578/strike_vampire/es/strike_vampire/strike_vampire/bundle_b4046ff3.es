@@ -167,6 +167,148 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("strike_vampire: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending():
+            if idle_after([sq_captain, sq_vandals_right, sq_sniper_rock, sq_sniper_back_left, sq_sniper_back_right, sq_sniper_teleporter_left, sq_sniper_teleporter_right, sq_sniper_far_right, sq_vandal_sword_left, sq_vandal_sword_right, sq_dreg_major_left, sq_dreg_major_right, sq_ship_right_melee, sq_ship_right_captain, sq_ship_left_captain, sq_ship_left_melee, sq_ship_left_snipers], []) > 0:
+                cw_0.give_up("sq_captain", sq_captain, false)
+                cw_1.give_up("sq_vandals_right", sq_vandals_right, true)
+                cw_2.give_up("sq_sniper_rock", sq_sniper_rock, true)
+                cw_3.give_up("sq_sniper_back_left", sq_sniper_back_left, true)
+                cw_4.give_up("sq_sniper_back_right", sq_sniper_back_right, true)
+                cw_5.give_up("sq_sniper_teleporter_left", sq_sniper_teleporter_left, true)
+                cw_6.give_up("sq_sniper_teleporter_right", sq_sniper_teleporter_right, true)
+                cw_7.give_up("sq_sniper_far_right", sq_sniper_far_right, true)
+                cw_8.give_up("sq_vandal_sword_left", sq_vandal_sword_left, true)
+                cw_9.give_up("sq_vandal_sword_right", sq_vandal_sword_right, true)
+                cw_10.give_up("sq_dreg_major_left", sq_dreg_major_left, false)
+                cw_11.give_up("sq_dreg_major_right", sq_dreg_major_right, false)
+                cw_12.give_up("sq_ship_right_melee", sq_ship_right_melee, true)
+                cw_13.give_up("sq_ship_right_captain", sq_ship_right_captain, true)
+                cw_14.give_up("sq_ship_left_captain", sq_ship_left_captain, true)
+                cw_15.give_up("sq_ship_left_melee", sq_ship_left_melee, true)
+                cw_16.give_up("sq_ship_left_snipers", sq_ship_left_snipers, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_vandals_right:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper_rock:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper_back_left:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper_back_right:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper_teleporter_left:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper_teleporter_right:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sniper_far_right:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_vandal_sword_left:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_vandal_sword_right:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ship_right_melee:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ship_right_captain:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ship_left_captain:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ship_left_melee:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ship_left_snipers:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_captain:
+        return cw_0.still_for()
+    if sq == sq_vandals_right:
+        return cw_1.still_for()
+    if sq == sq_sniper_rock:
+        return cw_2.still_for()
+    if sq == sq_sniper_back_left:
+        return cw_3.still_for()
+    if sq == sq_sniper_back_right:
+        return cw_4.still_for()
+    if sq == sq_sniper_teleporter_left:
+        return cw_5.still_for()
+    if sq == sq_sniper_teleporter_right:
+        return cw_6.still_for()
+    if sq == sq_sniper_far_right:
+        return cw_7.still_for()
+    if sq == sq_vandal_sword_left:
+        return cw_8.still_for()
+    if sq == sq_vandal_sword_right:
+        return cw_9.still_for()
+    if sq == sq_dreg_major_left:
+        return cw_10.still_for()
+    if sq == sq_dreg_major_right:
+        return cw_11.still_for()
+    if sq == sq_ship_right_melee:
+        return cw_12.still_for()
+    if sq == sq_ship_right_captain:
+        return cw_13.still_for()
+    if sq == sq_ship_left_captain:
+        return cw_14.still_for()
+    if sq == sq_ship_left_melee:
+        return cw_15.still_for()
+    if sq == sq_ship_left_snipers:
+        return cw_16.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
+
+def fight_idle(squads, groups):
+    if lone_up(squads, groups):
+        return false
+    after = idle_after(squads, groups)
+    if after == 180:
+        print("strike_vampire: nothing changed in this fight for 180 s, going on")
+    if after == 600:
+        print("strike_vampire: nothing changed in this fight for 600 s with one body left, going on")
+    return after > 0
+
+def squads_spent(squads, groups):
+    if squads_dead(squads, groups):
+        return true
+    return fight_idle(squads, groups)
 
 def place_group(squads):
     for sq in squads:
@@ -217,12 +359,6 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 def begin_guard():
-    o_teleporter_destination.create()
-    o_teleporter_destination_1.create()
-    o_teleporter_destination_2.create()
-    o_teleporter_gravlift.create()
-    o_teleporter_phantom.create()
-    o_teleporter_illum.create()
     sc_guard.wake()
 
 script sc_guard():
@@ -232,10 +368,12 @@ script sc_guard():
     pt_start.reset()
     pt_player_advanced.reset()
     sleep_until(pt_start.is_triggered())
-    fight([sq_captain, sq_vandals_right, sq_sniper_rock, sq_sniper_back_left, sq_sniper_back_right, sq_sniper_teleporter_left, sq_sniper_teleporter_right, sq_sniper_far_right, sq_vandal_sword_left, sq_vandal_sword_right, sq_dreg_major_left, sq_dreg_major_right], [])
+    place_squads([sq_captain, sq_vandals_right, sq_sniper_rock, sq_sniper_back_left, sq_sniper_back_right, sq_sniper_teleporter_left, sq_sniper_teleporter_right, sq_sniper_far_right, sq_vandal_sword_left, sq_vandal_sword_right, sq_dreg_major_left, sq_dreg_major_right], [])
+    sleep_until(squads_spent([sq_captain, sq_vandals_right, sq_sniper_rock, sq_sniper_back_left, sq_sniper_back_right, sq_sniper_teleporter_left, sq_sniper_teleporter_right, sq_sniper_far_right, sq_vandal_sword_left, sq_vandal_sword_right, sq_dreg_major_left, sq_dreg_major_right], []))
     guard_done = true
     sleep_until(pt_player_advanced.is_triggered())
-    fight([sq_ship_right_melee, sq_ship_right_captain, sq_ship_left_captain, sq_ship_left_melee, sq_ship_left_snipers], [])
+    place_squads([sq_ship_right_melee, sq_ship_right_captain, sq_ship_left_captain, sq_ship_left_melee, sq_ship_left_snipers], [])
+    sleep_until(squads_spent([sq_ship_right_melee, sq_ship_right_captain, sq_ship_left_captain, sq_ship_left_melee, sq_ship_left_snipers], []))
     ships_done = true
 
 def guard_cleared():
@@ -244,11 +382,21 @@ def guard_cleared():
 def ships_cleared():
     return ships_done
 
+# armed as phase 2 begins, and not again: the party may be aboard before the boss is asked for
+def arm_ketch():
+    pt_ketch.reset()
+
+def ketch_reached():
+    return pt_ketch.is_triggered()
+
+# ours: nothing changed for 180 s in the crews of the throne and the ships (a new squad of theirs is a change)
+def ketch_idle():
+    return fight_idle([sq_captain, sq_vandals_right, sq_sniper_rock, sq_sniper_back_left, sq_sniper_back_right, sq_sniper_teleporter_left, sq_sniper_teleporter_right, sq_sniper_far_right, sq_vandal_sword_left, sq_vandal_sword_right, sq_dreg_major_left, sq_dreg_major_right, sq_ship_right_melee, sq_ship_right_captain, sq_ship_left_captain, sq_ship_left_melee, sq_ship_left_snipers], [])
+
 def begin_boss():
     sc_boss.wake()
 
 script sc_boss():
-    pt_ketch.reset()
     sleep_until_timeout(pt_ketch.is_triggered(), 180)  # open value: ours
     place_squads([sq_boss], [])
     wait_fall(sq_boss__boss)
@@ -256,3 +404,24 @@ script sc_boss():
 
 def boss_cleared():
     return boss_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_captain.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_captain.area_passed()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    o_teleporter_destination.create()
+    o_teleporter_destination_1.create()
+    o_teleporter_destination_2.create()
+    o_teleporter_gravlift.create()
+    o_teleporter_illum.create()
+    o_teleporter_phantom.create()
+
+@startup()
+script sc_area():
+    make_area()

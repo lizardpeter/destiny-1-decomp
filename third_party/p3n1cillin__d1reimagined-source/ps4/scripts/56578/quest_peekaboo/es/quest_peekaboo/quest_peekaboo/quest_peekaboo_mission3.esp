@@ -11,6 +11,8 @@ trigger_volume quarantine_volume
 player_trigger quarantine_trigger bind(quarantine_volume)
 quest_peekaboo_objective kill_wizards_objective
 encounter_handle bundle_95839a41
+encounter_handle bundle_047e61e7
+encounter_handle quest_peekaboo  # recorded sequences
 
 script init(): pass
 
@@ -19,6 +21,7 @@ script complete():
 
 script main():
     kill_wizards_objective.announce()
+    bundle_047e61e7.hide_taken()
     quarantine_trigger.reset()
     sleep_until(quarantine_trigger.is_triggered())
     bundle_95839a41.begin_attack()
@@ -26,3 +29,11 @@ script main():
     kill_wizards_objective.finish()
     sleep(3)  # ours, as in other quests
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(kill_wizards_objective.seq_is_done())
+    sleep(1.5)
+    quest_peekaboo.dialog_30_10_sequence.cue_start()
+# end of recorded sequences

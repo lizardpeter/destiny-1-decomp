@@ -14,37 +14,52 @@ A run starts only in a region that has a public list. Written regions with one: 
 | Placing a group on a player or after 20 seconds; a group with no monitor row only after the wait | ours |
 | Placing a group again once every squad has been reported dead for 120 seconds (a group with a monitor row: and no player is in its volume) | ours |
 | 20 and 120 seconds (no row names a count or a time; the `_respawn_timer` rows carry no value) | open value (ours) |
-| Firing areas, squad groups, dropships and their paths, respawn timer rows | not written |
+| While a public event is on, the groups with a player near them stay, and of the others as many as make 5 squads; the rest go, and nobody comes back before it is over | ours: the game has 40 enemies out at a time in an area (seen in the game), and the groups ask for more than that |
+| The patrol beacons (`patrol_beacons[..]`), there from the start | row; the original created them so in recorded missions of these areas |
+| A beacon's terminal, what a player uses at the post | not here: the patrol's own world has it (`patrol_*`) |
+| Which groups a transport brings (pf_dropship_henge, pf_dropship_ledge, pf_dropship_village, sp_dropship_tower), and its way in and out | row and content (`_dropship_squad`, `_dropship_entry_path`, `_dropship_exit_path`) |
+| When it comes (as any group does, each transport of an area 15 seconds after the one before when nobody is near), how long it waits | ours |
+| Firing areas, squad groups, other dropships, respawn timer rows | not written |
 
 The return needs the client's own squad reports (`held_down`): the activity host passes each member's udt 6 squad and
 monitor counts to the instance's ambient run.
 
 ## Written
 
-| Slice set | Bundle | Groups and their squads | Squads |
-| --- | --- | --- | --- |
-| 8 | `0xc91e47bb` | pf_simple_accel_hco 1, pf_simple_crater_ridge 1, pf_simple_int_back_a 1, pf_simple_int_back_b 1, pf_simple_int_front 2, pf_simple_loiter_left 1, pf_simple_loiter_right 1, pf_simple_loiter_stealth 1, pf_simple_north_dome_a 1, pf_simple_north_ridge 1, pf_simple_west 1, pf_simple_wisdom_bouncers 1 | 13 |
-| 16 | `0xbb01bfea` | pf_dropship_henge 1, pf_dropship_ledge 1, pf_dropship_village 1, pf_encounter_simple_henge_wave1_a 2, pf_encounter_simple_henge_wave1_b 2, pf_simple_bridge 2, pf_simple_gate 2, pf_simple_hall_bouncers 2, pf_simple_maw 2, pf_simple_ridge 2, pf_simple_village_anchor_a 1, pf_simple_village_deck_a 1, pf_simple_village_sniper_rear 1 | 20 |
-| 48 | `0xc4e501ec` | sp_dropship_tower 1, sp_simple_commtower_main 1, sp_simple_crossroads_big 1, sp_simple_crossroads_small 1, sp_simple_defense_large 1, sp_simple_defense_small 1, sp_simple_dome 1, sp_simple_edge 1, sp_simple_hab_1f 1, sp_simple_hab_2f 2, sp_simple_hab_outer 1, sp_simple_hab_support 1, sp_simple_loot_hab 1, sp_simple_loot_tower 1, sp_simple_lz_lurkers 1, sp_simple_tower_hill 1, sp_simple_tower_large 1, sp_simple_tower_small 1, sp_simple_tower_sniper 1 | 20 |
+| Slice set | Bundle | Groups and their squads | Squads | Beacons |
+| --- | --- | --- | --- | --- |
+| 8 | `0xc91e47bb` | pf_simple_accel_hco 1, pf_simple_crater_ridge 1, pf_simple_int_back_a 1, pf_simple_int_back_b 1, pf_simple_int_front 2, pf_simple_loiter_left 1, pf_simple_loiter_right 1, pf_simple_loiter_stealth 1, pf_simple_north_dome_a 1, pf_simple_north_ridge 1, pf_simple_west 1, pf_simple_wisdom_bouncers 1 | 13 | 3 |
+| 16 | `0xbb01bfea` | pf_dropship_henge 1, pf_dropship_ledge 1, pf_dropship_village 1, pf_encounter_simple_henge_wave1_a 2, pf_encounter_simple_henge_wave1_b 2, pf_simple_bridge 2, pf_simple_gate 2, pf_simple_hall_bouncers 2, pf_simple_maw 2, pf_simple_ridge 2, pf_simple_village_anchor_a 1, pf_simple_village_deck_a 1, pf_simple_village_sniper_rear 1 | 20 | 3 |
+| 48 | `0xc4e501ec` | sp_dropship_tower 1, sp_simple_commtower_main 1, sp_simple_crossroads_big 1, sp_simple_crossroads_small 1, sp_simple_defense_large 1, sp_simple_defense_small 1, sp_simple_dome 1, sp_simple_edge 1, sp_simple_hab_1f 1, sp_simple_hab_2f 2, sp_simple_hab_outer 1, sp_simple_hab_support 1, sp_simple_loot_hab 1, sp_simple_loot_tower 1, sp_simple_lz_lurkers 1, sp_simple_tower_hill 1, sp_simple_tower_large 1, sp_simple_tower_small 1, sp_simple_tower_sniper 1 | 20 | 4 |
 
 ## Left out
 
-90 squads with no group (no objective of their own: mission, strike and public-event squads), 4 other squads of
+90 squads with no group (no objective of their own: mission, strike and public-event squads), 0 other squads of
 the written groups (dropships), and:
 
 | Slice set | Group | Squads | Why |
 | --- | --- | --- | --- |
-| 8 | pf_event_countdown_dropship[0] | 11 | no objective of its own |
-| 8 | pf_event_countdown_dropship[1] | 10 | no objective of its own |
-| 8 | pf_event_countdown_dropship[2] | 11 | no objective of its own |
-| 8 | pf_event_dropship_multipoint_fallen[0] | 4 | no objective of its own |
-| 16 | pf_event_countdown_2factions[0] | 10 | no objective of its own |
-| 16 | pf_event_dropship_multipoint_fallen[0] | 5 | no objective of its own |
+| 8 | pf_event_countdown_dropship[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
+| 8 | pf_event_countdown_dropship[1] | 10 | a public event: written, in the bundle's own script (events.mjs) |
+| 8 | pf_event_countdown_dropship[2] | 11 | a public event: written, in the bundle's own script (events.mjs) |
+| 8 | pf_event_dropship_multipoint_fallen[0] | 4 | a public event: written, in the bundle's own script (events.mjs) |
+| 16 | pf_event_countdown_2factions[0] | 10 | a public event: written, in the bundle's own script (events.mjs) |
+| 16 | pf_event_dropship_multipoint_fallen[0] | 5 | a public event: written, in the bundle's own script (events.mjs) |
 | 16 | pf_event_patrol[0] | 1 | no objective of its own |
 | 16 | pf_event_patrol[1] | 1 | no objective of its own |
-| 48 | pf_event_countdown_dropship[0] | 11 | no objective of its own |
-| 48 | pf_event_countdown_dropship_only[0] | 11 | no objective of its own |
+| 48 | pf_event_countdown_dropship[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
+| 48 | pf_event_countdown_dropship_only[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
 | 48 | pf_event_patrol[0] | 1 | no objective of its own |
 | 48 | pf_event_tank_drop[0] | 6 | no objective of its own |
 
-Checked offline only (`tools/script-host/test/ambient_cosmo.test.mjs`). Nothing here is seen in the game yet.
+Checked offline (`tools/script-host/test/ambient_cosmo.test.mjs`) and seen in the game on 24 December 2026, by one player on This PC
+([notes](../../../../notes/ps4-56578-patrol-enemies-2026-12-24.md)).
+
+## Opening orders taken from a recording of the original
+
+Written by `tools/script-host/tools/strike-gen/recorded.mjs`. This replaces anything above that calls these rows not written. The
+rows and their opening are recorded; the phase or step they are given in is ours. None is closed again: a door the original shuts
+again later stays open, as an open door blocks nothing. Recorded rows that are not ordered, and why: `recorded_data.mjs`
+(`LEFT_OUT`). In all worlds: 90 rows are written this way, in 35 worlds; of 1038 recorded rows, 447 are ordered by a script and 591 are left out.
+
+- start of the patrol: `o_gate_blocker`, `o_gate_exit`, `o_gate_intro`

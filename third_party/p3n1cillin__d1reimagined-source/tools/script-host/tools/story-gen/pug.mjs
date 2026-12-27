@@ -49,23 +49,30 @@ sleep_until(bookened_cine_220_lnd.done())`,
       name: "phase_intro_to_gondola",
       region: "peak",
       short: "go to the gondola",
-      comment: `the walk to the gondola. One objective, obj_goto_gondola (no trigger of its own); done when the phase's gondola trigger (pt_gondola) or its broken-gondola trigger (pt_gondola_broken) has fired, or the gondola defence squad is dead (ours: inferred from the names; hosted runs on 18-20 Dec reported the approach trigger at the gondola, the broken trigger only once and pt_gondola never, so a wait on pt_gondola alone stalled every run). The phase's shank squad and four study dreg squads are placed as the objective starts and its gondola defence squad once the approach trigger has fired (ours: inferred from the names). The phase's other triggers (intro, fallback and the two dialogue triggers) are declared and not waited on. The gondola's AI objective and the gondola power box are not written.`,
+      comment: `the walk to the gondola. One objective, obj_goto_gondola (no trigger of its own); done when the phase's gondola trigger (pt_gondola) or its broken-gondola trigger (pt_gondola_broken) has fired, or the gondola defence squad is dead (ours: inferred from the names; hosted runs on 18-20 Dec reported the approach trigger at the gondola, the broken trigger only once and pt_gondola never, so a wait on pt_gondola alone stalled every run). The phase's shank squad and four study dreg squads are placed as the objective starts and its gondola defence squad once the approach trigger has fired (ours: inferred from the names). The phase's other triggers (intro, fallback and the two dialogue triggers) are declared and not waited on. The tram (the object o_gondola of the other bundle) is created as the walk starts, so it stands there when the players arrive (ours). After that the objective stays until a player stands in the gondola (pt_gondola, no time limit), then 11 s for the others and the trigger is armed once more, so the tram of the next phase does not leave with nobody aboard (ours). The gondola's AI objective and the gondola power box are not written.`,
       objectives: ["obj_goto_gondola"],
       decls: sq("sq_intro_shanks", "sq_study_dreg01", "sq_study_dreg02", "sq_study_dreg03", "sq_study_dreg04", "sq_gondola_defense"),
+      encs: [SET],
       trigs: ["pt_gondola", "pt_intro", "pt_gondola_approach", "pt_gondola_broken", "pt_fallback", "pt_intro_dialog_030_10", "pt_intro_dialog_040_10"],
       ...waits("phase_intro_to_gondola", "sq_gondola_defense"),
       body: `obj_goto_gondola.announce()
+${SET}.place_gondola()
 place_group(${G("sq_intro_shanks", "sq_study_dreg01", "sq_study_dreg02", "sq_study_dreg03", "sq_study_dreg04")})
 sleep_until(pt_gondola_approach.is_triggered())
 place_group(${G("sq_gondola_defense")})
 sleep_until(pt_gondola.is_triggered() or pt_gondola_broken.is_triggered() or group_dead(${G("sq_gondola_defense")}))
+pt_gondola.reset()  # the tram must not leave without a player: no time limit
+sleep_until(pt_gondola.is_triggered())
+sleep(11)  # ours: time for a fireteam to board, and past the 10 s the host keeps a fire over a re-arm
+pt_gondola.reset()  # a player still standing in the cabin fires it again at once
+sleep_until(pt_gondola.is_triggered())
 obj_goto_gondola.finish()`,
     },
     {
       name: "phase_gondola",
       region: "peak",
       short: "start, ride and escape the gondola",
-      comment: `the gondola. Three objectives, obj_start_gondola, obj_ride_the_gondola (neither has a trigger of its own) and obj_escape_gondola (a volume with its own trigger), in that order (ours: inferred from the names and from the interactable object o_gondola_interactable). The interactable is created with the first; what completes the first and the second is not known: each wait is an open value of ours. The ridgeline squads (1 to 8, with the two parts of the third) are placed as the ride starts, one after the other, not waited on (ours: the order of the names), and the two gondola squads and the gondola's destroyer dropship of the other bundle (${SET}) as the escape starts. The escape is done when its trigger has fired (inferred; in game this wait would stall if the trigger never fires). The phase's end trigger is declared and not waited on; the gondola object, its shoot objects and the AI objective are not written.`,
+      comment: `the gondola. Three objectives, obj_start_gondola, obj_ride_the_gondola (neither has a trigger of its own) and obj_escape_gondola (a volume with its own trigger), in that order (ours: inferred from the names and from the interactable object o_gondola_interactable). The interactable is created with the first; nothing says what completes the first (the tram is ordered at once: the phase before has waited for a player aboard; no use prompt for the interactable was seen in the one game run) or the second: its wait is an open value of ours. The ridgeline squads (1 to 8, with the two parts of the third) are placed as the ride starts, one after the other, not waited on (ours: the order of the names), and the two gondola squads and the gondola's destroyer dropship of the other bundle (${SET}) as the escape starts. The escape is done when its trigger has fired (inferred; in game this wait would stall if the trigger never fires). As the start objective finishes the tram's device row d_gondola is ordered to position 1, which carries it up (ours: no recording covers this world; the recordings and the Last Rites bridge show device rows moved that way). Seen in the game once, solo (26 Dec 2026, build 56578): the tram rose with the Guardian inside and the escape trigger fired at the top; the wait for a player aboard is not yet seen in game. The phase's end trigger is declared and not waited on; the gondola's shoot objects and the AI objective are not written.`,
       objectives: ["obj_start_gondola", "obj_ride_the_gondola", "obj_escape_gondola"],
       decls: [["object", "o_gondola_interactable"], ...sq("sq_ridgeline_1", "sq_ridgeline_2", "sq_ridgeline_3", "sq_ridgeline_3_a", "sq_ridgeline_3_b", "sq_ridgeline_4", "sq_ridgeline_5", "sq_ridgeline_6", "sq_ridgeline_7", "sq_ridgeline_8")],
       trigs: ["pt_gondola_end"],
@@ -73,7 +80,7 @@ obj_goto_gondola.finish()`,
       defs: HELPERS,
       body: `obj_start_gondola.announce()
 o_gondola_interactable.create()
-sleep(10)  # open value: ours, nothing observed says what completes the start of the gondola
+${SET}.start_gondola()
 obj_start_gondola.finish()
 obj_ride_the_gondola.announce()
 place_group(${G("sq_ridgeline_1")})
@@ -172,12 +179,20 @@ sleep_until(bookend_cine_230_cav.done())`,
     {
       bundle: SET,
       id: 0x85519f31,
-      header: `The other squads: the bundle 0x85519f31 (served in every slice set of the world; no name found for it). Written: the 27 squads of it (the dropships, the Sepiks and worshipper squads, the boss dropships and reinforcement squads and the two gondola squads) and the climb and the Sepiks intro triggers (pt_climb_dropship, pt_sepiks_intro_front and pt_sepiks_intro_side), declared. Which phase each belongs to is inferred from the names (ours). Not written: the siva clouds, the gondola and boss door objects, the stim and signal objects, the iron tower gate and the two objectives: nothing says what places them.`,
+      header: `The other squads: the bundle 0x85519f31 (served in every slice set of the world; no name found for it). Written: the 27 squads of it (the dropships, the Sepiks and worshipper squads, the boss dropships and reinforcement squads and the two gondola squads) and the climb and the Sepiks intro triggers (pt_climb_dropship, pt_sepiks_intro_front and pt_sepiks_intro_side), declared, the tram (o_gondola) and its device row (d_gondola). Which phase each belongs to is inferred from the names (ours). Not written: the siva clouds, the gondola shoot and boss door objects, the stim and signal objects, the iron tower gate and the two objectives: nothing says what places them.`,
       body(e) {
+        e.obj("o_gondola");
+        e.decl("device", "d_gondola");
         e.trig("pt_climb_dropship", "pt_sepiks_intro_front", "pt_sepiks_intro_side");
         e.bools.push("worshippers_done = false", "sepiks_done = false", "boss_done = false");
         const st = (list) => list.map((s) => `    ${e.P(...s)}\n    sleep_until(${e.D(...s)})`).join("\n");
-        return `def begin_gondola():
+        return `def place_gondola():
+    o_gondola.create()
+
+def start_gondola():
+    d_gondola.set_device_position(1)  # ours: no recording covers this world; 1 is the device's far end
+
+def begin_gondola():
     sc_gondola.wake()
 
 script sc_gondola():

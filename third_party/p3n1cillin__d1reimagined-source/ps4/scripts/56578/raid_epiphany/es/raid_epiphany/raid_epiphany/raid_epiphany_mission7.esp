@@ -3,21 +3,25 @@
 #
 # es\raid_epiphany\raid_epiphany\raid_epiphany_mission7.esp
 #
-# Phase 7, traps_phase: the Transept. The party crosses it, the transition
-# door (pm_door_to_transition_complete) opens, and the way to the Daughters is
-# the last volume (pm_door_to_scepter_complete).
+# Phase 7, traps_phase: the Transept. It is over the moment the whole party is on the other
+# side (pm_door_to_transition_complete); then the door there opens, on the way to the Daughters.
+# (pm_door_to_scepter_complete, behind that door, is reported and nothing waits for it.)
 
 raid_epiphany_objective po_traps
-player_monitor pm_door_to_scepter_complete
+device d_door_traps
+player_monitor pm_door_to_transition_complete
 encounter_handle raid_epiphany_traps
+encounter_handle raid_epiphany_scepter
 
 script init(): pass
 
 script complete(): pass
 
 script main():
-    po_traps.announce()
     raid_epiphany_traps.begin()
-    sleep_until(raid_epiphany_traps.cleared())
-    sleep_until(pm_door_to_scepter_complete.test_any_inside())
+    po_traps.announce()
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pm_door_to_transition_complete.test_all_inside() or raid_epiphany_scepter.entered(), 0.25)
     po_traps.finish()
+    d_door_traps.set_device_position(1)
+    raid_epiphany_traps.stop_all()

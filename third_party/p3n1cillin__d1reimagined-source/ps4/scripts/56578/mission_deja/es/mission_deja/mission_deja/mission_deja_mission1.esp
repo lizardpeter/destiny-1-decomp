@@ -11,13 +11,24 @@
 # bundle's (bundle_63e75cfa, served on the entry to 88) first ambient squads (the skirmisher, the
 # hunter and the wizard) follow. They are placed as the objective starts and not waited on
 # (ambient: ours). The phase is done once its trigger (selection_trigger, bound to the phase's
-# location selection: inferred from the names) has fired.
+# location selection: inferred from the names) has fired. The five strength doors (of the phase
+# bundle) are created open as the objective goes active, in both runs of the live capture
+# (capture); they are device rows, sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1, like every device
+# row here.
 
 location selection
 player_trigger selection_trigger
 mission_deja_objective goto_selection_objective
+nav_point selection_nav_point
+device strength_door_a_device
+device strength_door_b_device
+device strength_door_c_device
+device strength_door_d_device
+device strength_door_e_device
 encounter_handle bundle_f9ce1750
 encounter_handle bundle_63e75cfa
+encounter_handle bundle_72133705
+encounter_handle bundle_78a23570
 
 script init(): pass
 
@@ -27,11 +38,20 @@ def user_import():
     selection_trigger.import_only_bind(selection)
 
 script main():
+    bundle_78a23570.open_recorded_1()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     goto_selection_objective.announce()
+    goto_selection_objective._player_objective.nav_point_activate(selection_nav_point)  # waypoint: the live capture's
+    strength_door_a_device.set_device_position(1)
+    strength_door_b_device.set_device_position(1)
+    strength_door_c_device.set_device_position(1)
+    strength_door_d_device.set_device_position(1)
+    strength_door_e_device.set_device_position(1)
     bundle_f9ce1750.begin_ambient()
     bundle_63e75cfa.begin_ambient()
     selection_trigger.reset()
-    sleep_until(selection_trigger.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(selection_trigger.is_triggered() or bundle_72133705.entered())
+    goto_selection_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     goto_selection_objective.finish()

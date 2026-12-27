@@ -14,7 +14,7 @@ from bundlexport import Oracle
 exe, pkg, eboot, exd = sys.argv[1:5]
 o = Oracle(exe, pkg, eboot, os.path.join(exd, '_tags'))
 def refs(d, me):
-    return [v for v in (struct.unpack_from('<I', d, i)[0] for i in range(0, len(d) - 3, 4)) if v >> 24 == 0x80 and v >> 16 != 0x8080 and v != me]
+    return [v for v in (struct.unpack_from('<I', d, i)[0] for i in range(0, len(d) - 3, 4)) if v >> 24 in (0x80, 0x81) and v >> 16 != 0x8080 and v != 0x811C9DC5 and v != me]
 for world in sys.argv[5:]:
     ex = json.load(open(os.path.join(exd, world + '.json'), encoding='utf-8'))
     out, problems = {}, []

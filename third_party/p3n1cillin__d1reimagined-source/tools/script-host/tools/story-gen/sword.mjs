@@ -56,9 +56,34 @@ object_filter of_relic_waypoint
 
 def arm():
     o_sword.create()
+
+def held():
+    return o_sword.is_held()
 `;
 
+// The Upper Citadel's first orders, task hashes of obj_uppercitadel_m4. Which squad, which task and when: one run of the live capture
+// (Xbox 360, build 51539; a test target, not a constant). AHEAD is placed with the trigger objective's announcement, the overlook's
+// anchor 5 s after it, the chain room's anchor when the party comes to the pool. That run never places sq_overlook_support4.
+const AHEAD = {
+  sq_overlook_support1: "0xA5A04008",
+  sq_overlook_support3: "0xA5A0400A",
+  sq_chainroom_melee1: "0x25436735",
+  sq_chainroom_melee2: "0x25436735",
+  sq_chainroom_support1: "0xCC745A08",
+  sq_chainroom_support2: "0x7D237AE7",
+  sq_chainroom_support3: "0xFA914CCB",
+  sq_chainroom_support4: "0x4AA815B4",
+};
+const ORDERS = { ...AHEAD, sq_overlook_anchor1: "0xA6DEBB1A", sq_chainroom_anchor1: "0x0832341E" };
+// Ours: the chain room's squads are placed long before the party gets to them, so their never-reported clock starts with the clear
+// objective, not with their placement.
+const CHAINROOM = Object.keys(ORDERS).filter((n) => n.startsWith("sq_chainroom_"));
+
+// the launch tubes' bundle (no name found): only its three gates are written
+const GATES = "bundle_43f9e8c3";
+
 export const spec = {
+  generic: true, // the gate orders below must not count as hand-tuned squads or doors (build.mjs)
   world: W,
   phaseBundle: W,
   start: ["accelerator", "phase_m4_hellmouth_goto"],
@@ -77,7 +102,9 @@ export const spec = {
       objectives: ["pf_objective_hellmouth_goto"],
       areas: { pf_objective_hellmouth_goto: "hellmouth" },
       decls: [["location", "hellmouth"]],
+      handles: [GATES],
       body: `${READY}
+${GATES}.open_gates()
 pf_objective_hellmouth_goto.announce()
 sleep_until(pf_objective_hellmouth_goto.reached())
 pf_objective_hellmouth_goto.finish()`,
@@ -113,26 +140,29 @@ pf_objective_uppercitadel_goto.finish()`,
       name: "phase_m4_uppercitadel",
       region: "uppercitadel",
       short: "trigger, clear, the relic",
-      comment: `the Upper Citadel. Three objectives in the capture's order: trigger (a volume with its own trigger), clear (the overlook's squads, ours) and the relic (the sword prefab is placed; the capture shows its rows change with this objective). What completes the relic objective is not observed: the 10 s wait is an open value, a placeholder of ours.`,
+      comment: `the Upper Citadel. Three objectives in the capture's order: trigger (a volume with its own trigger), clear and the relic. From one run of the live capture: the overlook's and the chain room's squads are placed with the trigger objective, before its volume is reached, so a party that runs ahead finds them in place; clear is announced when the volume is reached and the chain room's anchor comes at pt_chainroom_pool_approach. Ours: clear ends once all of these squads have fallen, and a party that never crosses the pool approach gets the anchor once the others are down. The relic (the sword prefab is placed; the capture shows its rows change with this objective). What completes the relic objective is not observed: the 10 s wait is an open value, a placeholder of ours.`,
       objectives: ["pf_objective_uppercitadel_trigger", "pf_objective_uppercitadel_clear", "pf_objective_uppercitadel_relic"],
       encs: [UC],
-      body: `pf_objective_uppercitadel_trigger.announce()
+      body: `${UC}.begin_overlook()  # the capture places these with the announcement
+pf_objective_uppercitadel_trigger.announce()
 sleep_until(pf_objective_uppercitadel_trigger.reached())
 pf_objective_uppercitadel_trigger.finish()
 pf_objective_uppercitadel_clear.announce()
-${UC}.begin_overlook()
+${UC}.count_chainroom()
 sleep_until(${UC}.overlook_cleared())
 pf_objective_uppercitadel_clear.finish()
 pf_objective_uppercitadel_relic.announce()
 ${UC}.arm_relic()
-sleep(10)  # open value: ours, nothing observed says what completes the relic objective
+sleep_until_timeout(${UC}.relic_held(), 10)  # one run of the original ends it about 1 s after the pickup; the 10 s cap is ours (an unreported pickup)
+if ${UC}.relic_held():
+    sleep(1)
 pf_objective_uppercitadel_relic.finish()`,
     },
     {
       name: "phase_m4_uppercitadel_darkness",
       region: "uppercitadel",
       short: "the chain room",
-      comment: `the chain room. One objective, kill (the phase's own squad row, type 61, is not written): the chain room's anchor, melee and support squads and its four waves, from the encounter bundle (the order is ours).`,
+      comment: `the chain room. One objective, kill (the phase's own squad row, type 61, is not written): the chain room's four waves, from the encounter bundle (the order is ours; the room's own squads came with phase_m4_uppercitadel). They start with the objective, behind no volume.`,
       objectives: ["pf_objective_uppercitadel_kill"],
       encs: [UC],
       body: `pf_objective_uppercitadel_kill.announce()
@@ -152,6 +182,16 @@ set_activity_complete()`,
     },
   ],
   encounters: [
+    {
+      bundle: GATES,
+      id: 0x43f9e8c3,
+      header: `The launch tubes' bundle (0x43f9e8c3; no name found for it): only its three gates are written, o_gate_exit, o_gate_intro and o_gate_blocker. One run of the live capture creates all three at position 1 as the activity starts (capture).`,
+      body(e) {
+        const gates = ["o_gate_exit", "o_gate_intro", "o_gate_blocker"];
+        e.obj(...gates);
+        return `def open_gates():\n${gates.map((n) => `    ${n}.create()\n    ${n}.set_device_position(1)`).join("\n")}`;
+      },
+    },
     {
       bundle: HM,
       header: `The Hellmouth's ambient bundle (slice set 16): written here are only the henge's two waves, pf_encounter_simple_henge_wave1_a and _b (classes ${W}_henge_a and ${W}_henge_b), which the henge kill waits on. The rest of the bundle (the patrols, the village, the dropship, the events) is not written. Authored from the rows and the tasks of the waves' objectives; that the first wave comes first and the second when the first has fallen is ours.`,
@@ -187,17 +227,46 @@ script carry_clock():
     },
     {
       bundle: UC,
-      header: `The Upper Citadel: the encounter of phase_m4_uppercitadel and phase_m4_uppercitadel_darkness, in the bundle ${UC} (slice set 96). The overlook's anchor (with a knight) and supports, the chain room's anchor (with a wizard), melee and support squads and its four waves, and the sword prefab (sp_shared_uppercitadel_simple and the encounter's AI objectives are not written). Authored from the row names; the order, and which squads come at which volume, are ours (the rows say neither). Not written: the doors and gate locks (objects), the relic container (om_relic_container and its volume), the wizard's spawn performance, the kill volumes, the squad groups (the rows list no children), the overlook exit volume and the sword's shatter hop-on.`,
+      header: `The Upper Citadel: the encounter of phase_m4_uppercitadel and phase_m4_uppercitadel_darkness, in the bundle ${UC} (slice set 96). The overlook's anchor (with a knight) and supports, the chain room's anchor (with a wizard), melee and support squads and its four waves, and the sword prefab (sp_shared_uppercitadel_simple and the encounter's AI objectives are not written). The overlook's and the chain room's own squads, their tasks and when they are placed are from one run of the live capture (Xbox 360, build 51539); sq_overlook_support4, which that run never places, is not placed. The waves are authored from the row names, and their order is ours (the rows say none). Not written: the doors and gate locks (objects), the relic container (om_relic_container and its volume), the wizard's spawn performance, the kill volumes, the squad groups (the rows list no children), the overlook exit volume and the sword's shatter hop-on.`,
       extraDecls: [`${W}_relic pf_sword_relic`],
+      clockAfter: { flag: "clear_announced", squads: CHAINROOM },
       body(e) {
-        e.bools.push("overlook_done = false", "chainroom_done = false");
-        e.trig("pt_chainroom_enter", "pt_chainroom_pool_approach");
+        e.bools.push("overlook_done = false", "chainroom_done = false", "clear_announced = false");
+        e.trig("pt_chainroom_pool_approach");
+        // set here, not on the spec: the first pass of build() calls body() without the spec's fields
+        e.orders = (n) => ORDERS[n] && ["obj_uppercitadel_m4", ORDERS[n]];
+        const place = (sq) => {
+          e.sq(sq);
+          const [objective, task] = e.orderOf(sq);
+          return `${sq}.set_objective(${objective})\n    ${sq}.set_task("${task}")\n    ${sq}.place()`;
+        };
+        const others = [...Object.keys(AHEAD), "sq_overlook_anchor1"];
+        // each wave on its own objective, as the capture has it; the objectives have several tasks each, so none is set
+        const wave = (n) => {
+          const objective = `obj_uppercitadel_m4_w${n}`;
+          if (e.rows.byName.get(objective)?.typeId !== 3) throw new Error(`no objective ${objective}`);
+          e.decl("objective", objective);
+          const re = new RegExp(`^sq_chainroom_wave${n}_`);
+          return `${e.rows.bases(1, re).map((sq) => `${sq}.set_objective(${objective})`).join("\n    ")}\n    ${e.F(re)}`;
+        };
         return `def begin_overlook():
     sc_overlook.wake()
 
+# Squads, tasks, the 5 s and the pool approach: one run of the live capture. Ours: the anchor also comes once the others are down,
+# and the step ends when all have fallen.
 script sc_overlook():
-    ${e.F(/^sq_overlook_/)}
+    pt_chainroom_pool_approach.reset()
+    ${Object.keys(AHEAD).map(place).join("\n    ")}
+    sleep(5)
+    ${place("sq_overlook_anchor1")}
+    sleep_until(pt_chainroom_pool_approach.is_triggered() or ${e.D(...others)})
+    ${place("sq_chainroom_anchor1")}
+    sleep_until(${e.D(...others, "sq_chainroom_anchor1")})
     overlook_done = true
+
+# the chain room's squads count towards "never reported" from here (${W}_squadwait.esu)
+def count_chainroom():
+    clear_announced = true
 
 def overlook_cleared():
     return overlook_done
@@ -205,18 +274,15 @@ def overlook_cleared():
 def arm_relic():
     pf_sword_relic.arm()
 
+def relic_held():
+    return pf_sword_relic.held()
+
 def begin_chainroom():
     sc_chainroom.wake()
 
-# The room's own squads at its entry, then the four waves once the party is at the pool.
+# The four waves, one after the other, each on its own objective (the capture).
 script sc_chainroom():
-    sleep_until(pt_chainroom_enter.is_triggered())
-    ${e.F(/^sq_chainroom_(anchor|melee|support)\d+$/)}
-    sleep_until(pt_chainroom_pool_approach.is_triggered())
-    ${e.F(/^sq_chainroom_wave0_/)}
-    ${e.F(/^sq_chainroom_wave1_/)}
-    ${e.F(/^sq_chainroom_wave2_/)}
-    ${e.F(/^sq_chainroom_wave3_/)}
+    ${[0, 1, 2, 3].map(wave).join("\n    ")}
     chainroom_done = true
 
 def chainroom_cleared():

@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\raid_epiphany\raid_epiphany_taken_fx.esu
+#
+# What the Taken do to the air of the Warpriest's arena (row taken_fx.taken_area_fx_object):
+# its device goes up in nine steps as Oryx' visage takes the place over. The steps are
+# those of the one run of the original seen. Our name for the class.
+
+object taken_area_fx_object
+
+def raise():
+    taken_area_fx_object.create()
+    taken_area_fx_object.set_device_position(0)
+
+def rise():
+    sc_rise.restart()
+
+script sc_rise():
+    for step in range(1, 10):
+        taken_area_fx_object.set_device_position(0.1 * step)
+        sleep(0.5)
+
+def settle(position):
+    sc_rise.kill()
+    taken_area_fx_object.set_device_position(position)

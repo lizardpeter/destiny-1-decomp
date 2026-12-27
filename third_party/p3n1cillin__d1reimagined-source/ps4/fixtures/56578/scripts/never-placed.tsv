@@ -1,0 +1,268 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Enemy groups no recording of the original shows placed, though the step they belong to was played: a sibling (same phase, or
+# same name apart from its numbers, or a later number of the same series) was placed. Every state row of these bundles in every
+# recording was decoded; none has a count, no member row of theirs has a generation, and no client report has one alive. "out": the scripts neither place
+# nor wait for the group (tools/strike-gen/never_placed.mjs). "kept": an
+# exception, with its reason. Groups whose step no recording shows as played are not listed: they stay.
+# bundle	world	row	status	reason
+0x85639451	act_cosmo_m2_dome_c	sq_fallen_wave03c	out	never placed in a step that was played
+0x85639457	act_cosmo_m4_dome_c	sq_fallen_corridor01c2	out	never placed in a step that was played
+0x85639457	act_cosmo_m4_dome_c	sq_hive_assault_heavy01b	out	never placed in a step that was played
+0x85639457	act_cosmo_m4_dome_c	sq_hive_assault_heavy02b	out	never placed in a step that was played
+0x85639457	act_cosmo_m4_dome_c	sq_hive_assault_heavy03b	out	never placed in a step that was played
+0x85639457	act_cosmo_m4_dome_c	sq_hive_assault_thrall[2]	kept	one entry of a pooled array the script places whole
+0x85639457	act_cosmo_m4_dome_c	sq_hive_assault_thrall[3]	kept	one entry of a pooled array the script places whole
+0x85639457	act_cosmo_m4_dome_c	sq_hive_assault_thrall[4]	kept	one entry of a pooled array the script places whole
+0x85639457	act_cosmo_m4_dome_c	sq_hive_assault_thrall_first3	out	never placed in a step that was played
+0x85639457	act_cosmo_m4_dome_c	sq_hive_assault_trooper02c	out	never placed in a step that was played
+0x85639457	act_cosmo_m4_dome_c	sq_hive_assault_trooper03d	out	never placed in a step that was played
+0x338ed9cb	act_mars_m03_penthouse	sq_atrium_dn_cabal_support2	out	never placed in a step that was played
+0x338ed9cb	act_mars_m03_penthouse	sq_office_cabal_support4	out	never placed in a step that was played
+0x338ed9cb	act_mars_m03_penthouse	sq_office_cabal_support6	out	never placed in a step that was played
+0xc473ae50	act_mars_m03_penthouse	sq_room1_support5	out	never placed in a step that was played
+0xc473ae50	act_mars_m03_penthouse	sq_room1_support6	out	never placed in a step that was played
+0xc473ae50	act_mars_m03_penthouse	sq_room3_wave1_support3	out	never placed in a step that was played
+0xf2d4113c	act_mars_m06_subway	sq_n_cloud2_support1	out	never placed in a step that was played
+0xf2d4113c	act_mars_m06_subway	sq_n_cloud2_support2	out	never placed in a step that was played
+0xf2d4113c	act_mars_m06_subway	sq_s_back_support3	out	never placed in a step that was played
+0xf2d4113c	act_mars_m06_subway	sq_s_cloud1_support2	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave1_v2	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave1_v5	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave2_v2	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave2_v5	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave2_v8	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave3_v6	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave3_v7	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave3_v8	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave4_v1	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave4_v3	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave4_v4	out	never placed in a step that was played
+0x4e2c28e6	act_venus_m02_southern_tides	sq_wave4_v6	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_follow_f2	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_follow_f4	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_follow_f6	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_int1_f4	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_int1_f5	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_int2_f3	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_int2_f4	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_int2_f5	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave0_f1	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave0_f2	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave1_f2	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave1_f3	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave2_f3	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave3_f1	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave3_f2	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave3_f3	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave3_f4	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave3_f5	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave4_f4	out	never placed in a step that was played
+0xc627cf0b	act_venus_m05_vault	sq_wave4_f5	out	never placed in a step that was played
+0x3a9ab084	act_venus_m06_ketch	sq_bay02	out	never placed in a step that was played
+0x3a9ab084	act_venus_m06_ketch	sq_dock03	out	never placed in a step that was played
+0x993ee7f8	act_venus_m06_ketch	sq_ledge_sniper02	out	never placed in a step that was played
+0x328b8131	arena_champion	acolyte_squads[3]	kept	Prison of Elders: which waves come differs from run to run
+0x328b8131	arena_champion	acolyte_squads[4]	kept	Prison of Elders: which waves come differs from run to run
+0x328b8131	arena_champion	exploder_thrall_squads[1]	kept	Prison of Elders: which waves come differs from run to run
+0x328b8131	arena_champion	exploder_thrall_squads[2]	kept	Prison of Elders: which waves come differs from run to run
+0x328b8131	arena_champion	knight_squads[2]	kept	Prison of Elders: which waves come differs from run to run
+0x328b8131	arena_champion	wizard_major_squads[1]	kept	Prison of Elders: which waves come differs from run to run
+0x328b8131	arena_champion	wizard_squads[1]	kept	Prison of Elders: which waves come differs from run to run
+0x328b8131	arena_champion	wizard_squads[2]	kept	Prison of Elders: which waves come differs from run to run
+0x983f4ca1	arena_champion	servitor_squads[2]	kept	Prison of Elders: which waves come differs from run to run
+0x983f4ca1	arena_champion	vandal_major_squads[1]	kept	Prison of Elders: which waves come differs from run to run
+0x983f4ca1	arena_champion	vandal_sniper_squads[1]	kept	Prison of Elders: which waves come differs from run to run
+0xf937d0ec	arena_champion	centurion_major_squads[2]	kept	Prison of Elders: which waves come differs from run to run
+0xf937d0ec	arena_champion	psion_squads[2]	kept	Prison of Elders: which waves come differs from run to run
+0xf937d0ec	arena_champion	psion_squads[3]	kept	Prison of Elders: which waves come differs from run to run
+0xf937d0ec	arena_champion	psion_squads[4]	kept	Prison of Elders: which waves come differs from run to run
+0xf937d0ec	arena_champion	psion_squads[5]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	goblin_major_squads[1]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	goblin_major_squads[2]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	goblin_major_squads[3]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	goblin_squads[4]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	goblin_squads[5]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	harpy_major_squads[3]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	harpy_major_squads[4]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	harpy_major_squads[5]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	harpy_squads[2]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	harpy_squads[3]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	hobgoblin_major_squads[3]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	hobgoblin_major_squads[4]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	hobgoblin_major_squads[5]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	hobgoblin_squads[2]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	hobgoblin_squads[3]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	minotaur_major_squads[2]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	minotaur_major_squads[3]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	minotaur_major_squads[4]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	minotaur_major_squads[5]	kept	Prison of Elders: which waves come differs from run to run
+0xfbc128cc	arena_champion	minotaur_squads[3]	kept	Prison of Elders: which waves come differs from run to run
+0x4c63792c	cosmo_portal_1	sq_objective_fallen02a	out	never placed in a step that was played
+0x634863c2	cosmo_portal_1	sq_fallen_left01	out	never placed in a step that was played
+0x5485bb38	cosmo_portal_2	sq_dropship_fallen02	out	never placed in a step that was played
+0x5485bb38	cosmo_portal_2	sq_dropship_fallen03	out	never placed in a step that was played
+0x5485bb38	cosmo_portal_2	sq_fallen_captain04	out	never placed in a step that was played
+0x5485bb38	cosmo_portal_2	sq_fallen_trash00	out	never placed in a step that was played
+0x5485bb38	cosmo_portal_2	sq_fallen_trash01	out	never placed in a step that was played
+0x5485bb38	cosmo_portal_2	sq_fallen_trash02	out	never placed in a step that was played
+0x5485bb38	cosmo_portal_2	sq_fallen_trash03	out	never placed in a step that was played
+0x5485bb38	cosmo_portal_2	sq_fallen_trash04	out	never placed in a step that was played
+0x5485bb38	cosmo_portal_2	sq_hive_trash03	out	never placed in a step that was played
+0x5485bb38	cosmo_portal_2	sq_objective_major01	out	never placed in a step that was played
+0x74d68dd5	cosmo_portal_2	sq_bossbattle_boomer4_major	out	never placed in a step that was played
+0x74d68dd5	cosmo_portal_2	sq_bossbattle_boss02	kept	boss variant: which of the bosses comes is not shown
+0x74d68dd5	cosmo_portal_2	sq_bossbattle_boss03	kept	boss variant: which of the bosses comes is not shown
+0x74d68dd5	cosmo_portal_2	sq_bossbattle_boss04	kept	boss variant: which of the bosses comes is not shown
+0x74d68dd5	cosmo_portal_2	sq_bossbattle_boss05	kept	boss variant: which of the bosses comes is not shown
+0x74d68dd5	cosmo_portal_2	sq_bossbattle_boss06	kept	boss variant: which of the bosses comes is not shown
+0x74d68dd5	cosmo_portal_2	sq_bossbattle_exploder4	out	never placed in a step that was played
+0x74d68dd5	cosmo_portal_2	sq_bossbattle_wizard1_major	out	never placed in a step that was played
+0x156b66c9	mars_portal_1	sq_gate04_boss01	kept	boss variant: which of the bosses comes is not shown
+0x156b66c9	mars_portal_1	sq_gate04_boss03	kept	boss variant: which of the bosses comes is not shown
+0x156b66c9	mars_portal_1	sq_gate04_boss04	kept	boss variant: which of the bosses comes is not shown
+0xaa6b799a	mars_portal_1	sq_atriumlower_cabal01a	out	never placed in a step that was played
+0xaa6b799a	mars_portal_1	sq_atriumlower_cabal01b	out	never placed in a step that was played
+0xaa6b799a	mars_portal_1	sq_gate01_cabal01a	out	never placed in a step that was played
+0xaa6b799a	mars_portal_1	sq_gate01_cabal03b	out	never placed in a step that was played
+0x1fc59631	mars_portal_1_com01	sq_gate01_cabal01a	out	never placed in a step that was played
+0x1fc59631	mars_portal_1_com01	sq_gate01_cabal03b	out	never placed in a step that was played
+0x1fc59631	mars_portal_1_com01	sq_gate02_cabal02b	out	never placed in a step that was played
+0x1fc59631	mars_portal_1_com01	sq_gate02_cabal04	out	never placed in a step that was played
+0x1fc59631	mars_portal_1_com01	sq_gate02_miniboss_helper02	out	never placed in a step that was played
+0xb3175896	mars_portal_1_com01	sq_gate03_cabal02	out	never placed in a step that was played
+0xb3175896	mars_portal_1_com01	sq_gate03_psion04	out	never placed in a step that was played
+0xe577a382	mars_portal_1_com01	sq_gate04_boss01	kept	boss variant: which of the bosses comes is not shown
+0xe577a382	mars_portal_1_com01	sq_gate04_boss03	kept	boss variant: which of the bosses comes is not shown
+0xe577a382	mars_portal_1_com01	sq_gate04_boss04	kept	boss variant: which of the bosses comes is not shown
+0xe577a382	mars_portal_1_com01	sq_gate04_flayer2_minions_1	out	never placed in a step that was played
+0x70def2b4	mars_portal_2	sq_arena_support3	out	never placed in a step that was played
+0xa27c9787	mars_portal_2	sq_repair_ultra_support1a	out	never placed in a step that was played
+0x0d4148af	mars_portal_2_com01	sq_taken_gatehouse_arena_stage3[0]	kept	one entry of a pooled array the script places whole
+0x0d4148af	mars_portal_2_com01	sq_taken_gatehouse_arena_stage3[1]	kept	one entry of a pooled array the script places whole
+0x0d4148af	mars_portal_2_com01	sq_taken_gatehouse_arena_stage3[2]	kept	one entry of a pooled array the script places whole
+0x0d4148af	mars_portal_2_com01	sq_taken_gatehouse_arena_stage3[3]	kept	one entry of a pooled array the script places whole
+0x0a9e846d	mars_portal_3_com01	sq_initial_vex_left_1	out	never placed in a step that was played
+0x0a9e846d	mars_portal_3_com01	sq_taken_blight_boss_2	out	never placed in a step that was played
+0x0a9e846d	mars_portal_3_com01	sq_taken_sniper_b_1	out	never placed in a step that was played
+0x0a9e846d	mars_portal_3_com01	sq_taken_sniper_b_2	out	never placed in a step that was played
+0x0a9e846d	mars_portal_3_com01	sq_taken_stealth_b_2	out	never placed in a step that was played
+0xd50aa1c1	mars_portal_3_com01	sq_polyp_hypo_taken_b_1	out	never placed in a step that was played
+0xd50aa1c1	mars_portal_3_com01	sq_polyp_hypo_taken_c_1	out	never placed in a step that was played
+0xd50aa1c1	mars_portal_3_com01	sq_polyp_hypo_taken_d_1	out	never placed in a step that was played
+0xd50aa1c1	mars_portal_3_com01	sq_polyp_hypo_vex_b_1	out	never placed in a step that was played
+0xd50aa1c1	mars_portal_3_com01	sq_polyp_hypo_vex_c_1	out	never placed in a step that was played
+0xd50aa1c1	mars_portal_3_com01	sq_polyp_hypo_vex_d_1	out	never placed in a step that was played
+0x72133705	mission_deja	boss_thrall_squads[1]	kept	one entry of a pooled array the script places whole
+0xf3b33635	mission_deja	ambush_d_wave_2_anchor_squads[1]	kept	one entry of a pooled array the script places whole
+0xf3b33635	mission_deja	ambush_d_wave_2_skirmisher_squads[3]	kept	one entry of a pooled array the script places whole
+0xf3b33635	mission_deja	ambush_d_wave_3_hive_assault_squads[2]	kept	one entry of a pooled array the script places whole
+0x14d44d70	mission_omen	_sq_hive_ambient_pillar_1	out	never placed in a step that was played
+0x9405a5b0	mission_touchdown	hall1_h1_squad	out	never placed in a step that was played
+0x51d22aa9	moon_raid_1	sq_left_acolytes_1	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51d22aa9	moon_raid_1	sq_left_cleaver_2	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51d22aa9	moon_raid_1	sq_left_hall_acolytes_1	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51d22aa9	moon_raid_1	sq_right_acolytes_1	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51d22aa9	moon_raid_1	sq_right_hall_acolytes_1	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x94b164df	moon_raid_1	sq_blue_knight[3]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x94b164df	moon_raid_1	sq_far_left_aco[1]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x94b164df	moon_raid_1	sq_near_lower_thrall[1]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x94b164df	moon_raid_1	sq_near_mid_thrall[1]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x94b164df	moon_raid_1	sq_near_upper_thrall[1]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0xd60047f1	moon_raid_1	sq_exploder[1]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0xd60047f1	moon_raid_1	sq_thrall[1]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0xd60047f1	moon_raid_1	sq_thrall[2]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0xd60047f1	moon_raid_1	sq_thrall[3]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0xd60047f1	moon_raid_1	sq_thrall[4]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0xd60047f1	moon_raid_1	sq_thrall[5]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0xf72adf7f	moon_raid_1	sq_thrall_triggered[3]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x45b25feb	quest_helium	sq_taken01	out	never placed in a step that was played
+0x45b25feb	quest_helium	sq_taken_thrall03	out	never placed in a step that was played
+0x1e92ac86	quest_nitrogen	sq_praetorians[20]	kept	one entry of a pooled array the script places whole
+0x941b9b76	quest_paper	subway_boss_phase._sq_boss_exploit_minotaur	kept	anti-exploit: by its name it answers an exploit, so a normal clear cannot show it
+0x941b9b76	quest_paper	subway_boss_phase._sq_cloud_squad_exploit_minotaur	kept	anti-exploit: by its name it answers an exploit, so a normal clear cannot show it
+0xe4ae268a	quest_peekaboo	l2_turret_squads[2]	kept	one entry of a pooled array the script places whole
+0x567c32f0	raid_epiphany	sq_bridge_interference[2]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x567c32f0	raid_epiphany	sq_bridge_interference[3]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x567c32f0	raid_epiphany	sq_hallway_anchors[1]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x567c32f0	raid_epiphany	sq_hallway_anchors[2]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x567c32f0	raid_epiphany	sq_hallway_anchors[3]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x567c32f0	raid_epiphany	sq_leap_of_faith_interference[2]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x567c32f0	raid_epiphany	sq_leap_of_faith_interference[3]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x896dd4a5	raid_epiphany	sq_thrall_glyph[1]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x896dd4a5	raid_epiphany	sq_thrall_glyph[2]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x896dd4a5	raid_epiphany	sq_thrall_glyph[3]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x8ae7ce18	raid_epiphany	sq_exploders[3]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x8ae7ce18	raid_epiphany	sq_exploders[4]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x8ae7ce18	raid_epiphany	sq_exploders[5]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x41a5545b	strike_kingpin	sq_outer_ring[1]	kept	one entry of a pooled array the script places whole
+0x6795a4ee	strike_kingpin	sq_taken[0]	kept	one entry of a pooled array the script places whole
+0xa773c623	strike_kingpin	sq_thrall[5]	kept	one entry of a pooled array the script places whole
+0xa773c623	strike_kingpin	sq_upper_anchor[3]	kept	one entry of a pooled array the script places whole
+0xa773c623	strike_kingpin	sq_upper_anchor[4]	kept	one entry of a pooled array the script places whole
+0xa773c623	strike_kingpin	sq_upper_anchor[5]	kept	one entry of a pooled array the script places whole
+0x36befb56	strike_pandora	sq_sweeper2	out	never placed in a step that was played
+0x36befb56	strike_pandora	sq_sweeper3	out	never placed in a step that was played
+0x36befb56	strike_pandora	sq_thrall2	out	never placed in a step that was played
+0x62f33e56	strike_pandora	sq_troopers2	out	never placed in a step that was played
+0x62f33e56	strike_pandora	sq_wizard2	out	never placed in a step that was played
+0x31978f1d	strike_reliquary	sq_mind_a_arc_hall_3	out	never placed in a step that was played
+0x31978f1d	strike_reliquary	sq_mind_a_fodder_3	out	never placed in a step that was played
+0x31978f1d	strike_reliquary	sq_mind_a_fodder_4	out	never placed in a step that was played
+0x31978f1d	strike_reliquary	sq_mind_a_fodder_anchor_3	out	never placed in a step that was played
+0x31978f1d	strike_reliquary	sq_mind_a_fodder_anchor_4	out	never placed in a step that was played
+0xd420fc29	strike_reliquary	sq_stage1_minigunners_6	out	never placed in a step that was played
+0xd420fc29	strike_reliquary	sq_stage1_minigunners_7	out	never placed in a step that was played
+0xd420fc29	strike_reliquary	sq_stage2_exploders_6	out	never placed in a step that was played
+0xd420fc29	strike_reliquary	sq_stage2_exploders_7	out	never placed in a step that was played
+0x8e24a7e8	strike_tracker	sq_campus[0]	kept	one entry of a pooled array the script places whole
+0x8e24a7e8	strike_tracker	sq_charge_guard[3]	kept	one entry of a pooled array the script places whole
+0x8e24a7e8	strike_tracker	sq_charge_guard[4]	kept	one entry of a pooled array the script places whole
+0x9a907e17	strike_tracker	sq_deliver_adds[0]	kept	one entry of a pooled array the script places whole
+0x9a907e17	strike_tracker	sq_deliver_adds[10]	kept	one entry of a pooled array the script places whole
+0x9a907e17	strike_tracker	sq_deliver_adds[11]	kept	one entry of a pooled array the script places whole
+0x9a907e17	strike_tracker	sq_deliver_adds[6]	kept	one entry of a pooled array the script places whole
+0x9a907e17	strike_tracker	sq_deliver_adds[7]	kept	one entry of a pooled array the script places whole
+0x9a907e17	strike_tracker	sq_pickup_adds[0]	kept	one entry of a pooled array the script places whole
+0x9a907e17	strike_tracker	sq_pickup_adds[1]	kept	one entry of a pooled array the script places whole
+0x9a907e17	strike_tracker	sq_sniper1	out	never placed in a step that was played
+0x9a907e17	strike_tracker	sq_sniper2	out	never placed in a step that was played
+0x9a907e17	strike_tracker	sq_third_stage_adds[2]	kept	one entry of a pooled array the script places whole
+0xebdaafc6	strike_tracker	sq_steps_drop[1]	kept	one entry of a pooled array the script places whole
+0xebdaafc6	strike_tracker	sq_vex_hill[1]	kept	one entry of a pooled array the script places whole
+0x9f24395b	strike_vampire	sq_boss_left_sniper[6]	kept	one entry of a pooled array the script places whole
+0xd733da5c	strike_vampire	sq_tube_obj_fallen01	out	never placed in a step that was played
+0x0a302429	venus_portal_1	engineering_phase.sq_floor1_fallen07	out	never placed in a step that was played
+0x0a302429	venus_portal_1	engineering_phase.sq_floor1_fallen08	out	never placed in a step that was played
+0x0a302429	venus_portal_1	engineering_phase.sq_floor1_fallen08a	out	never placed in a step that was played
+0x0a302429	venus_portal_1	engineering_phase.sq_objective01	out	never placed in a step that was played
+0x0a302429	venus_portal_1	engineering_phase.sq_objective02	out	never placed in a step that was played
+0x0a302429	venus_portal_1	engineering_phase.sq_objective03	out	never placed in a step that was played
+0x0a302429	venus_portal_1	engineering_phase.sq_objective07	out	never placed in a step that was played
+0x0a302429	venus_portal_1	engineering_phase.sq_objective08	out	never placed in a step that was played
+0x0a302429	venus_portal_1	ruins_phase.sq_boss_enforcer	out	never placed in a step that was played
+0x0a302429	venus_portal_1	ruins_phase.sq_strike02_8	out	never placed in a step that was played
+0x95ea1a17	venus_portal_2	sq_cloud04	out	never placed in a step that was played
+0xb51c3dae	venus_portal_2	sq_skiff02	out	never placed in a step that was played
+0xbe11abb8	venus_portal_2_redux	sq_wave02_fallen_anchor	out	never placed in a step that was played
+0xbe11abb8	venus_portal_2_redux	sq_wave02_fallen_fodder01	out	never placed in a step that was played
+0xbe11abb8	venus_portal_2_redux	sq_wave02_fallen_fodder02	out	never placed in a step that was played
+0x13dfffbf	venus_raid_1	sq_bridge_lvl1_f_right_1	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x13dfffbf	venus_raid_1	sq_bridge_lvl1_n_left_1	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x13dfffbf	venus_raid_1	sq_bridge_lvl1_n_right	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x13dfffbf	venus_raid_1	sq_bridge_lvl2_c_right	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x13dfffbf	venus_raid_1	sq_bridge_lvl2_f_right_1	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x13dfffbf	venus_raid_1	sq_bridge_lvl2_n_left_1	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x13dfffbf	venus_raid_1	sq_bridge_lvl2_n_right_1	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_future_present[4]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_future_present[5]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_future_reinf[0]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_future_reinf[1]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_future_reinf[4]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_future_reinf[5]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_past_present[4]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_past_present[5]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_past_reinf[2]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_past_reinf[3]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_past_reinf[4]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each
+0x51804887	venus_raid_1	sq_past_reinf[5]	kept	raid: which groups come depends on what the fireteam does and on hard mode; one recording each

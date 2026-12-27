@@ -12,6 +12,8 @@ venus_portal_2_objective pf_goto_dock
 location dock
 player_trigger pt_dock_obj bind(dock)
 encounter_handle enc_thieves_den_portal2
+encounter_handle enc_technogod_portal2
+encounter_handle bundle_989f44bc  # recorded sequences
 
 script init(): pass
 
@@ -25,5 +27,20 @@ script main():
     pf_goto_dock.announce()
     enc_thieves_den_portal2.begin_den()
     # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
-    sleep_until(pt_dock_obj.is_triggered() or enc_thieves_den_portal2.den_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(pt_dock_obj.is_triggered() or enc_thieves_den_portal2.den_cleared() or enc_technogod_portal2.passed())
     pf_goto_dock.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_goto_dock.seq_is_up())
+    bundle_989f44bc.md_vns02_010_30.cue_start()
+    bundle_989f44bc.md_vns02_020_10.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_goto_dock.seq_is_done())
+    sleep(2.7)
+    bundle_989f44bc.md_vns02_010_40.cue_start()
+# end of recorded sequences

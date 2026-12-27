@@ -113,3 +113,15 @@ test("a member its script takes away and places again is a new one", () => {
   assert.equal(step({ placed: false }).placed, false);
   assert.deepEqual([step({ placed: true })].map((s) => [s.placed, s.incarnation]), [[true, 2]]);
 });
+
+test("an order that goes out before the bodies does not cost a dropped squad its mark", () => {
+  const drop = actor(0, { placed: true, drop: { id: 1, squads: [ref(1)] } });
+  const out = carriers.apply([squad(1, { task: 1 }), drop, squad(1, { bodies: 3, roster: [3] })], 0);
+  assert.deepEqual(out.filter((c) => c.kind === "squad").map((c) => c.state.spawnMode), [undefined, 3]);
+});
+
+test("an order ahead of a respawn() gives a squad nobody carries no mark", () => {
+  carriers.placed(ref(1), "respawn");
+  const out = carriers.apply([squad(1, { task: 1 }), squad(1, { bodies: 3, roster: [3] })], 0);
+  assert.deepEqual(out.map((c) => c.state.spawnMode), [undefined, undefined]);
+});

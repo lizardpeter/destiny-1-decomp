@@ -23,7 +23,7 @@ export const spec = {
       name: "phase_approach",
       region: REGION,
       short: "approach the hill (the start)",
-      comment: `the start (inferred from its name, approach), so once the party is ready the activity goes live here. One objective, pobj_approach (an incoming and a completion line, no trigger of its own). The encounter bundle (${HILL}) places the scouts, the highway snipers, the pikes, the bridge guards and the base guards in three groups, each once the one before is dead (ours). The objective is done when the phase's trigger pt_approach, bound to tv_approach, has fired (inferred from the names; in game this wait would stall if the trigger never fires) and the squads are dead. The nav point is not written.`,
+      comment: `the start (inferred from its name, approach), so once the party is ready the activity goes live here. One objective, pobj_approach (an incoming and a completion line, no trigger of its own). The encounter bundle (${HILL}) places the scouts, the highway snipers, the pikes, the bridge guards and the base guards in three groups, each once the one before is dead (ours). The objective is done when the phase's trigger pt_approach, bound to tv_approach, has fired (inferred from the names; in game this wait would stall if the trigger never fires) and the squads are dead. `,
       objectives: ["pobj_approach"],
       trigs: ["pt_approach"],
       encs: [HILL],
@@ -38,11 +38,15 @@ pobj_approach.finish()`,
       name: "phase_defend",
       region: REGION,
       short: "locate the hill, defend it",
-      comment: `the hill (inferred from the names). Two objectives in the order of the export's rows (ours), pobj_locate and pobj_defend (each an incoming and a completion line, no trigger of its own). Locate is done when the phase's trigger pt_locate, bound to tv_locate, has fired (inferred; in game this wait would stall if the trigger never fires). Defend raises the Ghost's forge interaction (the phase's object o_ghost_forge_interactable with an interactable bound to it) and starts once a player has used it (ours); the Ghost's hack, the circle, the countdown hill and the seven heavy ammunition objects are raised, then the right, the centre, the centre's melee and the left waves (the encounter bundle's squads and skiffs, in the order of the export's enemy objectives; ours), each once the one before is dead. The defend's progress, warning and complete sequences, the nav point and the zone volume are not written.`,
+      comment: `the hill (inferred from the names). Two objectives in the order of the export's rows (ours), pobj_locate and pobj_defend (each an incoming and a completion line, no trigger of its own). Locate is done when the phase's trigger pt_locate, bound to tv_locate, has fired (inferred; in game this wait would stall if the trigger never fires). Defend raises the Ghost's forge interaction (the phase's object o_ghost_forge_interactable with an interactable bound to it) and starts once a player has used it (ours); the Ghost's hack, the circle, the countdown hill and the seven heavy ammunition objects are raised, then the right, the centre, the centre's melee and the left waves (the encounter bundle's squads and skiffs, in the order of the export's enemy objectives; ours), each once the one before is dead. The defend's progress, warning and complete sequences, and the zone volume are not written.`,
       objectives: ["pobj_locate", "pobj_defend"],
       decls: [["object", "o_ghost_forge_interactable"], ["object", "o_ghost_hack"], ["object", "o_circle"], ["object", "o_countdown_hill"]],
       instances: [["interactable", "_use_forge"]],
       userImport: ["_use_forge.import_only_bind(o_ghost_forge_interactable)"],
+      defs: `# the Ghost's scan ends: the forge goes to 1 after the use
+script sc_forge_scan():
+    sleep(6)  # ours: the scan's length is not observed
+    o_ghost_forge_interactable.set_device_position(1)`,
       trigs: ["pt_locate"],
       encs: [HILL],
       body: `pobj_locate.announce()
@@ -52,6 +56,7 @@ pobj_defend.announce()
 o_ghost_forge_interactable.create()
 _use_forge.enable_all_players()
 sleep_until(_use_forge.is_active())
+sc_forge_scan.wake()
 o_ghost_hack.create()
 o_circle.create()
 o_countdown_hill.create()
@@ -65,7 +70,7 @@ pobj_defend.finish()`,
       region: REGION,
       short: "Gjallarhorn, the finale, the end (inferred last)",
       outro: true,
-      comment: `the finale and the end of the mission (inferred last: nothing follows it by name). Two objectives in the order of the export's rows (ours), pobj_gjallarhorn (the weapon's interaction: the phase's object o_gjallarhorn_interactable with an interactable bound to it, and the encounter's prop; done once a player has used it) and pobj_finale (the Siva spider tanks, the pikes, the tank-dropping skiffs and the tower squads of the encounter bundle, placed in that order, each once the one before is dead; ours). Each has an incoming and a completion line and no trigger of its own. The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified). The nav point and the sequences are not written.`,
+      comment: `the finale and the end of the mission (inferred last: nothing follows it by name). Two objectives in the order of the export's rows (ours), pobj_gjallarhorn (the weapon's interaction: the phase's object o_gjallarhorn_interactable with an interactable bound to it, and the encounter's prop; done once a player has used it) and pobj_finale (the Siva spider tanks, the pikes, the tank-dropping skiffs and the tower squads of the encounter bundle, placed in that order, each once the one before is dead; ours). Each has an incoming and a completion line and no trigger of its own. The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified). The sequences are not written.`,
       objectives: ["pobj_gjallarhorn", "pobj_finale"],
       decls: [["object", "o_gjallarhorn_interactable"]],
       instances: [["interactable", "_use_horn"]],

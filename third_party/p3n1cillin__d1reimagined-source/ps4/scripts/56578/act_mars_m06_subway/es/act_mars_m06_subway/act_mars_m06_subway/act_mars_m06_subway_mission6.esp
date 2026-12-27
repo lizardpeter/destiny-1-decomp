@@ -9,6 +9,7 @@
 
 act_mars_m06_subway_goto_nav pf_objective_subway_goto
 player_monitor pm_subway_bubble
+encounter_handle bundle_04e6ac69  # recorded sequences
 
 script init(): pass
 
@@ -16,5 +17,20 @@ script complete(): pass
 
 script main():
     pf_objective_subway_goto.announce()
-    sleep_until(pf_objective_subway_goto.reached())
+    sleep_until_timeout(pf_objective_subway_goto.reached(), 180)  # ours: the waypoint is outside this volume
     pf_objective_subway_goto.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_subway_goto.seq_is_done())
+    bundle_04e6ac69.seq_d_bg_to_transit_s01.cue_start()
+    bundle_04e6ac69.seq_d_lobby_to_subway_s01.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(bundle_04e6ac69.seq_d_bg_to_transit_s01.is_done())
+    sleep(0.7)
+    bundle_04e6ac69.seq_m_climax_s01.cue_mask(1)
+    bundle_04e6ac69.seq_m_climax_s01.cue_start()
+# end of recorded sequences

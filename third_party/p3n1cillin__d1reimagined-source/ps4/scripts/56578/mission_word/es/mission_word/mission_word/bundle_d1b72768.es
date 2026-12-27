@@ -42,6 +42,7 @@ mission_word_squadwait cw_15
 mission_word_squadwait cw_16
 mission_word_squadwait cw_17
 mission_word_squadwait cw_18
+static_array<mission_word_area_o_siva_tendril_cloud, 3> siva_tendril_cloud
 
 def arm_squad(sq):
     pass
@@ -159,6 +160,128 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_word: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending():
+            if idle_after([sq_tanker_sniper[0], sq_tanker_sniper[1], sq_tanker_sniper[2], sq_tanker_sniper[3], sq_tanker_sniper[4], sq_tanker_hive[0], sq_tanker_hive[1], sq_tanker_hive[2], sq_underdock_hive[0], sq_underdock_hive[1], sq_underdock_hive[2], sq_underdock_fallen[0], sq_underdock_fallen[1], sq_underdock_fallen[2], sq_underdock_fallen[3], sq_underdock_fallen[4], sq_underdock_fallen[5], sq_key_boss_posse, sq_key_miniboss], []) > 0:
+                cw_0.give_up("sq_tanker_sniper[0]", sq_tanker_sniper[0], false)
+                cw_1.give_up("sq_tanker_sniper[1]", sq_tanker_sniper[1], false)
+                cw_2.give_up("sq_tanker_sniper[2]", sq_tanker_sniper[2], false)
+                cw_3.give_up("sq_tanker_sniper[3]", sq_tanker_sniper[3], false)
+                cw_4.give_up("sq_tanker_sniper[4]", sq_tanker_sniper[4], false)
+                cw_5.give_up("sq_tanker_hive[0]", sq_tanker_hive[0], true)
+                cw_6.give_up("sq_tanker_hive[1]", sq_tanker_hive[1], false)
+                cw_7.give_up("sq_tanker_hive[2]", sq_tanker_hive[2], true)
+                cw_8.give_up("sq_underdock_hive[0]", sq_underdock_hive[0], false)
+                cw_9.give_up("sq_underdock_hive[1]", sq_underdock_hive[1], false)
+                cw_10.give_up("sq_underdock_hive[2]", sq_underdock_hive[2], true)
+                cw_11.give_up("sq_underdock_fallen[0]", sq_underdock_fallen[0], false)
+                cw_12.give_up("sq_underdock_fallen[1]", sq_underdock_fallen[1], false)
+                cw_13.give_up("sq_underdock_fallen[2]", sq_underdock_fallen[2], true)
+                cw_14.give_up("sq_underdock_fallen[3]", sq_underdock_fallen[3], true)
+                cw_15.give_up("sq_underdock_fallen[4]", sq_underdock_fallen[4], true)
+                cw_16.give_up("sq_underdock_fallen[5]", sq_underdock_fallen[5], true)
+                cw_17.give_up("sq_key_boss_posse", sq_key_boss_posse, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_tanker_hive[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_tanker_hive[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_underdock_hive[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_underdock_fallen[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_underdock_fallen[3]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_underdock_fallen[4]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_underdock_fallen[5]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_key_boss_posse:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_key_miniboss:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_tanker_sniper[0]:
+        return cw_0.still_for()
+    if sq == sq_tanker_sniper[1]:
+        return cw_1.still_for()
+    if sq == sq_tanker_sniper[2]:
+        return cw_2.still_for()
+    if sq == sq_tanker_sniper[3]:
+        return cw_3.still_for()
+    if sq == sq_tanker_sniper[4]:
+        return cw_4.still_for()
+    if sq == sq_tanker_hive[0]:
+        return cw_5.still_for()
+    if sq == sq_tanker_hive[1]:
+        return cw_6.still_for()
+    if sq == sq_tanker_hive[2]:
+        return cw_7.still_for()
+    if sq == sq_underdock_hive[0]:
+        return cw_8.still_for()
+    if sq == sq_underdock_hive[1]:
+        return cw_9.still_for()
+    if sq == sq_underdock_hive[2]:
+        return cw_10.still_for()
+    if sq == sq_underdock_fallen[0]:
+        return cw_11.still_for()
+    if sq == sq_underdock_fallen[1]:
+        return cw_12.still_for()
+    if sq == sq_underdock_fallen[2]:
+        return cw_13.still_for()
+    if sq == sq_underdock_fallen[3]:
+        return cw_14.still_for()
+    if sq == sq_underdock_fallen[4]:
+        return cw_15.still_for()
+    if sq == sq_underdock_fallen[5]:
+        return cw_16.still_for()
+    if sq == sq_key_boss_posse:
+        return cw_17.still_for()
+    if sq == sq_key_miniboss:
+        return cw_18.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -248,3 +371,9 @@ script sc_miniboss():
 
 def miniboss_cleared():
     return miniboss_done
+
+# objects of the area: the rows are the content's, the step they are placed in is ours
+def place_area_2():
+    siva_tendril_cloud[0].o_siva_tendril_cloud.create()
+    siva_tendril_cloud[1].o_siva_tendril_cloud.create()
+    siva_tendril_cloud[2].o_siva_tendril_cloud.create()

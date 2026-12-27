@@ -3,16 +3,20 @@
 #
 # es\raid_epiphany\raid_epiphany\raid_epiphany_mission6.esp
 #
-# Phase 6, ogre_boss_phase: Golgoroth. The dark artifact stands from the start
-# and its six runes light as the six waves are cleared (our reading of the
-# bundle's six runes and six waves). Hard wipe armed (retail's flag is
-# unknown). Past him: the chest and the exit door.
+# Phase 6, ogre_boss_phase: Golgoroth. The door to him is open and the dark artifact with its
+# six runes stands from the start; the door shuts behind the party once he is awake. With him
+# dead the door on the other side opens some seconds later.
+#
+# From one run of the original (one run is an example): the devices' positions and the
+# seconds, all open values. Its first rune was lit while the Taken came in, and he was dead
+# before a second one; what lights the others is not known, so here only that one is. No chest
+# stood there in it (rows chest_reward).
 
-# our guess: retail's flag is unknown
 @hard_wipe()
 raid_epiphany_objective po_defeat_boss
 raid_epiphany_dark_artifact dark_artifact
-raid_epiphany_chest chest_reward
+device d_door
+device d_door_exit
 encounter_handle raid_epiphany_ogre_boss
 
 script init(): pass
@@ -20,15 +24,25 @@ script init(): pass
 script complete(): pass
 
 script main():
-    po_defeat_boss.announce()
+    d_door.set_device_position(1)
+    d_door_exit.set_device_position(0)
     dark_artifact.raise()
+    po_defeat_boss.announce()
+    sleep(2)
     raid_epiphany_ogre_boss.begin()
-    sc_runes.wake()
-    sleep_until(raid_epiphany_ogre_boss.cleared())
-    chest_reward.reveal()
+    sleep_until(raid_epiphany_ogre_boss.is_awake(), 0.1)
+    d_door.set_device_position(0)
+    sc_rune.wake()
+    sleep_until(raid_epiphany_ogre_boss.cleared(), 0.25)
+    sc_rune.kill()
+    sleep(9)
+    dark_artifact.rest()
     po_defeat_boss.finish()
+    sleep(2.7)
+    d_door_exit.set_device_position(1)
+    sleep(0.5)
 
-script sc_runes():
-    for i in range(0, 6):
-        sleep_until(raid_epiphany_ogre_boss.waves_done > i)
-        dark_artifact.light_rune(i)
+script sc_rune():
+    sleep_until(raid_epiphany_ogre_boss.the_taken_are_here(), 0.25)
+    sleep(13)
+    dark_artifact.light_rune(0)

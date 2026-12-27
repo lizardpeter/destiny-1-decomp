@@ -21,6 +21,8 @@ trigger_volume tv_vn01_010_70
 player_trigger pt_vn01_010_70 bind(tv_vn01_010_70)
 trigger_volume tv_venus_m01_cue1_start
 player_trigger pt_venus_m01_cue1_start bind(tv_venus_m01_cue1_start)
+sequence md_vn01_010_15  # recorded sequences
+sequence venus_m01_intro_music  # recorded sequences
 
 def arm_squad(sq):
     pass

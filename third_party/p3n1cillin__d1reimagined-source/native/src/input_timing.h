@@ -2,7 +2,8 @@
 #pragma once
 #include <stdint.h>
 
-// CLOCK_MONOTONIC at SDL event handling and the corresponding late MAIN_VIEW getter.
+// Pre-present timing passed from VideoOut to Vulkan for capped present pacing.
 typedef struct {
-    uint64_t motion_ns, view_ns;
-} InputTiming;
+    uint64_t gnm_ns, video_ns;
+    int backlog;
+} D1PresentTiming;

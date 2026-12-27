@@ -49,7 +49,12 @@ mission_touchdown_mission4 phase_touchdown_goto_breech
 mission_touchdown_mission5 phase_touchdown_secure_breech
 mission_touchdown_mission6 phase_touchdown_outro
 
+# flags every player holds for the whole activity (recorded; no name found for them)
+activity_flag player1_activity_flag
+
 @startup()
 script ss_mission_touchdown():
     print("script startup")
+    player1_activity_flag.import_only_bind("0x5283DFE9")
+    player1_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)

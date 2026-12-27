@@ -3,11 +3,14 @@
 #
 # es\ambient_hiveship\ambient_hiveship\bundle_4e8d6ed0.es
 #
-# The Dreadnaught, slice set 8: ambient bundle 0x4e8d6ed0, 25 groups, 38 squads. Generated
-# (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
-# Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 120 s (a group
-# with a monitor row: and no player is in its volume). Open: both numbers. Not Bungie's script.
+# The Dreadnaught, slice set 8: ambient bundle 0x4e8d6ed0, 25 groups, 38 squads, 3 patrol beacons.
+# Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad
+# counts. Inferred from the row names: a group's squads take its objective and its monitor opens
+# it. Ours: place on a player or after 20 s, and again once the whole group has been dead 120 s (a
+# group with a monitor row: and no player is in its volume). Open: both numbers. Not Bungie's
+# script. The beacons are there from the start, as the original's were in recorded missions of
+# these areas (act_mars_m01_valley). They are the posts alone: what a player uses at one is the
+# patrol's own (patrol_*).
 
 @activity_bundle(0x4e8d6ed0)
 ambient_hiveship_group_1 sp_enc_ca_champ_fill
@@ -35,6 +38,19 @@ ambient_hiveship_group_1 sp_enc_hi_ribs_a
 ambient_hiveship_group_1 sp_enc_hi_ribs_b
 ambient_hiveship_group_2 sp_enc_hi_rift_a
 ambient_hiveship_group_2 sp_enc_hi_rift_b
+static_array<object, 3> patrol_beacons
+object cabal_screen_a
+object cabal_screen_b
+object hive_console_a
+object hive_console_b
+device lz_device
+
+@startup()
+script sc_patrol_beacons():
+    open_recorded()
+    patrol_beacons[0].create()
+    patrol_beacons[1].create()
+    patrol_beacons[2].create()
 
 @startup()
 script sc_ambient():
@@ -263,3 +279,16 @@ script sc_sp_enc_hi_rift_b():
     while true:
         sleep_until(sp_enc_hi_rift_b.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         sp_enc_hi_rift_b.start()
+
+# recorded opening orders: the rows and that the original opens them are recorded; the moment (this start) is ours
+def open_recorded():
+    cabal_screen_a.create()
+    cabal_screen_a.set_device_position(1)
+    cabal_screen_b.create()
+    cabal_screen_b.set_device_position(1)
+    hive_console_a.create()
+    hive_console_a.set_device_position(1)
+    hive_console_b.create()
+    hive_console_b.set_device_position(1)
+    lz_device.create()
+    lz_device.set_device_position(1)

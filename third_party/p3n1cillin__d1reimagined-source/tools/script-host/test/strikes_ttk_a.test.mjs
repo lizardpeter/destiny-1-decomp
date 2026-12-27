@@ -55,11 +55,20 @@ const STRIKES = [
       { file: "enc_tower_pandora", group: 0x36befb56, named: false },
       { file: "enc_cell_pandora", group: 0xc6b5b997, named: false },
     ],
+    doors: {
+      pandora_block_goto_phase: ["bow_door_device 1", "tower_door_device 0", "catacomb_gate_device 1"],
+      pandora_tower_goto_phase: ["tower_door_device 0.65"],
+      pandora_tower_open_cell_phase: ["pandora_tower_arena_door_device 0.1", "pandora_tower_arena_door_device 0.2", "d_scan_left 1"],
+      pandora_tower_defeat_taken_phase: ["pandora_tower_arena_door_device 0.3"],
+      pandora_cell_goto_phase: ["pandora_cell_door_device 1"],
+      pandora_cell_intro_phase: ["cell_left_door_device 1"],
+    },
     regions: { "0x7DB16DB9": 152, block: 0, tower: 136, cell: 24 },
     minMembers: 100,
   },
   {
     world: "strike_reliquary",
+    neverShut: ["device_hive_shore_door 0.45", "device_mind_a_strikeroom_grenade_blocker 1"],
     title: "Fallen S.A.B.E.R.",
     phaseBundle: "strike_reliquary",
     binder: "0xf29221f5",
@@ -78,11 +87,19 @@ const STRIKES = [
       { file: "enc_mind_a_reliquary", group: 0x31978f1d, named: false },
       { file: "enc_crypt_reliquary", group: 0xd420fc29, named: false },
     ],
+    doors: {
+      goto_drysea_phase: ["device_hive_shore_door 1"],
+      goto_hiveshore_phase_reliquary: ["device_door_rumble 1", "device_door_rumble 0", "device_mind_a_story_door 1"],
+      access_minda_phase: ["device_crypt_transition_door 1", "device_mind_a_jeffriestubes_door 1",
+        "device_mind_a_exit_2 1", "device_mind_a_strikeroom_specialtube 0.4", "device_mind_a_mainroom_cores_3 1"],
+      kill_crypt_phase: ["device_crypt_lights_arenaleft_floor 1", "device_crypt_lights_arenaright_hall 0", "device_crypt_lights_arenaleft_floor 0"],
+    },
     regions: { dry_sea: 88, hive_shore: 120, mind_a: 128, crypt: 40 },
     minMembers: 100,
   },
   {
     world: "strike_overlord",
+    neverShut: ["arena1_door_device 0"],
     title: "Shield Brothers",
     phaseBundle: "strike_overlord",
     binder: "0xf29221f5",
@@ -101,6 +118,14 @@ const STRIKES = [
       { file: "enc_deck_overlord", group: 0xce021118, named: false },
       { file: "enc_crux_overlord", group: 0xfe74a4d7, named: false },
     ],
+    doors: {
+      overlord_hold_goto_phase: ["bow_door_device 1", "wall_door_device 1", "bay1_door_device 0", "d_vent01 0"],
+      overlord_hold_door_phase: ["d_vent01 1", "d_vent06 1", "bay1_door_device 1", "hanger1_door_device 1"],
+      overlord_hold_tank_phase: ["d_vent01 0"],
+      overlord_deck_goto_phase: ["deck_door_device 1", "hull_door_device 1"],
+      overlord_crux_goto_phase: ["crux_door_device 1"],
+      overlord_crux_boss_phase: ["arena1_door_device 1", "boss1_door_device 1"],
+    },
     regions: { "0x7DB16DB9": 152, hold: 96, deck: 88, crux: 80 },
     minMembers: 100,
   },
@@ -126,6 +151,13 @@ const STRIKES = [
       { file: "strike_kingpin_wormway", group: 0xa773c623, named: true },
       { file: "strike_kingpin_reactor", group: 0x41a5545b, named: true },
     ],
+    doors: {
+      locked_wormway_phase: ["d_outer_door 1", "d_door_lock[0] 1", "d_door_lock[1] 0.1", "d_inner_door 0"],
+      scan_wormway_phase: ["lock[0].lock_device 0.1", "d_door_lock[3] 1", "lock[2].lock_device 1", "d_inner_door 1"],
+      goto_lowercitadel_phase: ["d_reactor_door 1"],
+      outer_reactor_phase: ["d_darkness_door 0", "d_capacitor[0] 0"],
+      boss_reactor_phase: ["d_darkness_door 1", "d_capacitor[1] 0.75", "d_centerpiece 1"],
+    },
     regions: { lowercitadel: 40, wisdom: 104, wormway: 112, reactor: 72 },
     minMembers: 100,
   },
@@ -266,6 +298,7 @@ for (const strike of STRIKES) {
     });
 
     it(`runs from phase 0 to activity_complete through the ${strike.phases.length} phases in order, every assist logged`, async () => {
+      process.env.D1_AH_SCRIPTS_DEVICE_ROWS = "1"; // the doors are device rows
       const bs = await loadBullshcript();
       const bundles = readBundlesFile(bundlesFile);
       const hashOf = new Map((bundles.slices ?? []).map((s) => [s.region_hash >>> 0, s.slice_set]));
@@ -320,6 +353,19 @@ for (const strike of STRIKES) {
 
       const logs = messages.filter((m) => m.type === "log").map((m) => m.text);
       assert.deepEqual(logs.filter((t) => /thread \S+ failed|is not a row/.test(t)), [], "no script thread failed and no member is an inert handle");
+      // each listed door is ordered to that position while that phase is the current one
+      let phase;
+      const ordered = new Set();
+      for (const m of messages) {
+        if (m.type === "phase") phase = m.name;
+        const order = m.type === "log" && /(\S+) t22#\d+ device position ([\d.]+) stamp/.exec(m.text);
+        if (order) ordered.add(`${phase} ${order[1]} ${Math.round(Number(order[2]) * 100) / 100}`); // positions are sent as floats
+      }
+      const missing = Object.entries(strike.doors ?? {}).flatMap(([name, doors]) => doors.map((d) => `${name} ${d}`)).filter((d) => !ordered.has(d));
+      if (missing.length) console.log([...ordered].join("\n"));
+      assert.deepEqual(missing, []);
+      const shut = (strike.neverShut ?? []).filter((d) => [...ordered].some((o) => o.endsWith(` ${d}`)));
+      assert.deepEqual(shut, [], "nobody is shut out: these closing orders of the capture are not written");
       const assists = session.assistList();
       assert.ok(assists.length > 0, "the lab assist released the player-only waits");
       assert.equal(

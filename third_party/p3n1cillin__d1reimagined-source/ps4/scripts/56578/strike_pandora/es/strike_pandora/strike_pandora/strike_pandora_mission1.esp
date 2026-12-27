@@ -14,6 +14,10 @@
 strike_pandora_goto_area_nav pf_objective_block
 location block
 encounter_handle enc_block_pandora
+encounter_handle enc_bow_pandora
+encounter_handle enc_gates_pandora
+encounter_handle enc_tower_pandora
+encounter_handle bundle_822c64ec  # recorded sequences
 
 script init(): pass
 
@@ -28,8 +32,19 @@ def user_import():
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    enc_bow_pandora.open_bow()
+    enc_gates_pandora.close_ways()
     pf_objective_block.announce()
+    enc_gates_pandora.open_gate()
     enc_block_pandora.begin_block()
     # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
-    sleep_until(pf_objective_block.reached() or enc_block_pandora.block_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(pf_objective_block.reached() or enc_block_pandora.block_cleared() or enc_tower_pandora.passed())
     pf_objective_block.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_block.seq_is_up())
+    bundle_822c64ec.seq_hss_pan_010_20.cue_start()
+# end of recorded sequences

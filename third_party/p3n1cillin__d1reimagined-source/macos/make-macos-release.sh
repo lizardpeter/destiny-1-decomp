@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+# SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 # make-macos-release.sh: turn a Windows tester release into the macOS release zip.
 #
-#   make-macos-release.sh --base <release folder or .zip> --servers <dir> --emulator <dir> [--moltenvk <dir>] [--out <zip>]
+#   make-macos-release.sh --base <release folder or .zip> --servers <dir> --emulator <dir> [--out <zip>]
 #
 #   --base      the normal (Windows) release. Everything in it is kept except the Windows-only parts.
 #   --servers   macOS builds (universal arm64 + x86_64 in the release) of d1-activity-host, d1-oracle, d1-pkg, d1-relay, d1-responder, shadnet-server
@@ -16,40 +16,41 @@
 #               launcher shows. Required unless --allow-missing; it goes to macos/ui/.
 #   --launcher-src folder with d1-launcher.py and d1_ui_bridge.py, the one launcher Linux and macOS share (default: ../linux of this script).
 #               They go to macos/.
-#   --moltenvk  folder with MoltenVK's libMoltenVK.dylib and MoltenVK_icd.json (and LICENSE, VERSION.txt if present): the Vulkan
-#               driver d1-mac.sh uses on an Intel Mac. It goes to bin/macos/moltenvk/. Optional here; the workflow always gives it.
-#   --emulator-commit the fork commit the emulator was built from; it must be the one the base's RELEASE.txt names
+#   --emulator-commit the commit the emulator was built from; it must be the one the base's RELEASE.txt names
 #                     ("Emulator commit ...: <sha>"), and it goes into the "macOS build" line
 #   --emulator-note   free text for a "macOS emulator" line (e.g. which release the emulator came from)
 #   --allow-missing   build a skeleton without servers or emulator (for layout checks only; never publish it)
 #
+#   --node-x64, --node-arm64
+#               the official Node archives for both architectures, needed when the base carries the mission sandbox
 # Dropped from the base: Destiny.exe, bin/pwsh, bin/shadPS4, bin/servers/*.exe.
 # Added: bin/macos/ (shadps4 and its Vulkan files), bin/macos/servers/, Play-macOS.command, MACOS-RELEASE.md,
 #        and the current macos/ runner files. RELEASE.txt gains a "macOS build" line (line 1 stays as it was).
 #        SHA256SUMS.txt is regenerated.
 # No game files, keys or credentials are ever copied: the script refuses if it finds any.
-# (help: lines 4-28)
+# (help: lines 4-26)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-base=""; servers=""; emu=""; mvk=""; out=""; msrc="$HERE"; lsrc="$HERE/../linux"; ui=""; allow=0; enote=""; ecommit=""
+base=""; servers=""; emu=""; out=""; msrc="$HERE"; lsrc="$HERE/../linux"; ui=""; allow=0; enote=""; ecommit=""; node_x64=""; node_arm64=""
 while [[ $# -gt 0 ]]; do
-    case "$1" in --base|--servers|--emulator|--moltenvk|--out|--macos-src|--emulator-note|--emulator-commit|--ui-dist|--launcher-src)
+    case "$1" in --base|--servers|--emulator|--out|--macos-src|--emulator-note|--emulator-commit|--ui-dist|--launcher-src)
         [[ $# -ge 2 ]] || { echo "make-macos-release: $1 needs a value (see --help)" >&2; exit 2; } ;; esac
     case "$1" in
         --base) base="$2"; shift 2 ;; --servers) servers="$2"; shift 2 ;; --emulator) emu="$2"; shift 2 ;;
-        --moltenvk) mvk="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;; --macos-src) msrc="$2"; shift 2 ;; --allow-missing) allow=1; shift ;; --emulator-note) enote="$2"; shift 2 ;;
         --emulator-commit) ecommit="$2"; shift 2 ;; --ui-dist) ui="$2"; shift 2 ;; --launcher-src) lsrc="$2"; shift 2 ;;
-        -h|--help) sed -n '4,28p' "$0"; exit 0 ;;
+        --node-x64) node_x64="$2"; shift 2 ;; --node-arm64) node_arm64="$2"; shift 2 ;;
+        -h|--help) sed -n '4,26p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
 die() { echo "make-macos-release: $*" >&2; exit 1; }
 [[ -n "$base" ]] || die "--base is required"
 for f in d1-mac.sh d1-profile.py d1-self-to-elf.py mission1.env Play-macOS.command; do [[ -f "$msrc/$f" ]] || die "missing $msrc/$f"; done
-for f in d1-launcher.py d1_ui_bridge.py; do [[ -f "$lsrc/$f" ]] || die "missing $lsrc/$f"; done
+for f in d1-launcher.py d1_ui_bridge.py d1-folders.sh; do [[ -f "$lsrc/$f" ]] || die "missing $lsrc/$f"; done
 [[ $allow -eq 1 || -f "$ui/index.html" ]] || die "--ui-dist <the built tools/launcher/ui dist folder> is required"
 need_bins=(d1-activity-host d1-oracle d1-pkg d1-relay d1-responder shadnet-server)
+[[ -z "$node_x64$node_arm64" ]] || need_bins+=(d1-world-geometry)
 emubin=""
 if [[ $allow -eq 0 ]]; then
     [[ -d "$servers" ]] || die "--servers <dir> is required"
@@ -57,9 +58,6 @@ if [[ $allow -eq 0 ]]; then
     [[ -d "$emu" ]] || die "--emulator <dir> is required"
     emubin="$(find "$emu" -type f -name shadps4 | head -n 1)"
     [[ -n "$emubin" ]] || die "no shadps4 program in $emu"
-fi
-if [[ -n "$mvk" ]]; then
-    for f in libMoltenVK.dylib MoltenVK_icd.json; do [[ -f "$mvk/$f" ]] || die "missing: $mvk/$f"; done
 fi
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 if [[ -f "$base" ]]; then
@@ -71,7 +69,7 @@ if [[ -f "$base" ]]; then
         src="$(find "$work/in" -mindepth 1 -maxdepth 1)"; else src="$work/in"; fi
 else src="$base"; fi
 [[ -f "$src/RELEASE.txt" ]] || die "$src has no RELEASE.txt: not a release"
-ver="$(head -n1 "$src/RELEASE.txt" | sed -E 's/^(Project Tiger|D1 Reimagined) tester release //')"
+ver="$(head -n1 "$src/RELEASE.txt" | sed -E 's/^Project Tiger tester release //')"
 # the emulator must be of the release's own emulator commit
 bcommit="$(sed -n 's/^Emulator commit ([^)]*): *\([0-9a-f]\{7,40\}\).*/\1/p' "$src/RELEASE.txt" | head -n1)"
 if [[ -n "$ecommit" ]]; then
@@ -85,7 +83,7 @@ name="ProjectTiger-macos-${ver}"
 dst="$work/$name"
 mkdir "$dst"
 # copy everything except the Windows-only parts and anything that must not ship
-( cd "$src" && tar -cf - --exclude=./Destiny.exe --exclude=./bin/pwsh --exclude=./bin/shadPS4 --exclude=./bin/servers \
+( cd "$src" && tar -cf - --exclude=./Destiny.exe --exclude=./bin/pwsh --exclude=./bin/shadPS4 --exclude=./bin/servers --exclude=./bin/node \
       --exclude=./SHA256SUMS.txt --exclude='*.pkg' --exclude=eboot.bin --exclude='*.key' --exclude='tester-key*' . ) | ( cd "$dst" && tar -xf - )
 # refuse to ship anything that looks like game data or a credential
 bad=$(find "$dst" \( -name 'eboot.bin' -o -name 'sku_config.txt' -o -name '*.pkg' -o -name 'tester-key*' -o -name 'install-id*' \) | head -5)
@@ -101,23 +99,24 @@ done
 install -m 755 "$lsrc/d1-launcher.py" "$dst/macos/d1-launcher.py"
 install -m 644 "$lsrc/d1_ui_bridge.py" "$dst/macos/d1_ui_bridge.py"
 install -m 755 "$lsrc/d1-bootstrap.sh" "$dst/macos/d1-bootstrap.sh"
+install -m 755 "$lsrc/d1-folders.sh" "$dst/macos/d1-folders.sh"
 if [[ -f "$ui/index.html" ]]; then mkdir -p "$dst/macos/ui" && cp -R "$ui/." "$dst/macos/ui/"; fi
 if [[ $allow -eq 0 ]]; then
     for b in "${need_bins[@]}"; do install -m 755 "$servers/$b" "$dst/bin/macos/servers/$b"; done
     # the emulator: the folder that holds shadps4, as it is (the Vulkan driver files sit beside the program)
     cp -R "$(dirname "$emubin")/." "$dst/bin/macos/"
     chmod 755 "$dst/bin/macos/shadps4"
-    if [[ -n "$mvk" ]]; then
-        mkdir -p "$dst/bin/macos/moltenvk"
-        for f in libMoltenVK.dylib MoltenVK_icd.json LICENSE VERSION.txt; do
-            [[ -f "$mvk/$f" ]] || continue
-            case "$f" in *.dylib) mode=755 ;; *) mode=644 ;; esac
-            install -m $mode "$mvk/$f" "$dst/bin/macos/moltenvk/$f"
-        done
-    fi
 else
     echo "placeholder: put the macOS server builds here" > "$dst/bin/macos/servers/PLACEHOLDER.txt"
     echo "placeholder: put shadps4 and its Vulkan files in bin/macos/" > "$dst/bin/macos/PLACEHOLDER.txt"
+fi
+# the mission sandbox: a base that carries it needs Node for both architectures (and d1-world-geometry among the servers)
+if [[ -n "$node_x64$node_arm64" ]]; then
+    [[ -n "$node_x64" && -n "$node_arm64" ]] || die "--node-x64 and --node-arm64 go together"
+    python3 -I "$HERE/../tools/release/pack_sandbox.py" "$dst" --node "darwin-x64=$node_x64" --node "darwin-arm64=$node_arm64" >/dev/null \
+        || die "the sandbox's Node could not be packed"
+elif [[ $allow -eq 0 && -d "$dst/third-party/Blam-Network_tiger" ]]; then
+    die "the base has the mission sandbox: --node-x64 and --node-arm64 <node-v*-darwin-*.tar.gz> are required"
 fi
 # the double-clickable starter sits at the top, beside RELEASE.txt
 install -m 755 "$msrc/Play-macOS.command" "$dst/Play-macOS.command"

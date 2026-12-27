@@ -221,7 +221,7 @@ pub fn decode_frame_with<C: SenseCodec>(
             .images
             .get(&name)
             .cloned()
-            .unwrap_or_else(|| vec![0; size]);
+            .unwrap_or_else(|| d1_eboot::descriptors::first_image(tag, size));
         let decoded = codec
             .body(tag, &remainder(payload, r.bit_pos() as usize), &seed)
             .map_err(context)?;

@@ -25,7 +25,6 @@ concurrency:
   group: rolling-release
   cancel-in-progress: false
 env:
-  EMULATOR_REPO: p3n1cillin/project-tiger-shadps4
   # gh needs a repository where a job has no checkout (the CI gate starts ci.yml, publish starts the Linux and macOS zips):
   # without it "gh workflow run" fails with "not a git repository". An explicit --repo still wins.
   GH_REPO: ${{ github.repository }}
@@ -50,9 +49,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The emulator build to ship is the one the fork published as d1-latest; it must name its commit.
-          emu="$(gh release view d1-latest --repo "$EMULATOR_REPO" --json targetCommitish --jq .targetCommitish)"
-          [[ "$emu" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::d1-latest names no emulator commit"; exit 1; }
+          # The emulator build to ship is this repository's emulator-latest (emulator.yml); it must name its commit.
+          emu="$(gh release view emulator-latest --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)"
+          [[ "$emu" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::emulator-latest names no emulator commit"; exit 1; }
+          # never ship an emulator older than the emulator/ of this commit
+          if ! git diff --quiet "$emu" HEAD -- emulator .gitmodules; then
+            echo "::error::emulator-latest ($emu) is older than emulator/ on this commit: run emulator.yml on main, then start the release again"
+            exit 1
+          fi
           # The release everything is compared with is the highest vX.Y.Z tag, the one the next version counts from.
           tag="$(python3 -I tools/release/rolling_plan.py max-tag)"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json publishedAt,body > last.json
@@ -223,7 +227,8 @@ jobs:
           cargo build --locked --release -p d1-responder -p d1-activity-host -p shadnet-server -p d1-oracle -p d1-pkg -p d1-relay
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path ../../ci-servers | Out-Null
-          foreach ($b in 'd1-responder','d1-activity-host','shadnet-server','d1-oracle','d1-pkg','d1-relay') {
+          # d1-world-geometry is a second program of d1-pkg: the mission sandbox's level.
+          foreach ($b in 'd1-responder','d1-activity-host','shadnet-server','d1-oracle','d1-pkg','d1-relay','d1-world-geometry') {
             Copy-Item -LiteralPath "target/release/$b.exe" -Destination ../../ci-servers/
           }
       # The home screen is the WebView2 UI (tools/launcher/ui, built with npm by build.ps1): without -WebViewUi the
@@ -242,11 +247,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download d1-latest --repo $env:EMULATOR_REPO --pattern 'shadps4-d1-win64.zip' --output emu.zip
+          gh release download emulator-latest --repo $env:GITHUB_REPOSITORY --pattern 'shadps4-d1-win64.zip' --output emu.zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # d1-latest is replaced by every push: it must still be the commit the plan chose
-          $target = gh release view d1-latest --repo $env:EMULATOR_REPO --json targetCommitish --jq .targetCommitish
-          if ($target -ne $env:EMULATOR_COMMIT) { throw "d1-latest moved to $target during the run; it was $env:EMULATOR_COMMIT. The next run picks it up." }
+          # the -latest release is replaced by every build: it must still be the commit the plan chose
+          $target = gh release view emulator-latest --repo $env:GITHUB_REPOSITORY --json targetCommitish --jq .targetCommitish
+          if ($target -ne $env:EMULATOR_COMMIT) { throw "emulator-latest moved to $target during the run; it was $env:EMULATOR_COMMIT. The next run picks it up." }
           Expand-Archive emu.zip -DestinationPath ci-emulator
           Get-ChildItem ci-emulator | Select-Object Name, Length
       - name: Fetch the pinned PowerShell and Python (New-TesterRelease checks their hashes)
@@ -279,12 +284,27 @@ jobs:
       - name: Fetch the pinned SDL3 (New-TesterRelease checks its hash)
         shell: pwsh
         run: |
-          Invoke-WebRequest https://github.com/libsdl-org/SDL/releases/download/release-3.4.8/SDL3-3.4.8-win32-x64.zip -OutFile ci-sdl3.zip
+          Invoke-WebRequest https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22-win32-x64.zip -OutFile ci-sdl3.zip
+      - name: Build TIM, the item manager's page (Destiny Item Manager at a pinned commit, packages by its lockfile)
+        shell: pwsh
+        run: |
+          corepack enable
+          python tools/tim/build.py --out ci-tim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # pack_sandbox.py checks the Node zip's SHA-256; npm takes packages by tiger's lock file.
+      - name: Fetch the pinned Node and build the pinned tiger packages (the mission sandbox)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip -OutFile ci-node.zip
+          Set-Location tools/script-host/third_party/tiger
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($p in 'poodle','gibbon','bullshcript') { npm run build -w "@blamnetwork/$p"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
       - name: Assemble the tester zip
         shell: pwsh
         run: |
           pwsh tools/release/New-TesterRelease.ps1 -Version $env:VERSION -LauncherExe ci-Destiny.exe -EmulatorDir ci-emulator `
-            -ServerDir ci-servers -PwshZip ci-pwsh.zip -PythonZip ci-python.zip -NativeExe ci-d1native.exe -SdlZip ci-sdl3.zip -ForkCommit $env:EMULATOR_COMMIT -Out dist
+            -ServerDir ci-servers -PwshZip ci-pwsh.zip -PythonZip ci-python.zip -NativeExe ci-d1native.exe -SdlZip ci-sdl3.zip -TimPage ci-tim -NodeZip ci-node.zip -TigerDir tools/script-host/third_party/tiger -ForkCommit $env:EMULATOR_COMMIT -Out dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check the result
         shell: pwsh
@@ -297,8 +317,8 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $z = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
           try { $names = $z.Entries.FullName } finally { $z.Dispose() }
-          foreach ($n in 'RELEASE.txt','Destiny.exe','bin/shadPS4/shadPS4.exe','bin/servers/d1-responder.exe','bin/native/shadPS4.exe','bin/native/SDL3.dll','bin/native/libssl-3.dll','bin/native/libcrypto-3.dll') { if ($names -notcontains $n) { throw "zip has no $n" } }
-      - uses: actions/upload-artifact@v4
+          foreach ($n in 'RELEASE.txt','Destiny.exe','bin/node/node.exe','bin/servers/d1-world-geometry.exe','third-party/Blam-Network_tiger/packages/bullshcript/package.json','tools/item_manager/tim/index.html','bin/shadPS4/shadPS4.exe','bin/servers/d1-responder.exe','bin/native/shadPS4.exe','bin/native/SDL3.dll','bin/native/libssl-3.dll','bin/native/libcrypto-3.dll','bin/native/mods/chat/mod.json','bin/native/mods/chat/main.js','mods/chat/mod.json','mods/chat/main.js') { if ($names -notcontains $n) { throw "zip has no $n" } }
+      - uses: actions/upload-artifact@v7
         with:
           name: rolling-tester-zip
           path: |
@@ -345,7 +365,7 @@ jobs:
               echo "CI on this commit: $CI_STATE."
             fi
             echo
-            echo "Emulator commit (project-tiger-shadps4, branch d1): $EMULATOR_COMMIT"
+            echo "Emulator commit (project-tiger-source, emulator/): $EMULATOR_COMMIT"
             echo "Source commit (project-tiger-source): $GITHUB_SHA"
             echo
             echo "Commits since the last release (\`$RANGE\`):"
@@ -359,13 +379,13 @@ jobs:
             --title "$TAG" --notes-file notes.md --latest=false
       - name: Start the Linux and macOS zips for the new release
         run: |
-          # no macOS emulator build on d1-latest: the macOS zip workflow would only fail, so it is not started and the notes say so
+          # no macOS emulator build on the emulator release: the macOS zip workflow would only fail, so it is not started and the notes say so
           : > mac-note.txt
           mac=start
-          # the same order the macOS zip job uses: the d1-<commit> release if it exists, else d1-latest
-          mactag="d1-${EMULATOR_COMMIT:0:7}"
-          gh release view "$mactag" --repo "$EMULATOR_REPO" > /dev/null 2>&1 || mactag=d1-latest
-          assets="$(gh release view "$mactag" --repo "$EMULATOR_REPO" --json assets --jq '[.assets[].name] | join(" ")' 2>/dev/null || true)"
+          # the same order the macOS zip job uses: the emulator-<commit> release if it exists, else emulator-latest
+          mactag="emulator-${EMULATOR_COMMIT:0:7}"
+          gh release view "$mactag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 || mactag=emulator-latest
+          assets="$(gh release view "$mactag" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name] | join(" ")' 2>/dev/null || true)"
           case " $assets " in
             *" shadps4-d1-macos.zip "*) ;;
             *) mac=skip; echo "macOS: not built (the emulator release $mactag has no shadps4-d1-macos.zip), so there is no macOS zip for this release." > mac-note.txt

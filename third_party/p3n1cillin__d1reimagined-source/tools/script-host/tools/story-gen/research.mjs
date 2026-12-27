@@ -28,7 +28,7 @@ export const spec = {
       name: "phase_prep",
       region: REGION,
       short: "the preparations: console to defence (the start)",
-      comment: `the start (inferred from its name, prep), so once the party is ready the activity goes live here. Five objectives in the order of the export's rows (ours): pobj_console (the library console; no trigger of its own: an open value of ours completes it), pobj_library (done when the phase's trigger pt_library has fired, bound to tv_library; inferred from the names; in game this wait would stall if the trigger never fires), pobj_workshop (an open value of ours), pobj_activate_turrets (the five turret objects are raised, then an open value of ours) and pobj_defend (the ambush: it starts when pt_ambush has fired, bound to tv_ambush, inferred, and is done when the ambush squads are dead). Each objective has an incoming and a completion line and no trigger of its own. The launcher shell object is raised with the first. The ambush's three waves of squads, the hawk and the three skiffs are the encounter bundle's (${LAB}), placed in the order of their names (ours). The glyphs, the sequences, the nav points and the second and third library and workshop lines are not written.`,
+      comment: `the start (inferred from its name, prep), so once the party is ready the activity goes live here. Five objectives in the order of the export's rows (ours): pobj_console (the library console; no trigger of its own: an open value of ours completes it), pobj_library (done when the phase's trigger pt_library has fired, bound to tv_library; inferred from the names; or after 180 s, ours: its waypoint, itself ours, is 1.3 m outside that volume, so the trigger may never fire), pobj_workshop (an open value of ours), pobj_activate_turrets (the five turret objects are raised, then an open value of ours) and pobj_defend (the ambush: it starts when pt_ambush has fired, bound to tv_ambush, inferred, and is done when the ambush squads are dead). Each objective has an incoming and a completion line and no trigger of its own. The launcher shell object is raised with the first. The ambush's three waves of squads, the hawk and the three skiffs are the encounter bundle's (${LAB}), placed in the order of their names (ours). The glyphs, the sequences, and the second and third library and workshop lines are not written.`,
       objectives: ["pobj_console", "pobj_library", "pobj_workshop", "pobj_activate_turrets", "pobj_defend"],
       decls: [["object", "o_launcher_shell"]],
       trigs: ["pt_library", "pt_ambush"],
@@ -39,7 +39,7 @@ o_launcher_shell.create()
 sleep(10)  # open value: ours, nothing observed says what completes the console
 pobj_console.finish()
 pobj_library.announce()
-sleep_until(pt_library.is_triggered())
+sleep_until_timeout(pt_library.is_triggered(), 180)  # ours: the objective's waypoint is outside that volume
 pobj_library.finish()
 pobj_workshop.announce()
 sleep(10)  # open value: ours, nothing observed says what completes the workshop
@@ -58,7 +58,7 @@ pobj_defend.finish()`,
       name: "phase_fight",
       region: REGION,
       short: "defuse the first bomb",
-      comment: `the first bomb (inferred from the names; fight comes before fight2). One objective, pobj_defuse_bomb1 (an incoming and a completion line, no trigger of its own), done when the phase's trigger pt_bomb1 (bound to tv_bomb1) has fired, the bomb's interaction (the phase's object o_bomb1_interactable with an interactable bound to it) has been used and the left side's squads are dead (ours: the bomb sides are inferred from the squad names; in game the trigger wait would stall if it never fires). The capture zone, the hack device and the interactable are raised when the trigger has fired, the first bomb's salvage object and the two skiffs of the first bomb with it. The bomb's sequences and nav point are not written.`,
+      comment: `the first bomb (inferred from the names; fight comes before fight2). One objective, pobj_defuse_bomb1 (an incoming and a completion line, no trigger of its own), done when the phase's trigger pt_bomb1 (bound to tv_bomb1) has fired, the bomb's interaction (the phase's object o_bomb1_interactable with an interactable bound to it) has been used and the left side's squads are dead (ours: the bomb sides are inferred from the squad names; in game the trigger wait would stall if it never fires). The capture zone, the hack device and the interactable are raised when the trigger has fired, the first bomb's salvage object and the two skiffs of the first bomb with it. The bomb's sequences are not written.`,
       objectives: ["pobj_defuse_bomb1"],
       decls: [["object", "o_bomb1_capture_zone"], ["object", "o_bomb1_interactable"], ["object", "o_bomb1_hack_device"]],
       instances: [["interactable", "_use_bomb1"]],
@@ -77,7 +77,7 @@ pobj_defuse_bomb1.finish()`,
       name: "phase_fight2",
       region: REGION,
       short: "defuse the second bomb",
-      comment: `the second bomb (inferred from the names). One objective, pobj_defuse_bomb2 (an incoming and a completion line, no trigger of its own), done when the bomb's interaction (the phase's object o_bomb2_interactable with an interactable bound to it) has been used and the right side's squads are dead (ours: the bomb sides are inferred from the squad names). The capture zone, the hack device and the interactable are raised as the objective starts, the second bomb's salvage object and its two skiffs with them. The phase has no trigger of its own. The bomb's sequences and nav point are not written.`,
+      comment: `the second bomb (inferred from the names). One objective, pobj_defuse_bomb2 (an incoming and a completion line, no trigger of its own), done when the bomb's interaction (the phase's object o_bomb2_interactable with an interactable bound to it) has been used and the right side's squads are dead (ours: the bomb sides are inferred from the squad names). The capture zone, the hack device and the interactable are raised as the objective starts, the second bomb's salvage object and its two skiffs with them. The phase has no trigger of its own. The bomb's sequences are not written.`,
       objectives: ["pobj_defuse_bomb2"],
       decls: [["object", "o_bomb2_capture_zone"], ["object", "o_bomb2_interactable"], ["object", "o_bomb2_hack_device"]],
       instances: [["interactable", "_use_bomb2"]],

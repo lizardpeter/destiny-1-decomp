@@ -4,7 +4,7 @@
 # es\strike_vampire\strike_vampire\strike_vampire_mission8.esp
 #
 # Phase 8, phase_moonbay_end: the end of the strike. The bay's last dregs fight; the strike is
-# complete when they are down or after 60 s (ours).
+# complete when they are down.
 
 encounter_handle bundle_9f24395b
 
@@ -15,6 +15,6 @@ script complete():
 
 script main():
     bundle_9f24395b.begin_end()
-    sleep_until_timeout(bundle_9f24395b.end_cleared(), 60)  # open value: ours
+    sleep_until(bundle_9f24395b.end_cleared())
     sleep(3)
     set_activity_complete()

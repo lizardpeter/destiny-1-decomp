@@ -229,6 +229,7 @@ impl Snapshot {
         let have = if c == content { have } else { 0 };
         let after = have.saturating_add(n).min(cap.max(have));
         self.write_profile_slot(slot, content, 0, after, if c == content { f } else { 0 });
+        crate::vendors::purchase::open_slot_in(&mut self.profile, bucket, content);
         Ok(after - have)
     }
 
@@ -250,6 +251,7 @@ impl Snapshot {
             let slot = (first..first + count).filter(|s| self.slot_fits(*s)).find(|s| self.profile_slot(*s).0 == EMPTY)
                 .ok_or_else(|| format!("character bucket {bucket:#x} is full"))?;
             self.write_profile_slot(slot, content, soid, 1, 0);
+            crate::vendors::purchase::open_slot_in(&mut self.profile, bucket, content);
         }
         self.minted.remove(0);
         if element.len() >= element::CONTENT + 2 {

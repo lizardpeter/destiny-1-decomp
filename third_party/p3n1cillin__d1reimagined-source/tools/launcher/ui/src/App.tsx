@@ -1,13 +1,14 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { useEffect, useState } from "react";
 import { listenToHost, postClientAction } from "@/bridge/host";
-import { parseHostMessage, type ClientAction, type ControlsState, type DisplayState, type GameState, type ServersState, type InfoState, type InitState, type UpdateState } from "@/bridge/messages";
+import { parseHostMessage, type ClientAction, type ControlsState, type DisplayState, type GameState, type KeysState, type ServersState, type InfoState, type InitState, type UpdateState } from "@/bridge/messages";
 import { ControlsScreen } from "@/screens/ControlsScreen";
 import { DisplayScreen } from "@/screens/DisplayScreen";
 import { GameScreen } from "@/screens/GameScreen";
 import { noFriends, type FriendsView } from "@/screens/FriendsPanel";
 import { HomeScreen } from "@/screens/HomeScreen";
+import { KeysScreen } from "@/screens/KeysScreen";
 import { ServersScreen } from "@/screens/ServersScreen";
 import type { SettingsNav, SettingsTab } from "@/screens/settingsParts";
 import { UpdateScreen } from "@/screens/UpdateScreen";
@@ -39,6 +40,7 @@ export default function App() {
   const [display, setDisplay] = useState<DisplayState | null>(null);
   const [controls, setControls] = useState<ControlsState | null>(null);
   const [game, setGame] = useState<GameState | null>(null);
+  const [keys, setKeys] = useState<KeysState | null>(null);
   const [servers, setServers] = useState<ServersState | null>(null);
   const [tab, setTab] = useState<SettingsTab | null>(null);  // the settings page that is open; null: the home
 
@@ -50,6 +52,7 @@ export default function App() {
     if (message?.type === "state/display") setDisplay(message.payload);
     if (message?.type === "state/controls") setControls(message.payload);
     if (message?.type === "state/game") setGame(message.payload);
+    if (message?.type === "state/keys") setKeys(message.payload);
     if (message?.type === "state/servers") setServers(message.payload);
     if (message?.type === "state/friends") {
       const p = message.payload;
@@ -68,6 +71,7 @@ export default function App() {
     setDisplay(null);
     setControls(null);
     setGame(null);
+    setKeys(null);
     setServers(null);
     setTab(next);
     postClientAction({ type: `settings/get-${next}` });
@@ -85,6 +89,7 @@ export default function App() {
   if (info && tab === "display") return <DisplayScreen state={display} onAction={postClientAction} nav={nav} />;
   if (info && tab === "controls") return <ControlsScreen state={controls} onAction={postClientAction} nav={nav} />;
   if (info && tab === "game") return <GameScreen state={game} onAction={postClientAction} nav={nav} />;
+  if (info && tab === "keys") return <KeysScreen state={keys} onAction={postClientAction} nav={nav} />;
   if (info && tab === "servers") return <ServersScreen state={servers} onAction={postClientAction} nav={nav} />;
   if (info) return <HomeScreen info={info} friends={friends} releaseLabel={init.releaseLabel} testerMode={init.testerMode} onAction={homeAction} />;
   return <UpdateScreen state={update} releaseLabel={init.releaseLabel} onAction={postClientAction} />;

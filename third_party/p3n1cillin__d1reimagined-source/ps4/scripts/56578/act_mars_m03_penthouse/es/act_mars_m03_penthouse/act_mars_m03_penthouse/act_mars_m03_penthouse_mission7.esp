@@ -4,13 +4,14 @@
 # es\act_mars_m03_penthouse\act_mars_m03_penthouse\act_mars_m03_penthouse_mission7.esp
 #
 # Phase 7, phase_m03_penthouse_darkness: the last room. One objective, generic: the room's three
-# waves, then the major once the party is at the phase's major spawn volume (ours). The major's
-# action point is not written.
+# waves, then the major once the party is at the phase's major spawn volume (ours).
 
 act_mars_m03_penthouse_objective pf_objective_penthouse_generic
+nav_point ap_penthouse_major
 encounter_handle enc_penthouse_m03
 trigger_volume tv_penthouse_major_spawn
 player_trigger pt_penthouse_major_spawn bind(tv_penthouse_major_spawn)
+encounter_handle bundle_c588d132  # recorded sequences
 
 script init(): pass
 
@@ -18,10 +19,20 @@ script complete(): pass
 
 script main():
     pf_objective_penthouse_generic.announce()
+    pf_objective_penthouse_generic._player_objective.nav_point_activate(ap_penthouse_major)  # waypoint: the live capture's
     enc_penthouse_m03.begin_far_rooms()
     pt_penthouse_major_spawn.reset()
     sleep_until(pt_penthouse_major_spawn.is_triggered())
     enc_penthouse_m03.begin_last_room()
     sleep_until(enc_penthouse_m03.rooms_cleared())
     sleep(2)
+    pf_objective_penthouse_generic._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_objective_penthouse_generic.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_penthouse_generic.seq_is_done())
+    sleep(1)
+    bundle_c588d132.seq_d_penthouse_travel_s01.cue_start()
+# end of recorded sequences

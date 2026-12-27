@@ -6,15 +6,17 @@
 # The strength: the bundle 0x63e75cfa (slice set 88; no name found for it). Written: the squads
 # one run of the live capture shows change, in that order: ambient skirmisher 0, ambient hunter 0
 # and the ambient wizard squad; then, on the return to slice 88, the A, B and C ambush squads
-# together. Not written: the other ambient skirmishers and hunter, the doors' devices and locks,
-# the keys and receptacles, the first-door monitor and ghost link, the ambush triggers and
-# volumes, the objective rows, the Taken fx object, the kill volumes, the trooper utility objects
-# and the squad groups: one run of the live capture does not show them change and what places them
-# is not in the rows.
+# together. The first and second doors and their lock devices are ordered. Not written: the other
+# ambient skirmishers and hunter, the keys and receptacles, the first-door monitor and ghost link,
+# the ambush triggers and volumes, the objective rows, the Taken fx object, the kill volumes, the
+# trooper utility objects and the squad groups: one run of the live capture does not show them
+# change and what places them is not in the rows.
 
 @activity_bundle(0x63e75cfa)
 bool ambient_done = false
 bool ambush_done = false
+device first_door_device
+device second_door_device
 static_array<squad, 3> ambient_skirmisher_squads
 static_array<squad, 2> ambient_hunter_squads
 squad ambient_wizard_squad
@@ -32,6 +34,8 @@ static_array<squad, 8> ambush_c_skirmisher_squads
 static_array<squad, 2> ambush_c_suppressor_squads
 static_array<squad, 1> ambush_c_wizard_squads
 static_array<squad, 1> ambush_c_turret_squads
+static_array<mission_deja_lock, 1> first_door_locks
+static_array<mission_deja_lock, 2> second_door_locks
 
 def arm_squad(sq):
     pass
@@ -99,3 +103,15 @@ script sc_ambush():
 
 def ambush_cleared():
     return ambush_done
+
+def lock_doors():
+    first_door_locks[0].set_position(0.1)
+    second_door_locks[0].set_position(0.1)
+    second_door_locks[1].set_position(0.1)
+
+def open_doors_in_turn():
+    first_door_locks[0].set_position(1)
+    first_door_device.set_device_position(1)
+    second_door_locks[0].set_position(1)
+    second_door_locks[1].set_position(1)
+    second_door_device.set_device_position(1)

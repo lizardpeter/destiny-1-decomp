@@ -5,7 +5,6 @@
 Prints KEY=VALUE lines (an empty value unsets the knob) that d1-set-run lays over the rendered orbit environment, so a
 strike, story mission or raid launched from the Director starts that world's own scripts:
   - the [server] D1_AH_SCRIPTS* block of ps4/profiles/full-game.env of the release (as d1-activity-env takes it)
-  - D1_AH_SCRIPTS_START_DELAY=60, D1_AH_SCRIPTS_READY_ON_SENSE=0 (the hosted values of d1-activity-env)
   - the sensor phase, sensor clients, world table and distinct host ids (orbit.env has them already; set explicitly so
     a template change cannot drop them)
   - D1_SCRIPTS_DIR_FOR = world=folder for EVERY world folder under ps4/scripts/56578 (the project's own scripts only);
@@ -32,7 +31,7 @@ def main():
     if len(sys.argv) != 4:
         o.die(WHO, 'usage: d1-orbit-env CUR RUN RENDERED')
     cur, run, _rendered = sys.argv[1:]
-    repo = os.path.join(cur, 'repo')
+    repo = os.environ.get('D1H_REPO') or os.path.join(cur, 'repo')  # D1H_REPO: This PC (d1-this-pc-scripts.py)
     fixtures = os.path.join(repo, 'ps4', 'fixtures', '56578')
     names = {'FIXTURES': fixtures, 'RUN': run, 'NODE': o.NODE, 'REPO': repo}
     root = os.path.join(repo, 'ps4', 'scripts', '56578')
@@ -96,8 +95,6 @@ def main():
         out[k] = ''
     tower_table = os.path.join(o.PRIVATE, 'tower-areas', 'world-table-cine-live-tower-all-areas.txt')
     out.update({
-        'D1_AH_SCRIPTS_READY_ON_SENSE': '0',
-        'D1_AH_SCRIPTS_START_DELAY': '60',
         'D1_AH_SENSOR_PHASE': '3',
         'D1_AH_SENSOR_CLIENTS': os.path.join(fixtures, 'mission', 'sensor-clients-pvp_moonbase-bundle7-team0.txt'),
         # The Tower rows on the all-areas list (d1-tower-areas) when it exists, else the release's own table.

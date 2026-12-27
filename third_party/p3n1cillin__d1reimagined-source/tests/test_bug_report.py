@@ -61,7 +61,7 @@ class WindowsSide(unittest.TestCase):
         code = [l for l in self.src.splitlines() if 'paths.json' in l and not l.lstrip().startswith('//')]
         self.assertEqual(len(code), 2, code)
         for line in code:
-            self.assertRegex(line, r' (file|config) = appdata \+ L')
+            self.assertRegex(line, r' (file|config) = d1l::userFolder\(appdata\) \+ L')
         for line in self.src.splitlines():
             if 'sources.push_back(' in line or 'logs.push_back(' in line:
                 self.assertNotIn('config', line)

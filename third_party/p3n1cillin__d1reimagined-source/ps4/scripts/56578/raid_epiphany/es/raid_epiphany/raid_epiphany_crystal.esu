@@ -3,11 +3,55 @@
 #
 # es\raid_epiphany\raid_epiphany_crystal.esu
 #
-# One of the Totems' two crystals (rows control_phase.epiphany_control_crystal_
-# dark and _light): the sentinel object and the monitor around it. Our name.
+# One of the two Annihilator Totems (rows control_phase.epiphany_control_crystal_dark
+# and _light): the thing itself with a bar over it, the monitor about its foot, and the
+# effect that ends the party. The bar fills while nobody stands there and empties while
+# somebody does; full, it is over. From one run of the original (one run is an example):
+# the ten seconds, the device's 0.1 while it is awake, and that it is enough to stand
+# there, with a Brand or without. In that run no bar was ever full: that the effect is
+# then for everybody is ours. Our name for the class.
 
 object o_sentinel
-player_monitor pm_sentinel
+trigger_volume tv_sentinel
+player_monitor pm_sentinel bind(tv_sentinel)
+hop_on ho_wipe
+objective_timer _bar bind(o_sentinel)
+int full_seconds = 10
+bool full = false
 
 def raise():
     o_sentinel.create()
+    _bar.reset(full_seconds)
+
+def awake():
+    full = false
+    o_sentinel.set_device_position(0.1)
+    sc_bar.restart()
+
+def calm():
+    sc_bar.kill()
+    ho_wipe.clear_filter()
+    _bar.reset(full_seconds)
+    o_sentinel.set_device_position(0)
+
+script sc_bar():
+    _bar.activate(full_seconds)
+    while not _bar.is_expired():
+        sleep_until(pm_sentinel.test_any_inside() or _bar.is_expired(), 0.1)
+        if not _bar.is_expired():
+            _bar.set_rate_multiplier(-1)
+            sleep_until(not pm_sentinel.test_any_inside() or _bar.get_remaining_time_in_seconds() >= full_seconds, 0.1)
+            if pm_sentinel.test_any_inside():
+                _bar.activate(full_seconds)
+                _bar.stop()                    # (empty, and it stays so while somebody is there)
+                sleep_until(not pm_sentinel.test_any_inside(), 0.1)
+                _bar.start()
+            else:
+                _bar.set_rate_multiplier(1)
+    full = true
+    ho_wipe.keep_all_players()
+    sleep(5)                                   # open value
+    ho_wipe.clear_filter()
+
+def is_full():
+    return full

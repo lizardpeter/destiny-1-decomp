@@ -10,8 +10,10 @@
 
 venus_portal_2_objective pf_summon_boss
 venus_portal_2_objective pf_kill_archon
-trigger_group tg_boss_fight_respawn
+trigger_volume sv_boss_fight_respawn
+trigger_group tg_boss_fight_respawn bind(sv_boss_fight_respawn)
 encounter_handle enc_technogod_portal2
+encounter_handle bundle_989f44bc  # recorded sequences
 
 script init(): pass
 
@@ -28,3 +30,10 @@ script main():
     sleep_until(enc_technogod_portal2.boss_dead())
     tg_boss_fight_respawn.deactivate()
     pf_kill_archon.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_kill_archon.seq_is_done())
+    bundle_989f44bc.md_vns02_040_32.cue_start()
+# end of recorded sequences

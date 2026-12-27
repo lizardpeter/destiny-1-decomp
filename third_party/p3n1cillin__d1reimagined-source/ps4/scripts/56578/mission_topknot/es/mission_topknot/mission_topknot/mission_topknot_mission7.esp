@@ -6,12 +6,16 @@
 # Phase 7, phase_topknot_goto_orb: the way to the orb. One objective, goto_volume_orb (a volume
 # with its own trigger), active in slice 136 and then in 128: that it is done when the party is in
 # the volume is inferred from the row names. The shroud door's squads (the bundle bundle_efe9269e,
-# served on the entry to slice 128, the next slice) are placed once it is done (ours). The phase's
-# bridge kickoff trigger and volume, the flame look trigger, the suppress waypoint volume and the
-# orb flame door are not written.
+# served on the entry to slice 128, the next slice) are placed once it is done (ours). The orb
+# flame door, the outer door and the bridge are ordered here. The phase's bridge kickoff trigger
+# and volume, the flame look trigger and the suppress waypoint volume are not written.
 
 mission_topknot_goto_nav goto_volume_orb
+device orb_flame_door_device
 encounter_handle bundle_efe9269e
+encounter_handle bundle_d07a6888
+encounter_handle bundle_e617722b
+encounter_handle bundle_a8d24bcb  # recorded sequences
 
 script init(): pass
 
@@ -19,6 +23,19 @@ script complete(): pass
 
 script main():
     goto_volume_orb.announce()
+    # one run of the live capture opens these two as this objective ends; where its volume lies is not known, so they open as it starts
+    orb_flame_door_device.set_device_position(0.1)  # recorded value
+    bundle_d07a6888.open_inner_door()
+    # again, for a start at this phase (that run opens them during this walk, at the shroud door's minions)
+    bundle_e617722b.open_outer_door()
+    bundle_efe9269e.raise_bridge()
     sleep_until(goto_volume_orb.reached())
     goto_volume_orb.finish()
     bundle_efe9269e.place_door()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(goto_volume_orb.seq_is_done())
+    bundle_a8d24bcb.top0150_dialogue.cue_start()
+# end of recorded sequences

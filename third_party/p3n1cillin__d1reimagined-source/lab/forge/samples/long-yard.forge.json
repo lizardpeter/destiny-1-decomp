@@ -1,0 +1,515 @@
+{
+ "forge": 1,
+ "build": 56578,
+ "id": "long-yard",
+ "kind": "crucible",
+ "title": "The Long Yard",
+ "author": "Forge",
+ "about": "Rusted Lands made small: everybody begins and comes back around the yard between the two halls, with new cover on the open ground and one sword in the middle that is worth a fight.",
+ "world": "pvp_factory",
+ "areas": [
+  {
+   "slice": 0,
+   "name": "Rusted Lands"
+  }
+ ],
+ "match": {
+  "mode": "clash",
+  "score": 5000,
+  "minutes": 10,
+  "points": {
+   "kill": 100,
+   "assist": 25,
+   "revive": 25
+  }
+ },
+ "things": [
+  {
+   "id": "a1",
+   "type": "spawn",
+   "team": 1,
+   "area": 0,
+   "name": "",
+   "position": [
+    60,
+    28,
+    -1.481
+   ],
+   "yaw": 248
+  },
+  {
+   "id": "a2",
+   "type": "spawn",
+   "team": 1,
+   "area": 0,
+   "name": "",
+   "position": [
+    52,
+    30,
+    0.815
+   ],
+   "yaw": 260
+  },
+  {
+   "id": "b1",
+   "type": "spawn",
+   "team": 2,
+   "area": 0,
+   "name": "",
+   "position": [
+    30,
+    -41,
+    5.466
+   ],
+   "yaw": 64
+  },
+  {
+   "id": "b2",
+   "type": "spawn",
+   "team": 2,
+   "area": 0,
+   "name": "",
+   "position": [
+    21,
+    -40,
+    3.368
+   ],
+   "yaw": 51
+  },
+  {
+   "id": "n0",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    60.5,
+    24.5,
+    -1.861
+   ],
+   "yaw": 246
+  },
+  {
+   "id": "n1",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    54,
+    8.5,
+    -0.108
+   ],
+   "yaw": 244
+  },
+  {
+   "id": "n2",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    60.5,
+    11.7,
+    -0.807
+   ],
+   "yaw": 234
+  },
+  {
+   "id": "n3",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    53,
+    -1,
+    1.425
+   ],
+   "yaw": 228
+  },
+  {
+   "id": "n4",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    53.5,
+    -13,
+    5.564
+   ],
+   "yaw": 161
+  },
+  {
+   "id": "n5",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    32,
+    -34,
+    4.808
+   ],
+   "yaw": 62
+  },
+  {
+   "id": "n6",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    20.5,
+    -38,
+    2.98
+   ],
+   "yaw": 49
+  },
+  {
+   "id": "n7",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    21,
+    38,
+    0.527
+   ],
+   "yaw": 297
+  },
+  {
+   "id": "n8",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    50,
+    33,
+    1.716
+   ],
+   "yaw": 263
+  },
+  {
+   "id": "n9",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    79.5,
+    23.5,
+    -1.404
+   ],
+   "yaw": 224
+  },
+  {
+   "id": "n10",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    35,
+    20,
+    1.11
+   ],
+   "yaw": 288
+  },
+  {
+   "id": "n11",
+   "type": "spawn",
+   "team": 0,
+   "area": 0,
+   "name": "",
+   "position": [
+    36,
+    -26,
+    4.122
+   ],
+   "yaw": 61
+  },
+  {
+   "id": "p1",
+   "type": "prop",
+   "area": 0,
+   "template": 2164324996,
+   "kind": "fixed",
+   "from": [
+    "act_venus_m02_southern_tides",
+    168
+   ],
+   "name": "Machine",
+   "position": [
+    44,
+    12,
+    -0.226
+   ],
+   "rotation": [
+    0,
+    0,
+    0.17365,
+    0.98481
+   ],
+   "scale": 1,
+   "box": [
+    -1.253,
+    -1.466,
+    -0.006,
+    1.644,
+    4.578,
+    3.269
+   ]
+  },
+  {
+   "id": "p2",
+   "type": "prop",
+   "area": 0,
+   "template": 2164324996,
+   "kind": "fixed",
+   "from": [
+    "act_venus_m02_southern_tides",
+    168
+   ],
+   "name": "Machine",
+   "position": [
+    40,
+    -20,
+    3.959
+   ],
+   "rotation": [
+    0,
+    0,
+    0.81915,
+    0.57358
+   ],
+   "scale": 1,
+   "box": [
+    -1.253,
+    -1.466,
+    -0.006,
+    1.644,
+    4.578,
+    3.269
+   ]
+  },
+  {
+   "id": "p3",
+   "type": "prop",
+   "area": 0,
+   "template": 2162696263,
+   "kind": "fixed",
+   "name": "",
+   "position": [
+    34,
+    -10,
+    2.321
+   ],
+   "rotation": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "scale": 1,
+   "box": [
+    -3.075,
+    -2.397,
+    0.169,
+    3.034,
+    2.219,
+    2.787
+   ]
+  },
+  {
+   "id": "p4",
+   "type": "prop",
+   "area": 0,
+   "template": 2164172064,
+   "kind": "loose",
+   "from": [
+    "strike_lobster",
+    216
+   ],
+   "name": "",
+   "position": [
+    50,
+    2,
+    0.582
+   ],
+   "rotation": [
+    0,
+    0,
+    0.25882,
+    0.96593
+   ],
+   "scale": 1,
+   "box": [
+    -0.681,
+    -0.317,
+    0,
+    0.62,
+    0.317,
+    0.64
+   ]
+  },
+  {
+   "id": "p5",
+   "type": "prop",
+   "area": 0,
+   "template": 2164172064,
+   "kind": "loose",
+   "from": [
+    "strike_lobster",
+    216
+   ],
+   "name": "",
+   "position": [
+    51.2,
+    3,
+    0.572
+   ],
+   "rotation": [
+    0,
+    0,
+    0.60876,
+    0.79335
+   ],
+   "scale": 1,
+   "box": [
+    -0.681,
+    -0.317,
+    0,
+    0.62,
+    0.317,
+    0.64
+   ]
+  },
+  {
+   "id": "p6",
+   "type": "prop",
+   "area": 0,
+   "template": 2162581753,
+   "kind": "loose",
+   "name": "",
+   "position": [
+    47.5,
+    -13,
+    3.974
+   ],
+   "rotation": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "scale": 1,
+   "box": [
+    -0.355,
+    -0.355,
+    -0.0,
+    0.355,
+    0.355,
+    1.127
+   ]
+  },
+  {
+   "id": "p7",
+   "type": "prop",
+   "area": 0,
+   "template": 2162581753,
+   "kind": "loose",
+   "name": "",
+   "position": [
+    48.4,
+    -12.2,
+    3.903
+   ],
+   "rotation": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "scale": 1,
+   "box": [
+    -0.355,
+    -0.355,
+    -0.0,
+    0.355,
+    0.355,
+    1.127
+   ]
+  },
+  {
+   "id": "w1",
+   "type": "relic",
+   "item": "sword",
+   "area": 0,
+   "name": "Sword of Crota",
+   "position": [
+    45,
+    -10,
+    3.391
+   ],
+   "yaw": 90
+  },
+  {
+   "id": "m1",
+   "type": "ammo",
+   "ammo": "heavy",
+   "area": 0,
+   "name": "",
+   "position": [
+    57,
+    17,
+    -1.719
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "m2",
+   "type": "ammo",
+   "ammo": "heavy",
+   "area": 0,
+   "name": "",
+   "position": [
+    31,
+    -33,
+    4.604
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "m3",
+   "type": "ammo",
+   "ammo": "special",
+   "area": 0,
+   "name": "",
+   "position": [
+    48,
+    27,
+    -0.325
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "m4",
+   "type": "ammo",
+   "ammo": "special",
+   "area": 0,
+   "name": "",
+   "position": [
+    55,
+    -8,
+    3.99
+   ],
+   "yaw": 0
+  }
+ ],
+ "steps": [],
+ "rules": []
+}

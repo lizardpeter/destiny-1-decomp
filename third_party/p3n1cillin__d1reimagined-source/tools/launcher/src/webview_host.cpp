@@ -1,8 +1,9 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Win32 WebView2 host implementation (compiled when D1L_WEBVIEW_UI=ON).
 #include "webview_host.h"
+#include "d1l/folders.h"
 
 #ifdef D1L_WEBVIEW_UI
 
@@ -37,8 +38,8 @@
 namespace d1ui {
 namespace {
 
-constexpr wchar_t kOriginPrefix[] = L"https://ui.d1reimagined.local/";
-constexpr wchar_t kStartUrl[] = L"https://ui.d1reimagined.local/index.html";
+constexpr wchar_t kOriginPrefix[] = L"https://ui.projecttiger.local/";
+constexpr wchar_t kStartUrl[] = L"https://ui.projecttiger.local/index.html";
 constexpr wchar_t kCspHeaders[] =
     L"Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
     L"connect-src 'none'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n"
@@ -81,7 +82,7 @@ std::wstring userDataFolder() {
         CoTaskMemFree(localAppData);
     }
     if (base.empty()) return {};
-    return base + L"\\d1reimagined\\webview2";
+    return d1l::userFolder(base) + L"\\webview2";
 }
 
 bool loadRcData(HINSTANCE instance, int id, std::vector<unsigned char>& out) {
@@ -340,7 +341,7 @@ bool WebViewHost::create(HWND hwnd, HINSTANCE instance, WebMessageCallback onMes
             }
 
             EventRegistrationToken token{};
-            impl->webview->AddWebResourceRequestedFilter(L"https://ui.d1reimagined.local/*",
+            impl->webview->AddWebResourceRequestedFilter(L"https://ui.projecttiger.local/*",
                                                           COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
             std::weak_ptr<Impl> weak = impl;
             using ResourceHandler = ComHandler<ICoreWebView2WebResourceRequestedEventHandler, ICoreWebView2*,

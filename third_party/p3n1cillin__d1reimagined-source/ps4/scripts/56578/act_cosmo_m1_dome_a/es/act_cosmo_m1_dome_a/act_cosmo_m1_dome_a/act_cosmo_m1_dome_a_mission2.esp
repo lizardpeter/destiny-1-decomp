@@ -14,6 +14,7 @@
 
 act_cosmo_m1_dome_a_objective obj_m1_o2
 encounter_handle enc_dome_a_m1
+encounter_handle bundle_8bd80dbe  # recorded sequences
 
 script init(): pass
 
@@ -26,3 +27,10 @@ script main():
     sleep_until(enc_dome_a_m1.wizard_dead())
     sleep(0.8)  # from the original mission script: 0.8 s after the wizard dies
     obj_m1_o2.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_m1_o2.seq_is_done())
+    bundle_8bd80dbe.seq_m_cue1.cue_stop()
+# end of recorded sequences

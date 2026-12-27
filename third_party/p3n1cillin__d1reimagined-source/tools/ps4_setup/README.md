@@ -30,7 +30,7 @@ knobs. Its profiles are in `ps4/profiles` (`full-game.env`, and `baseline.env` w
 It checks every input, builds stale servers, and writes a run folder with a manifest of the knobs in
 effect. `-DryRun` prints all of it and starts nothing. See [docs/full-game-test.md](../../docs/full-game-test.md).
 
-## Hosted servers on the emulator's contained network
+## The emulator's contained network
 
 With hosted servers (`D1_SERVERS=hosted` in the launcher's `launcher.env`; without that line, hosted in tester mode and local in the
 lab) `Start-D1ContainedBoot.ps1 -Hosted` starts `d1-relay client` instead of the servers. When the emulator exe carries its own
@@ -38,8 +38,13 @@ contained network (the ASCII string `D1_NET_CONTAINED` is in the exe, read once 
 firewall block or hosts entry. It sets `D1_NET_CONTAINED=127.77.0.2`, `D1_NET_HOSTS=<tools/ps4_setup/d1-hosts.txt>` and the guest
 address `D1_GUEST_IP=10.77.0.2`, gives the relay `--lab-addr 127.77.0.2`, accepts relay listeners on `127.77.0.2` and `127.0.0.1` only,
 and waits up to 30 s for the emulator's log line `D1 contained network: 10.77.0.2 -> 127.77.0.2`: without it the emulator is stopped by
-its process id and the start fails (the emulator never runs with neither the firewall block nor that line). An older emulator, and every
-local run, keep the lab network gates and addresses.
+its process id and the start fails (the emulator never runs with neither the firewall block nor that line). An older emulator keeps the
+lab network gates and addresses.
+
+Local servers do the same with `-LocalContained` (the launcher passes it for both This PC choices; `-LabIp` as usual): with a capable
+emulator the servers bind `127.77.0.2` instead of the lab address (the activity host `:4110` too; shadNet and the second responder stay
+on `127.0.0.1`), and are still told that their address is `10.77.0.2`, which is what the game dials. Where ports 80 and 443 are held,
+both responders move them to 20080 and 20443. Wine keeps its refusal. Without the switch a local start is the lab network, as before.
 
 The relay's address reaches the boot in the environment variable `D1_LAUNCHER_RELAY_URL` (set by the launcher for
 `tools/launcher/Start-D1Session.ps1` only) and is on no argument, profile, receipt, log or error text; only `d1-relay.exe`'s own
@@ -47,7 +52,8 @@ command line (`--url`) carries it, and the boot removes it from the environment 
 `Start-D1Session.ps1` ends with 75 when the relay answered exactly `refused: server full` and 76 for `refused: unknown key` (the boot
 reports them through a status file named in `D1_LAUNCHER_STATUS_FILE`); any other failure keeps its code and text.
 `d1-tester-setup.ps1 -Json` starts with `{"servers":"hosted"|"local"}`; the hosted checks are pwsh, game, eboot_pin, param_sfo,
-packages, emulator, emulator_config and relay (plus network with an older emulator).
+packages, emulator, emulator_config and relay (plus network with an older emulator). The local checks list network only with an older
+emulator.
 A `sku_config` row (ok false, a warning that never blocks a start) is added after `packages` only when the dump's `sku_config.txt`
 (the update folder's if it has one) is 64 KB or less, has at least one LF byte and every LF byte follows a CR: the mark of a
 text-mode FTP copy. A missing, good or large file adds no row.
@@ -250,6 +256,18 @@ synthetic inputs only (`tests/test_mission_objects.py`).
 python tools/ps4_setup/d1-mission-objects.py <world>
 ```
 
+## Mission sandbox map
+
+`d1-sandbox-map.py WORLD [WORLD ...]` writes `<world>.map.json` under `D1_SANDBOX_MAPS` (default
+`<user data>/ProjectTiger/sandbox/maps`, see [docs/SANDBOX.md](../../docs/SANDBOX.md)) for the mission sandbox: squad spawn places, object placements, nav points, trigger
+volumes (box and polygon), player spawn points and walk maps, from the bundle export (`D1_BUNDLES_DIR`) and packages.
+It also needs Node (`D1_NODE`) and a built tiger checkout (`D1_TIGER`), as `export-bundles.mjs` does. The output is
+game data, so it stays out of the repository. Tests use synthetic inputs only (`tests/test_sandbox_map.py`).
+
+```sh
+python tools/ps4_setup/d1-sandbox-map.py <world>
+```
+
 ## Tower list for all three areas
 
 `d1-tower-npcs.py --out LIST [--world-table OUT]` extends the hand list of Tower North
@@ -259,11 +277,12 @@ Gunsmith, Cryptarch, Postmaster, Vanguard and the other characters can be placed
 copy of `world-table-tower.txt` whose Tower rows name the new list (keep both files in one folder, and serve with
 `D1_AH_SENSOR_AUTHORITY=3,1,0` in the Tower sessions). It reads the repo's fixtures and writes only where you say.
 
-This is a **diagnostic stand-in, not the original servers' values**: every new squad gets the record the Tower North
-squads have (one member wanted in the first two variants, generation 2, no encounter), and which variant of a vendor
-stands where is a guess. The real values should come from a live Tower capture (the private live captures include
-Tower sessions); replace the stand-in when they are read. Ported from xpbeats00-sudo's `New-TowerNpcList.ps1`
-(Platinum Banner), with their approval. Tests use synthetic inputs (`tests/test_tower_npcs.py`).
+Every record that `mission/tower-people.tsv` names then gets the value the live Tower's host held for it (from the
+project's own recordings, carried to 56578 by row name): the squads, the vendor or civilian each one places, the idle
+performances, objects and objectives. A squad with no row there keeps a **diagnostic stand-in, not the original
+servers' values** (one member wanted in the first two variants, generation 2, no encounter); today that is Xûr's squad
+alone. Ported from xpbeats00-sudo's `New-TowerNpcList.ps1` (Platinum Banner), with their approval. Tests are in
+`tests/test_tower_npcs.py`.
 
 ```sh
 python tools/ps4_setup/d1-tower-npcs.py --out <dir>/sensor-clients-city_tower_all-areas.txt --world-table <dir>/world-table-tower.txt

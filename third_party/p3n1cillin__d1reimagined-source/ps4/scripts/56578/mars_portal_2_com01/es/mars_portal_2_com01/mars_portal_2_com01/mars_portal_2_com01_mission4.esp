@@ -9,6 +9,7 @@ mars_portal_2_com01_objective_nav pf_obj_gatehouse_outer_kill
 mars_portal_2_com01_objective pf_obj_gatehouse_arena_scan
 mars_portal_2_com01_objective pf_obj_gatehouse_arena_boss
 encounter_handle enc_gatehouse_outer_portal2_com01
+encounter_handle enc_tank_portal2_com01
 
 script init(): pass
 
@@ -21,7 +22,8 @@ script main():
     pf_obj_gatehouse_outer_kill.finish()
     pf_obj_gatehouse_arena_scan.announce()
     enc_gatehouse_outer_portal2_com01.begin_scan()
-    sleep_until(enc_gatehouse_outer_portal2_com01.scan_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_gatehouse_outer_portal2_com01.scan_cleared() or enc_tank_portal2_com01.passed())
     pf_obj_gatehouse_arena_scan.finish()
     pf_obj_gatehouse_arena_boss.announce()
     enc_gatehouse_outer_portal2_com01.begin_arena_boss()

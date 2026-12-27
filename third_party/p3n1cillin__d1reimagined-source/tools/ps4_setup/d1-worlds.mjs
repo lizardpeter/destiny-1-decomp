@@ -32,7 +32,7 @@
 // repository (npm ci && npm run build) and point D1_TIGER at its folder (default
 // third-party/Blam-Network_tiger below D1_ROOT). All 224 worlds take about a minute.
 import { createRequire } from "node:module";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -49,7 +49,30 @@ export function fnv1(s) {
   return h >>> 0;
 }
 
-export function loadGibbon(tiger = process.env.D1_TIGER ?? (process.env.D1_ROOT ? path.join(process.env.D1_ROOT, "third-party", "Blam-Network_tiger") : undefined)) {
+// The built tiger checkout: D1_TIGER, D1_TIGER_DIR, below D1_ROOT, else third-party/ in this folder or beside it
+// (a release's sandbox folder carries it there).
+export function tigerDir(env = process.env) {
+  const named = env.D1_TIGER || env.D1_TIGER_DIR || (env.D1_ROOT ? path.join(env.D1_ROOT, "third-party", "Blam-Network_tiger") : undefined);
+  if (named) return named;
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  return [repo, path.dirname(repo)].map((d) => path.join(d, "third-party", "Blam-Network_tiger"))
+    .concat(path.join(repo, "tools", "script-host", "third_party", "tiger")).find((d) => existsSync(d));
+}
+
+// The packages of one folder, or of a split dump (base, then update, joined as in PATH): the newer patch of each
+// package wins, and a block of an earlier patch is found in the base folder.
+export function openSet(g, packages) {
+  const dirs = String(packages).split(path.delimiter).filter(Boolean);
+  const set = g.c_package_set.open_directory(dirs.at(-1), dirs.length > 1 ? { base_dir: dirs[0] } : {});
+  for (const dir of dirs.slice(0, -1)) {
+    for (const [id, found] of g.c_package_set.open_directory(dir).paths) {
+      if (!set.paths.has(id) || set.paths.get(id).patch < found.patch) set.paths.set(id, found);
+    }
+  }
+  return set;
+}
+
+export function loadGibbon(tiger = tigerDir()) {
   if (!tiger) throw new Error("set D1_TIGER (a built Blam-Network tiger checkout) or D1_ROOT (then third-party/Blam-Network_tiger below it)");
   // The CommonJS build: the ES-module one imports cstruct without file extensions, which Node 22 refuses.
   return createRequire(import.meta.url)(
@@ -240,7 +263,7 @@ function main(argv) {
     process.exit(2);
   }
   const g = loadGibbon();
-  const set = g.c_package_set.open_directory(dir);
+  const set = openSet(g, dir);
   const { worlds, bundles, problems } = readWorlds(g, set, only);
   const hashes = new Set();
   for (const w of worlds) for (const b of w.bubbles) for (const s of b.states) if (s.world_hash) hashes.add(s.world_hash);

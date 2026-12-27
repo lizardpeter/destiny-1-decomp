@@ -50,7 +50,7 @@ southern_tides_objective.finish()`,
       name: "phase01",
       region: "southern_tides",
       short: "follow Vex, secure",
-      comment: `the first phase in Southern Tides. Two objectives in the capture's order: objective01 (a volume with its own trigger; the Vex cloud squads of the encounter are placed with it, ours) and secure (the Fallen of the encounter and their two dropships, ours). The phase's elimination volume (tv_eliminate) and action point are not written.`,
+      comment: `the first phase in Southern Tides. Two objectives in the capture's order: objective01 (a volume with its own trigger; the Vex cloud squads of the encounter are placed with it, ours) and secure (the Fallen of the encounter and their two dropships, ours). The phase's elimination volume (tv_eliminate) is not written.`,
       objectives: ["southern_tides_objective01", "pf_po_secure"],
       encs: [ST],
       body: `southern_tides_objective01.announce()
@@ -66,23 +66,29 @@ pf_po_secure.finish()`,
       name: "phase02",
       region: "southern_tides",
       short: "analyze, defend, return",
-      comment: `the dome. Three objectives in the capture's order: analyze (the dome's trigger, then the analyze interaction, an object with an interactable bound to it; that the objective is done by using it is inferred from the rows), defend (the encounter's four waves, ours) and return (a volume with its own trigger). The terminal cage object (o_m02_terminal_cage), the objectives' phase-side objects (row type 61) and the nav points are not written.`,
+      comment: `the dome. Three objectives in the capture's order: analyze (the dome's trigger, then the analyze interaction, an object with an interactable bound to it; that the objective is done by using it is inferred from the rows), defend (the encounter's four waves, ours) and return (a volume with its own trigger). The terminal cage object (o_m02_terminal_cage) is only opened; the objectives' phase-side objects (row type 61) are not written.`,
       objectives: ["pf_po_analyze", "pf_po_defend", "pf_po_return"],
       instances: [[`${W}_interact`, "pf_ia_analyze"]],
       userImport: [listenerBind(W, W, "phase02", "pf_ia_analyze", "pf_po_analyze")].map((b) => b.line),
       trigs: ["pt_dome"],
       encs: [ST],
+      // One run of the live capture: the console reads 1 about 5 s after the return comes up.
+      defs: `script sc_analyzed():
+    sleep(5)
+    pf_ia_analyze._object.set_device_position(1)`,
       body: `pf_po_analyze.announce()
 sleep_until(pt_dome.is_triggered())
 pf_ia_analyze.arm()
 sleep_until(pf_ia_analyze.used())
 pf_ia_analyze.disarm()
+pf_ia_analyze._object.set_device_position(0.5)  # 1 once the party is told to return
 pf_po_analyze.finish()
 pf_po_defend.announce()
 ${ST}.begin_defend()
 sleep_until(${ST}.defended())
 pf_po_defend.finish()
 pf_po_return.announce()
+sc_analyzed.wake()
 sleep_until(pf_po_return.reached())
 pf_po_return.finish()`,
     },

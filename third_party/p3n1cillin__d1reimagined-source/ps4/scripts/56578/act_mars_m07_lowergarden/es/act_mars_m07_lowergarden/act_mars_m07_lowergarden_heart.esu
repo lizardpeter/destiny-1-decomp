@@ -6,12 +6,21 @@
 # The heart's spec-ops prefab as the bundle keeps it (rows sp_specops_heart.sq_bg_mino_a, _b and
 # _c, in the phase bundle under phase_lowergarden_cinematic and in the lowergarden bundle): the
 # three heart minotaur squads. The script places each squad and is done with it when it is dead;
-# their ultra members, the heart, statues and the other objects of the prefab are not written. Our
-# name for the class.
+# their ultra members and o_mino_stim are not written. The heart, the statues and their controls
+# are made with the area (strike-gen/recorded_area.mjs); what moves them here is one recording's
+# positions at the nearest event this script has. Our name for the class.
 
 squad sq_bg_mino_a
 squad sq_bg_mino_b
 squad sq_bg_mino_c
+object o_collar_illum
+object o_dumpling_control
+object o_dumpling_control_notrans
+object o_heart
+object o_spectacle
+object o_statue_a
+object o_statue_b
+object o_statue_c
 
 def place_all():
     sq_bg_mino_a.place()
@@ -35,3 +44,30 @@ def dead_b():
 
 def dead_c():
     return sq_bg_mino_c.alive_count() == 0
+
+# one recording: the dumpling control goes to 1 with the heart's door, and back to 0, its twin to 1, as the way to the heart is done
+def door_control():
+    o_dumpling_control.set_device_position(1)
+
+def door_control_done():
+    o_dumpling_control.set_device_position(0)
+    o_dumpling_control_notrans.set_device_position(1)
+
+# one recording: a statue ends at 0.3 as the minotaur of its letter falls (its smaller steps before that are not written)
+def light_statue_a():
+    o_statue_a.set_device_position(0.3)
+
+def light_statue_b():
+    o_statue_b.set_device_position(0.3)
+
+def light_statue_c():
+    o_statue_c.set_device_position(0.3)
+
+# one recording: the heart goes to 1 as the last wave of the fight falls, and about 15 s later the spectacle and the collar light
+def open_heart():
+    o_heart.set_device_position(1)
+
+def show_spectacle():
+    o_spectacle.set_device_position(1)
+    o_collar_illum.set_device_position(1)
+    o_dumpling_control_notrans.set_device_position(0)

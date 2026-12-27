@@ -9,12 +9,16 @@
 # drop-down, the first and second Fallen squads, the sixth drop-down, floor and right-wall squads,
 # the seventh drop-down and left-wall squads, the eighth Fallen squad, the second and third garage
 # Vandal squads, the garage melee squad and the garage exit. They are placed one after the other,
-# not waited on (ours). Not written: the 14 squads that never change in that run, the objects (the
-# breach controls, lights, cables, tripwires, grates and chest), the 21 triggers, the sequences
-# and the performances: that run does not show them change or nothing says what places them.
+# not waited on (ours). Not written: the 14 squads that never change in that run, the other
+# objects but one (the cables among them; the tripwires and floor grates; the breach controls and
+# lights are only opened, see below), the 21 triggers, the sequences and the performances: that
+# run does not show them change or nothing says what places them. The class's weapon chest
+# (o_chest_primary_weapon) is created as the breach begins (ours: that run does not show it
+# change).
 
 @activity_bundle(0xfc0e45a3)
 bool breach_done = false
+object o_chest_primary_weapon
 squad sq_fallen_first_vandal
 squad sq_fallen_bouncedown_c
 squad sq_fallen_wall_l_c
@@ -32,6 +36,9 @@ squad sq_fallen_garage_vandals_3
 squad sq_fallen_garage_melee
 squad sq_fallen_garage_exit
 objective obj_breach_fallen01
+object o_breach_control
+object o_breach_gating_lights
+encounter_handle bundle_3c2f5ed5  # recorded sequences
 
 def arm_squad(sq):
     sq.set_objective(obj_breach_fallen01)
@@ -78,6 +85,9 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+def arm_chest():
+    o_chest_primary_weapon.create()
+
 def begin_breach():
     sc_breach.wake()
 
@@ -102,3 +112,26 @@ script sc_breach():
 
 def breach_cleared():
     return breach_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_fallen_first_vandal.area_entered()
+
+# recorded opening orders: made as the phase starts, opened at the step below
+def make_recorded_3():
+    o_breach_control.create()
+    o_breach_gating_lights.create()
+
+# recorded opening orders: the rows and that the original opens them are recorded; the moment (this step) is ours
+def open_recorded_3():
+    o_breach_control.set_device_position(1)
+    o_breach_gating_lights.set_device_position(1)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sq_fallen_first_vandal.was_reported_alive())
+    sleep_until(sq_fallen_first_vandal.alive_count() == 0)
+    sleep(3)
+    bundle_3c2f5ed5.seq_d_o3_10.cue_start()
+# end of recorded sequences

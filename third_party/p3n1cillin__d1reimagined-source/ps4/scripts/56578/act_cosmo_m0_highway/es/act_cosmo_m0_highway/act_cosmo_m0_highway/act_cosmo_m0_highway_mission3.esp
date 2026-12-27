@@ -10,22 +10,35 @@
 # done, ours; whether it went active is open). The first is done when its trigger has fired
 # (inferred; in game this wait would stall if the trigger never fires). The weapon object
 # (o_weapon) is created with the second (that run shows it change as the objective is announced).
-# The phase's weapon-cinematic trigger, its gating trigger and volume and the cinematic itself are
-# not written.
+# When the first is done the Ghost's lines inside the Wall start (bundle 0x3c2f5ed5), one after
+# the other in their own script, not waited on (ours). The gating trigger group is switched as a
+# recording does it; the phase's weapon-cinematic trigger, its gating trigger and the cinematic
+# itself are not written.
 
 act_cosmo_m0_highway_goto_nav obj_investigate_wall
 act_cosmo_m0_highway_goto_nav obj_get_weapon
 object o_weapon
+encounter_handle bundle_3c2f5ed5
+encounter_handle bundle_9243dffb
+encounter_handle bundle_fc0e45a3
+trigger_volume sv_m0_gating
+trigger_group tg_m0_gating bind(sv_m0_gating)
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_fc0e45a3.make_recorded_3()
     obj_investigate_wall.announce()
-    sleep_until(obj_investigate_wall.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(obj_investigate_wall.reached() or bundle_9243dffb.entered())
     obj_investigate_wall.finish()
+    tg_m0_gating.activate()
+    bundle_fc0e45a3.open_recorded_3()
+    bundle_3c2f5ed5.ghost_lines()
     obj_get_weapon.announce()
     o_weapon.create()
     sleep(3)  # open value: ours, nothing observed says what completes the weapon objective
     obj_get_weapon.finish()
+    tg_m0_gating.deactivate()

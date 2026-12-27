@@ -10,13 +10,25 @@
 # the three ambush groups the export holds (a, b and c) together as it starts, as that run shows
 # them change on the return to slice 88, and the objective is done once the phase's quarantine
 # trigger (quarantine_trigger, with its volume quarantine_volume) has fired (inferred from the
-# name; trigger firing is never on the wire). The door devices, the locks and keys and the
-# first-door monitor of the bundle are not written.
+# name; trigger firing is never on the wire). Both runs of the live capture shut strength door d
+# in slice 88 at the first-door monitor; not written, so that nobody is shut out. The first and
+# second doors (with their locks) and the door to the launch tubes open as the phase starts: the
+# capture opens them as each key is used, during this step and after it; the keys are not
+# scripted, so they open at the earliest point (inferred). The keys and the first-door monitor of
+# the bundle are not written.
 
 trigger_volume quarantine_volume
 player_trigger quarantine_trigger bind(quarantine_volume)
 mission_deja_objective pick_up_key_objective
+nav_point first_door_nav_point
+device strength_door_a_device
+device strength_door_b_device
+device strength_door_c_device
+device strength_door_d_device
+device strength_door_e_device
+device launchtubes_door_a_device
 encounter_handle bundle_63e75cfa
+encounter_handle bundle_f3b33635
 
 script init(): pass
 
@@ -24,7 +36,17 @@ script complete(): pass
 
 script main():
     pick_up_key_objective.announce()
+    pick_up_key_objective._player_objective.nav_point_activate(first_door_nav_point)  # waypoint: the live capture's
+    strength_door_a_device.set_device_position(1)
+    strength_door_b_device.set_device_position(1)
+    strength_door_c_device.set_device_position(1)
+    strength_door_d_device.set_device_position(1)
+    strength_door_e_device.set_device_position(1)
+    bundle_63e75cfa.open_doors_in_turn()
+    launchtubes_door_a_device.set_device_position(1)
     bundle_63e75cfa.begin_ambush()
     quarantine_trigger.reset()
-    sleep_until(quarantine_trigger.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(quarantine_trigger.is_triggered() or bundle_f3b33635.entered())
+    pick_up_key_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     pick_up_key_objective.finish()

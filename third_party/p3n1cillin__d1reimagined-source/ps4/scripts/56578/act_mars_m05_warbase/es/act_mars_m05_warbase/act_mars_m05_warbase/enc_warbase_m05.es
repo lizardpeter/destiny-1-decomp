@@ -80,6 +80,8 @@ act_mars_m05_warbase_squadwait cw_7
 act_mars_m05_warbase_squadwait cw_8
 
 # The wait on a squad (ours, see act_mars_m05_warbase_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+act_mars_m05_warbase_rec_specops_warbase_key specops_warbase_key
+encounter_handle bundle_3d68033c  # recorded sequences
 def carry_mark(sq):
     if sq == sq_bridge_a_a:
         cw_0.mark()
@@ -141,6 +143,85 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_mars_m05_warbase: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending():
+            if idle_after([sq_bridge_a_a, sq_bridge_b_a, sq_lastline, sq_lastline_top_a, sq_bridge_a_b, sq_bridge_b_b, sq_bridge_b_c, sq_boss], []) > 0:
+                cw_0.give_up("sq_bridge_a_a", sq_bridge_a_a, false)
+                cw_1.give_up("sq_bridge_b_a", sq_bridge_b_a, true)
+                cw_2.give_up("sq_lastline", sq_lastline, false)
+                cw_4.give_up("sq_lastline_top_a", sq_lastline_top_a, true)
+                cw_5.give_up("sq_bridge_a_b", sq_bridge_a_b, false)
+                cw_6.give_up("sq_bridge_b_b", sq_bridge_b_b, true)
+                cw_7.give_up("sq_bridge_b_c", sq_bridge_b_c, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_bridge_b_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_lastline_top_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bridge_b_b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_boss:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_bridge_a_a:
+        return cw_0.still_for()
+    if sq == sq_bridge_b_a:
+        return cw_1.still_for()
+    if sq == sq_lastline:
+        return cw_2.still_for()
+    if sq == sq_lastline_top_a:
+        return cw_4.still_for()
+    if sq == sq_bridge_a_b:
+        return cw_5.still_for()
+    if sq == sq_bridge_b_b:
+        return cw_6.still_for()
+    if sq == sq_bridge_b_c:
+        return cw_7.still_for()
+    if sq == sq_boss:
+        return cw_8.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -295,3 +376,29 @@ script lane_boss():
 
 def boss_cleared():
     return boss_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_bridge_a_a.area_entered()
+
+# recorded opening orders: the rows and that the original opens them are recorded; the moment (this start) is ours
+def open_recorded_8():
+    specops_warbase_key.o_minotaur_eye.create()
+    specops_warbase_key.o_minotaur_eye.set_device_position(0.9)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sq_preboss2.was_reported_alive())
+    sleep_until(sq_preboss2.alive_count() == 0)
+    sleep(3)
+    bundle_3d68033c.seq_d_o3_s07.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(sq_preboss2.was_reported_alive())
+    sleep_until(sq_preboss2.alive_count() == 0)
+    sleep(1.3)
+    bundle_3d68033c.seq_music_warbase.cue_mask(1)
+    bundle_3d68033c.seq_music_warbase.cue_start()
+# end of recorded sequences

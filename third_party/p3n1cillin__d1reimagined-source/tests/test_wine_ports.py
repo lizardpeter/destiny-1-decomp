@@ -12,9 +12,9 @@ import sys
 import tempfile
 import unittest
 
-from test_hosted_session import BOOT, EXTRACT, PWSH, run_pwsh
+from test_hosted_session import BOOT, EXTRACT, PATHS, PWSH, run_pwsh
 
-FUNCS = 'Test-D1Cmdlet,Write-D1Degrade,Get-D1TcpListen,Get-D1UdpEndpoint,Get-D1ListenerScope,Get-D1PortHolderText,Assert-D1ServerPortsFree'
+FUNCS = 'Test-D1Cmdlet,Write-D1Degrade,Get-D1TcpListen,Get-D1UdpEndpoint,Get-D1ListenerScope,Get-D1PortHolderText,Get-D1ServerPorts,Assert-D1ServerPortsFree'
 NO_CMDLETS = r'''
 function Test-D1Cmdlet([string]$Name) { $false }
 function Get-NetTCPConnection { throw "The term 'Get-NetTCPConnection' is not recognized" }
@@ -106,6 +106,17 @@ try {{ Assert-D1ServerPortsFree; "assert=ok" }} catch {{ "assert=$($_.Exception.
         self.assertIn('busy=1', out)
         self.assertNotIn('not recognized', out)
 
+    def test_held_ports_move_by_the_games_own_port_also_over_the_low_port_offset(self):
+        out = self.run_driver('''
+$s = Get-D1ServerPorts 20000 $true @(20080, 8080, 28180, 31313)
+"moved=" + ($s.Moved -join ',')
+"web=$($s.Host[80]) tls=$($s.Host[443])"
+"off=" + @((Get-D1ServerPorts 0 $false @(8080)).Moved).Count
+''')
+        self.assertIn('moved=80=20180,8080=28280,31313=21413', out)
+        self.assertIn('web=20180 tls=20443', out)
+        self.assertIn('off=0', out)
+
     def test_the_refusal_names_the_port_the_program_and_what_to_do(self):
         out = self.run_driver(r'''
 function Test-D1Cmdlet([string]$Name) { $true }
@@ -169,6 +180,8 @@ class LocalReadyLoopWithoutOwners(unittest.TestCase):
 function L($a, $p) { [pscustomobject]@{ LocalAddress = $a; LocalPort = $p; OwningProcess = $null } }
 function Stop-WinServers { 'stopped' }
 $LabIp = '10.77.0.2'
+$target = $LabIp
+$port = @{ 443 = 443; 4110 = 4110; 31313 = 31313 }
 $ActivityHost = [bool]$env:D1_TEST_AH
 $ahProc = [pscustomobject]@{ Id = 11; HasExited = $false }
 $winServers = @([pscustomobject]@{ Id = 10; HasExited = $false }, $ahProc)
@@ -206,14 +219,14 @@ function Get-D1TcpListen([int[]]$Owners = $null) { @((L '0.0.0.0' 80), (L '10.77
         self.assertIn('if (Test-D1Wine) {', text[throw - 40:throw])
         # This PC under Wine gets its own message: its servers need the Windows lab network.
         self.assertIn("throw 'Refusing: This PC servers need the Windows lab network", text[throw:throw + 400])
-        self.assertLess(text.index('function Test-D1Wine'), throw)
+        self.assertLess(text.index('. "$PSScriptRoot\\D1Paths.ps1"'), throw)
         self.assertLess(throw, text.index('$profiles = Get-NetFirewallProfile'))
         self.assertLess(text.rindex('} else {', 0, throw), throw)
 
 
     def test_wine_is_detected_by_wine_itself_not_by_a_registry_key(self):
         # A Software\Wine key can exist on real Windows (left by another program); it must not decide on its own.
-        text = BOOT.read_text(encoding='utf-8')
+        text = PATHS.read_text(encoding='utf-8')
         start = text.index('function Test-D1Wine {')
         body = text[start:text.index('\n}\n', start)]
         self.assertIn("GetProcAddress($ntdll, 'wine_get_version')", body)
@@ -225,7 +238,7 @@ function Get-D1TcpListen([int[]]$Owners = $null) { @((L '0.0.0.0' 80), (L '10.77
         with tempfile.TemporaryDirectory() as tmp:
             drv = Path(tmp) / 'wine.ps1'
             drv.write_text(EXTRACT + '"WINE=$(Test-D1Wine)"\n"AGAIN=$(Test-D1Wine)"\n', encoding='utf-8')
-            env = {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Test-D1Wine', 'WINEPREFIX': '', 'WINELOADER': ''}
+            env = {'D1_TEST_SRC': str(PATHS), 'D1_TEST_FUNCS': 'Test-D1Wine', 'WINEPREFIX': '', 'WINELOADER': ''}
             r = run_pwsh(['-File', str(drv)], env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.split(), ['WINE=False', 'AGAIN=False'])

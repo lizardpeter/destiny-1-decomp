@@ -21,13 +21,14 @@ object warpgate_large_animated
 
 def arm():
     warpgate_large_animated.create()
+    warpgate_large_animated.set_device_position(1)  # one run of the live capture takes it from 0 to 1 just after the boss
 `;
 
 const ALTAR = `${HDR.trim()}
 #
 # es\${W}\${W}_altar.esu
 #
-${comment(`The boss pillar as the phase keeps it (rows pf_boss_pillar.o_altar, pf_boss_pillar._volume and pf_boss_pillar.pm_volume; the pillar's AI objective and firing area are not written): the altar object, the volume the party stands in and the monitor over it, as the Black Garden raid's switch pillars keep theirs. The charge is 7 s of standing in the volume: the phase waits for held() and then 7 s (shortcut: a player who steps out meanwhile does not reset the charge; whether the original resets it is not known). Our name for the class.`)}
+${comment(`The boss pillar as the phase keeps it (rows pf_boss_pillar.o_altar, pf_boss_pillar._volume and pf_boss_pillar.pm_volume; the pillar's AI objective and firing area are not written): the altar object, the volume the party stands in and the monitor over it, as the Black Garden raid's switch pillars keep theirs. The charge is 7 s of standing in the volume, a value of ours (the charge in the one recording of the original took about 9 s): the phase waits for held() and then charge(), which shows it as that recording does, position 0.1 once a second and 0 when done (shortcut: a player who steps out meanwhile does not reset the charge; whether the original resets it is not known). Our name for the class.`)}
 
 object o_altar
 trigger_volume _volume
@@ -38,9 +39,19 @@ def arm():
 
 def held():
     return pm_volume.test_any_inside()
+
+def charge():
+    for i in range(0, 7):
+        o_altar.set_device_position(0.1)
+        sleep(1)
+    o_altar.set_device_position(0)
 `;
 
+// no name was found for the tracker door's own bundle
+const DOOR = "bundle_2b7394fe";
+
 export const spec = {
+  generic: true, // the door order below must not count as hand-tuned squads or doors (build.mjs)
   world: W,
   phaseBundle: W,
   start: ["0x8E80D8BE", "phase_complex_scan_node"],
@@ -95,7 +106,9 @@ ${VOICE}.goto_talk(false)`,
       objectives: ["pf_ascend_steps"],
       trigs: ["pt_top_stairs"],
       encs: [NORTH, VOICE],
-      body: `${VOICE}.ascent_music()
+      handles: [DOOR],
+      body: `${DOOR}.open_tracker_door()
+${VOICE}.ascent_music()
 pf_ascend_steps.announce()
 ${NORTH}.begin_ascent()
 sleep_until(pt_top_stairs.is_triggered())
@@ -106,14 +119,16 @@ ${VOICE}.top_of_steps_line()`,
       name: "phase_northern_tides_boss",
       region: "northern_tides",
       short: "summon and kill the Gatekeeper",
-      comment: `the boss, slice 104. Two objectives in the order one run of the live capture shows them: summon the Gatekeeper and kill the Gatekeeper. The altar (pf_boss_pillar.o_altar; one run of the live capture shows its row change with the summon objective) is placed as the summon starts (ours) and the summon completes once a player has stood in the pillar's volume for 7 s; the Ghost's lines and the music steps are in the voice bundle's helpers, and the boss's squads come up with the summon line, a second before the kill objective. The kill places the boss (sq_boss, member __ultra_minotaur; the invincible hop-on that run shows near it is not written), the adds with their goblins and the hobgoblins with their clouds, in the order that run shows, and is done once the boss is dead (ours: which squads it counts is not observed). The mega warpgate (one run of the live capture shows its object change just before the mission completes) is placed after the kill. The phase's monitors, firing area and respawn trigger group are not written.`,
+      comment: `the boss, slice 104. Two objectives in the order one run of the live capture shows them: summon the Gatekeeper and kill the Gatekeeper. The altar (pf_boss_pillar.o_altar; one run of the live capture shows its row change with the summon objective) is placed as the summon starts (ours) and the summon completes once a player has stood in the pillar's volume for 7 s; the Ghost's lines and the music steps are in the voice bundle's helpers, and the boss's squads come up with the summon line, a second before the kill objective. The kill places the boss (sq_boss, member __ultra_minotaur; the invincible hop-on that run shows near it is not written), the adds with their goblins and the hobgoblins with their clouds, in the order that run shows, and is done once the boss is dead (ours: which squads it counts is not observed). The mega warpgate (one run of the live capture shows its object change just before the mission completes) is placed after the kill. The phase's monitors and firing area are not written.`,
       objectives: ["pf_summon_gatekeeper", "pf_kill_gatekeeper"],
       instances: [[`${W}_altar`, "pf_boss_pillar"]],
       encs: [NORTH, VOICE],
-      body: `pf_summon_gatekeeper.announce()
+      handles: [DOOR],
+      body: `${DOOR}.open_tracker_door()
+pf_summon_gatekeeper.announce()
 pf_boss_pillar.arm()
 sleep_until(pf_boss_pillar.held())
-sleep(7)
+pf_boss_pillar.charge()
 ${VOICE}.music_step(7)
 pf_summon_gatekeeper.finish()
 ${VOICE}.summon_line()
@@ -139,6 +154,16 @@ set_activity_complete()`,
   ],
   encounters: [
     {
+      bundle: DOOR,
+      id: 0x2b7394fe,
+      header: `The tracker door, alone in its bundle (0x2b7394fe; no name found for it). One run of the live capture creates it at position 1 as the ascent of the steps is announced (capture). It is ordered again as the boss phase starts, so that a start there does not find it shut.`,
+      body(e) {
+        e.decl("device", "d_tracker_door");
+        return `def open_tracker_door():
+    d_tracker_door.set_device_position(1)`;
+      },
+    },
+    {
       bundle: AMBIENT,
       id: 0xe7880c24,
       header: `The complex ambient: the bundle 0xe7880c24 (no name found for it). Written: the Vex node of the scan phase (pf_vex_node01: an object and its filter), armed as the scan objective comes up and used by a player (ours: the activity-flag filter form, bound as the conflux's is). Not written: the rest of the ambient.`,
@@ -151,7 +176,14 @@ def node_used():
     return pf_vex_node01.used()
 
 def node_disarm():
-    pf_vex_node01.disarm()`;
+    pf_vex_node01.disarm()
+    if pf_vex_node01.used():
+        sc_node_scan.wake()
+
+# The Ghost's scan: recordings of the original order only the node's 1.
+script sc_node_scan():
+    sleep(6)  # ours: the scan's length is not observed
+    pf_vex_node01._object.set_device_position(1)`;
       },
     },
     {

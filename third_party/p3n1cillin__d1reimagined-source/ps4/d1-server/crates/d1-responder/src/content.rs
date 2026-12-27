@@ -63,6 +63,15 @@ pub fn item_hash(index: u16) -> Option<u32> {
 pub fn item_index(hash: u32) -> Option<u16> {
     indices().by_hash.get(&hash).copied()
 }
+/// Whether the item is an engram. One for a weapon lies in that weapon's bucket, but it is no weapon: it is never
+/// equipped and opens no slot.
+pub fn is_engram(index: u16) -> bool {
+    item_hash(index).and_then(|h| crate::rewards::tables::tables().items.get(&h)).is_some_and(|d| d.is_engram())
+}
+/// Content index `index` is an item the results screen shows ([`crate::rewards::tables::ItemDef::is_shown_as_reward`]).
+pub fn is_shown_as_reward(index: u16) -> bool {
+    item_hash(index).and_then(|h| crate::rewards::tables::tables().items.get(&h)).is_some_and(|d| d.is_shown_as_reward())
+}
 pub fn progression_index(hash: u32) -> Option<u16> {
     indices().progressions.get(&hash).copied()
 }
@@ -303,6 +312,33 @@ pub fn drop_light_enabled() -> bool {
     std::env::var("D1_DROP_LIGHT").map(|v| !matches!(v.trim(), "" | "0")).unwrap_or(false)
 }
 
+/// `D1_SHARED_GEAR_LIGHT` (#966): with no player store (the shared Guardian of a picked mission), a served weapon,
+/// armour, Ghost or artifact element gets the item level of this Light. The game takes combat Light from the
+/// equipped gear, whatever the profile's Light override shows. Unset or 0: as it is.
+pub fn shared_gear_element(wire: Vec<u8>) -> Vec<u8> {
+    let light = std::env::var("D1_SHARED_GEAR_LIGHT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    if light == 0 || crate::player_store::current_store().is_some() {
+        return wire;
+    }
+    gear_element_at(&wire, light).unwrap_or_else(|e| {
+        tracing::warn!("      ⛔ D1_SHARED_GEAR_LIGHT: an item keeps its level: {e:#}");
+        wire
+    })
+}
+
+/// An encoded gear element at the item level for `light`, curve offset 0; anything else unchanged.
+fn gear_element_at(wire: &[u8], light: u32) -> anyhow::Result<Vec<u8>> {
+    use crate::investment::snapshot::element as el;
+    const ELEMENT: u32 = 0x8080_1732;
+    let mut item = d1_rsat::decode(ELEMENT, wire)?.object;
+    anyhow::ensure!(item.len() >= el::CONTENT + 2, "the decoded element is {} bytes", item.len());
+    let gear = bucket_of(el::u16_at(&item, el::CONTENT)).is_some_and(|b| STARTER_GEAR_BUCKETS.contains(&b));
+    let Some(level) = level_for_drop_light(light).filter(|_| gear) else { return Ok(wire.to_vec()) };
+    el::set_i32(&mut item, el::LEVEL, level);
+    item[el::CURVE_OFFSET..el::CURVE_OFFSET + 2].fill(0);
+    Ok(d1_rsat::encode(ELEMENT, &item)?.payload)
+}
+
 /// `D1_STARTER_ITEM_LEVEL` (1..=40): the item level of a new Guardian's gear. Unset or anything
 /// else: off (the item template's 40).
 pub fn starter_item_level() -> Option<i32> {
@@ -474,6 +510,51 @@ mod tests {
         assert_eq!(level_for_drop_light(200), Some(40));
         assert_eq!(level_for_drop_light(0), None);
         assert_eq!(level_for_drop_light(9999), Some(80), "above the curve: its top level");
+    }
+
+    /// #966: the shared Guardian's full set, served at `D1_SHARED_GEAR_LIGHT=385`, is at least the Light the curve
+    /// gives the highest activity level the launcher offers (no recommended Light is exported: activityPower is 0).
+    #[test]
+    fn the_shared_guardians_gear_reaches_every_launcher_activity() {
+        if std::env::var_os("D1_EBOOT").is_none() {
+            eprintln!("skipped: D1_EBOOT is not set (the item codec reads the executable)");
+            return;
+        }
+        let rows = |t: &'static str| t.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect::<Vec<_>>());
+        let worlds = include_str!("../../../../fixtures/56578/worlds/activities.tsv");
+        let levels = include_str!("rewards/tables/activities.tsv");
+        let top = rows(include_str!("../../../../../tools/launcher/activities.tsv"))
+            .filter(|f| f[0] != "index")
+            .map(|a| {
+                let hash = rows(worlds).find(|w| w[0] == a[0]).map(|w| u32::from_str_radix(&w[1][2..], 16).unwrap()).expect("index");
+                rows(levels).find(|l| l[0].parse() == Ok(hash)).map(|l| l[1].parse::<i32>().unwrap()).expect("level")
+            })
+            .max()
+            .unwrap();
+        let curve = light_curve().unwrap();
+        let needed = curve.primary(top, 0).unwrap();
+
+        let fx = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/56578/characters");
+        let decode = |tag: u32, p: std::path::PathBuf| d1_rsat::decode(tag, &std::fs::read(p).unwrap()).unwrap().object;
+        let profile = decode(0x8080_1743, fx.join("grants/profile-mission-gear-th.bin"));
+        let mut files: Vec<_> = std::fs::read_dir(fx.join("inventory-mission-gear")).unwrap().map(|e| e.unwrap().path()).collect();
+        files.push(fx.join("grants/khvostov-3598.bin"));
+        let elements: Vec<_> = files
+            .iter()
+            .map(|p| d1_rsat::decode(0x8080_1732, &gear_element_at(&std::fs::read(p).unwrap(), 385).unwrap()).unwrap().object)
+            .collect();
+        // The client's sum (player_store::gear_light): curve 0's weights over the equip slots, an empty slot 0.
+        let (mut sum, mut total) = (0, 0);
+        for [key, weight] in &curve.slot_weights {
+            let at = crate::progression::layout::EQUIPPED + 8 * usize::from(key >> 8);
+            let soid = &profile[at..at + 8];
+            total += u32::from(*weight);
+            if let Some(e) = elements.iter().find(|e| &e[..8] == soid) {
+                use crate::investment::snapshot::element as el;
+                sum += u32::from(*weight) * curve.primary(el::i32_at(e, el::LEVEL), el::i16_at(e, el::CURVE_OFFSET)).unwrap();
+            }
+        }
+        assert!(sum / total >= needed.max(385), "gear Light {} under {needed} (activity level {top})", sum / total);
     }
 
     #[test]

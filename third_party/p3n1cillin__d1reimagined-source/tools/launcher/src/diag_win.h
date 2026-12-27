@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - reads the facts of this PC (system.txt) and Windows' crash records of our programs (windows-events.txt) for a bug
@@ -54,6 +54,8 @@ struct CommitReading {
 CommitReading readCommit();
 // Asks Windows for `bytes` of page-file-backed commit (a mapping, closed at once, nothing mapped or touched). False with the Windows error.
 bool probeCommit(unsigned long long bytes, std::string& error);
+// The free space this user has on the drive of `folder` (its nearest existing parent when it is not there yet), for drivePreflight.
+d1l::DriveFree readDrive(const std::wstring& folder, const char* use);
 // system.txt, ready to put in a report (not yet redacted).
 std::string systemText(const Inputs& in);
 // windows-events.txt: the Application log's records of our programs and the System log's display-driver resets, last 14 days. `roots`

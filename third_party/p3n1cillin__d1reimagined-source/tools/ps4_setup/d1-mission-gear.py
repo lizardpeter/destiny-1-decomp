@@ -22,8 +22,8 @@ This writes the same Guardian with a full set, reading ps4/fixtures/56578/charac
                                        as the inventory)
 
 Only the geared fixtures' item ids, levels and entries are used: nothing is typed in. The Light stays the
-tutorial fixtures' 385 (the profile override and both card kinds): this gear sums to 207, which would make the
-Guardian weaker in late missions than it was without the set. Every edited object goes
+tutorial fixtures' 385 (the profile override and both card kinds): this gear sums to 207, and the game takes combat
+Light from the gear, so the server serves it at a higher item level (D1_SHARED_GEAR_LIGHT, #966). Every edited object goes
 through the client's codec (d1-oracle object): decode, edit, encode (must report IDENTICAL), decode again.
 
 Needs d1-oracle (D1_ORACLE, else D1_SERVER_BIN, else the lab workspace's build) and the 56578 executable

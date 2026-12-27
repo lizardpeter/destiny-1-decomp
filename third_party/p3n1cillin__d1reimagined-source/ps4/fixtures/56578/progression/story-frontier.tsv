@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+# The story frontier (D1_STORY_FRONTIER): which Director missions a Guardian's finished ones open. Build 56578.
+# A row is unlocked when every `after` clause holds (clauses `,`; alternatives `|`; a done flag or L<level>).
+# Unlocked and not done: `open` flags and `open_values` are served. Done: `done_values` are served.
+# `-` is none. needs: flags the row is useless without (the row is left out when they do not fit).
+# The 50-pair unlock list: every unfinished row holds its place, locked or not, in row order, so an open
+# mission never closes later; finished rows' flags (for replay) only fill what is left over.
+# flags_until L<level>: from that level the node opens by its quest line's value, no flag needed.
+# values_from L<level>: from that level `done_values` are served as if the row were done.
+# An `after` alternative L<level> beside a done flag is OUR STAND-IN, not the original: that mission is
+# not known to finish on our servers (docs/STATUS.md), so reaching its level passes it.
+# nodes: Director node hashes (story-nodes.tsv). done/open: master flag-table rows. class: 0 Titan, 1 Hunter,
+# 2 Warlock. Quest lines: v<value> = the line's unlock value (vendor/quest-lines.tsv), step = its position in the
+# manifest's questline (100 * (step + 1) is the value at that step).
+name	nodes	done	after	class	needs	open	open_values	done_values	flags_until	values_from	evidence
+The Taken King	-	-	156|L25|3823|3824|3828|3850|3838|3826|3820|3851|3847|3849	-	-	435,2544	-	-	-	-	access: the content sets no level or quest on the nodes; The Black Garden done, level 25 (The Coming War's activity level) or any of its story done
+The Coming War	13bc934c	3823|3824	156|L25|3823|3824|3828|3850|3838|3826|3820|3851|3847|3849	-	435	-	-	-	-	-	v982 The Taken King step 0; its node opens on access alone
+Cayde's Stash	5bf0aa06	3828	3823|3824|L25	-	435	3541	-	-	-	-	v982 The Taken King step 2, after step 0
+A Ranger Lost	f43fb33c	3845	3823|3824|L25	1	435	3576,2487	-	-	-	-	v1047 The Nightstalker's Trail step 0; node needs class flag 2487; class by the line, campaign point inferred
+A Ranger Found	5cb33728	3832	3845	1	435	3546,2487	-	-	-	-	v1047 step 1
+A Spark in Shadow	ba5d7519	3840	3823|3824|L25	2	435	3569,2516	-	-	-	-	v954 The Stormcaller's Path step 0; node needs class flag 2516; campaign point inferred
+Bottle the Arc	66820e05	3834	3840	2	435	3548,2516	-	-	-	-	v954 step 1
+A March of Fire	7fd0653a	3844	3823|3824|L25	0	435	3574,2509	-	-	-	-	v978 The Sunbreakers' Challenge step 0; node needs class flag 2509; campaign point inferred
+Bound by Fire	54c3fe49	3833	3844	0	435	3547,2509	-	-	-	-	v978 step 1
+The Archon-Slayer	ed15ff26	299	3823|3824|L25	-	435	3564	-	-	-	-	no quest line: its node needs The Taken King, opens with the first mission
+The Prime's Path	75a2a34d	3830	3823|3824|L25	-	435	3543	-	-	-	-	no quest line: opens with the first mission
+Hangar Stakes	ff2d2d5e	3819	3828	-	435	-	-	-	-	-	the cinematic the Tower node gives way to once Cayde's Stash is done; opens by its node
+The Dreadnaught	6ebc22ca	3850	3828|L26	-	435	3583	-	-	-	-	v982 The Taken King step 3
+Enemy of My Enemy	bb662928	3838	3850|L28	-	435	3566	-	-	-	-	v982 The Taken King step 6
+Lost to Light	ff0bf112	3826|3820	3838|L30	-	435	3539	-	-	-	-	v982 The Taken King step 8
+The Promethean Code	d60c346f	3851|3852	3826|3820|L31	-	435	3585	-	-	-	-	v982 The Taken King step 11
+Last Rites	6828d1a7	3847	3851|3852|L32	-	435	3579	-	-	-	-	v982 The Taken King step 12
+Regicide	d363b320	3849	3847|L33	-	435	3582	-	982=-1	-	L34	v982 The Taken King step 13; the finished line opens King's Fall by its node
+Dread Patrol	92cd1476	3825	3850|L28	-	435	3538	-	951=-1	-	-	v951 The Vanguard's Hand step 0; after The Dreadnaught is inferred (the line names no campaign step)
+Patrol the Dreadnaught	2bb1d9fe	3374	3825	-	435	-	-	-	-	-	node: v951 == -1 or its own done flag
+King's Fall	acae59ea	3813|3814	3849|L34	-	435	-	-	-	-	-	node: 2544 and v982 == -1
+King of the Mountain	-	5707|5744	-	-	-	-	-	-	L40	-	v1473 Rise of Iron step 0; its node is open without a flag
+The Walls Come Down	e2277a66	5709	5707|5744	-	-	5701	-	-	L40	-	v1473 step 1
+The Plaguelands	cb140fae	5713	5709	-	-	5703	-	-	L40	-	v1473 step 6
+Download Complete	44cc1e60	5711	5713	-	-	5702	-	-	L40	-	v1473 step 8
+The Iron Tomb	de5cc722	5715	5711	-	-	5704	-	1473=-1	L40	L40	v1473 step 10; the finished line opens the Plaguelands patrol node
+Summoner's Circle	51033a2c	3827	3849|L34	-	435	3540	-	-	-	-	v1085 The Road to King's Fall step 0; after Regicide by activity level 41
+Shield Brothers	db5602f1	3858	3849|L34	-	435	3598	-	-	-	-	v1149 The Legion's Beachhead step 0 (a strike; Outbound Signal follows it); after Regicide by level 42
+Outbound Signal	52c096cb	3848	3858|L40	-	435	3580	-	-	-	-	v1149 step 3
+Tenebrous Tunnels	ef3bd08c	3816	3849|L34	-	435	3526	-	-	-	-	v1093 The Taken War: Mars step 0; after Regicide by activity level 41
+Fear's Embrace	0faa223c	3835	3816	-	435	3555	-	-	-	-	v1093 step 4; which of the two variants each line plays is inferred
+Fear's Embrace (second)	c6279e8c	3836	3849|L34	-	435	3556	-	-	-	-	v1029 Hunger Pangs step 0; variant inferred; after Regicide by level 41
+Paradox	62210b50	3841	3849|L34	-	435	3570	-	-	-	-	v1100 The Taken War: Venus step 0; after Regicide by level 38
+Entropy's Pinnacle	ada31028	3818	3841|L38	-	435	3529	-	-	-	-	v1100 step 4
+Blighted Coven	057c82c7	3842	3849|L34	-	435	3571	-	-	-	-	v1076 The Taken War: Earth step 0; after Regicide by level 40
+Kings of Decay	7865c262	3846	3842	-	435	3578	-	-	-	-	v1076 step 4
+A New Den	da2efd95	3839	3849|L34	-	435	3567	-	-	-	-	v1110 The Wolves of Mars step 3; after Regicide by level 39
+Knock Knock	e514aea3	3831	3839	-	435	3545	-	-	-	-	v1110 step 5
+Shadows at Twilight	99a0635e	3817	3849|L34	-	435	3528	-	-	-	-	v1063 Not Forged in Light step 7; after Regicide by level 41
+Blood in the Garden	c602accb	3837	3817	-	435	3565	-	-	-	-	v1063 step 10
+The First Firewall	2e65b711	3843	3849|L34	-	435	3409,4821	-	-	-	-	v1107 The Sleeper Stirs step 0; node needs both flags; after Regicide by level 41
+The Promethean Code (level 41)	c01f5ec9	3852	3849|L34	-	435	3586	-	-	-	-	second node of the mission, level 41: after Regicide by level; in no quest line of its own
+Bad Blood	3d66eac9	5720	5715|L40	-	-	-	1448=100	1448=200	-	-	v1448 Kovik's Sin step 0; after the campaign inferred; step 2 also opens The Wretched Eye's node
+A Khvostov Rising	d1a3a8d1	5723	5715|L40	-	-	-	1493=300	-	-	-	v1493 We Found a Rifle step 2; after the campaign inferred
+A Symbol of Honor	89c2dab7	5726	5715|L40	-	-	-	1499=500	-	-	-	v1499 Beauty in Destruction step 4; after the campaign inferred
+Beauty in Delivery	8dfd8722	5729	5726	-	-	-	1499=900	-	-	-	v1499 step 8
+Patrol the Plaguelands	410a07b3	5743	5715|L40	-	-	-	-	-	-	-	node: v1473 == -1
+Sunless Cell and other strikes	458998cb,cb4a0b0c,b4122f74	-	-	-	-	-	-	-	-	-	not opened: strikes (3601, 3605, 3597), no story mission follows them
+Taken War strikes and Echo Chamber	231be51b,dcebdd31,14d36b1a	-	-	-	-	-	-	-	-	-	no flag of ours: 231be51b and Echo Chamber open by themselves once Regicide is done, as in the original; the other strike flags (3610, 2555) are not served
+Wrath of the Machine	2abaeb83,72403efc	-	-	-	-	-	-	-	-	-	no flag of ours: with 1473=-1 and 2566 (served) the raid opens, as in the original
+The Wretched Eye	f58ad78e	-	-	-	-	-	-	-	-	-	no flag of ours: the strike opens by the values 1448 and 1473, as in the original
+Pretender to the Throne	16b83d97	-	-	-	-	-	-	-	-	-	not opened: needs 5445 and 5525, which also opens other April content
+Markers without a mission	da1c25d0,ce80584e,db203c79,3182b979,c14772bd,6d9f2d20,7d4bcdbb,723d4afd,1611c071,3e536824	-	-	-	-	-	-	-	-	-	not opened: no done flag in the node (3581, 3603, 3599, 3600, 3602, 3607, 3542, 3606, 3557, 3577); no mission to name, Shadow Call among the unmatched
+Restoration marker	46775164	-	-	-	-	-	-	-	-	-	base game: hidden once A Guardian Rises is done (3530)

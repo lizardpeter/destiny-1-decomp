@@ -10,6 +10,7 @@
 act_mars_m03_penthouse_goto_area_nav pf_objective_atrium_goto
 location atrium
 encounter_handle enc_atrium_m03
+encounter_handle enc_penthouse_m03
 
 script init(): pass
 
@@ -21,5 +22,6 @@ def user_import():
 script main():
     enc_atrium_m03.begin_office()
     pf_objective_atrium_goto.announce()
-    sleep_until(pf_objective_atrium_goto.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_objective_atrium_goto.reached() or enc_penthouse_m03.entered())
     pf_objective_atrium_goto.finish()

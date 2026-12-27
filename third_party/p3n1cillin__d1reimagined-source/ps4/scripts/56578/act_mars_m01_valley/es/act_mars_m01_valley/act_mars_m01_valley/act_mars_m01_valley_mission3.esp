@@ -9,7 +9,9 @@
 # squads are placed by the intro phase, in the order that run shows).
 
 act_mars_m01_valley_objective sp_objective_kill
+nav_point np_base
 encounter_handle enc_plains_m01
+encounter_handle enc_checkpoint_m01
 
 script init(): pass
 
@@ -17,7 +19,10 @@ script complete(): pass
 
 script main():
     sp_objective_kill.announce()
+    sp_objective_kill._player_objective.nav_point_activate(np_base)  # waypoint: the live capture's
     enc_plains_m01.begin_base()
-    sleep_until(enc_plains_m01.plains_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_plains_m01.plains_cleared() or enc_checkpoint_m01.passed())
+    sp_objective_kill._player_objective.nav_point_clear()  # waypoint: the live capture's
     sp_objective_kill.finish()
     sleep(6)  # the 56578 reference notes' wait after the kill

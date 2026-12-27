@@ -13,8 +13,7 @@ Hook (persistent while on): 0x74C092 'call 0x914A80' -> trampoline in code paddi
 memory: when data[0] == 1, copy player 0's action into slot data[4], set its mask bit, then apply up to 16
 (offset, dword) overrides from data+0x20, count ticks at data+8; then jump to 0x914A80 as before.
 """
-import ctypes, struct, time
-from ctypes import wintypes as wt
+import struct, time
 import goto, phantom
 
 UPDATE = 0x26C70E0  # 56578 eboot address, unverified
@@ -48,13 +47,10 @@ RAY_NOIGNORE = 0x02FFF000  # 56578 collision ignore value, unverified
 class Actions:
     def __init__(self, game, index):
         self.g, self.p, self.base, self.index = game, game.p, game.base, index
-        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        k32.VirtualAllocEx.restype = ctypes.c_void_p
-        k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
-        self.data = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x04)
-        self.code = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x40)
+        self.data = self.p.alloc(0x1000)
+        self.code = self.p.alloc(0x1000, code=True)
         if not self.data or not self.code:
-            raise OSError(f'VirtualAllocEx failed ({ctypes.get_last_error()})')
+            raise OSError('no memory in the game')
         c = bytearray(CAVE)
         for i in range(len(c) - 7):
             tag = c[i + 6:i + 8]
@@ -63,12 +59,12 @@ class Actions:
             elif tag == b'\x5a\x5a':
                 c[i:i + 8] = struct.pack('<Q', self.base + (struct.unpack_from('<Q', c, i)[0] & 0xFFFFFFFFFFFF))
         # chain the line-of-sight cave between our action cave and the players update
-        self.los_data = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x04)
-        self.los_code = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x40)
+        self.los_data = self.p.alloc(0x1000)
+        self.los_code = self.p.alloc(0x1000, code=True)
         if self.los_data and self.los_code:
             # 16 Dec 08:45: the ray cave runs after the line-of-sight cave, then the players update as before
-            self.ray_data = k32.VirtualAllocEx(self.p.h, None, 0x4000, 0x3000, 0x04)
-            self.ray_code = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x40)
+            self.ray_data = self.p.alloc(0x4000)
+            self.ray_code = self.p.alloc(0x1000, code=True)
             nxt_ = self.base + TARGET
             # and last a single call of our own, when one is asked for (call()): while this hook is in, phantom.call_live has no
             # place of its own to run one (every body's damage team failed on it: "site 0x74c092 is not call 0x914a80")
@@ -80,8 +76,8 @@ class Actions:
                 nxt_ = self.ops.cave
             except OSError as exc:
                 print(f'actions: no body page ({exc}); bodies are moved from outside, as before')
-            self.call_data = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x04)
-            self.call_code = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x40)
+            self.call_data = self.p.alloc(0x1000)
+            self.call_code = self.p.alloc(0x1000, code=True)
             if self.call_data and self.call_code:
                 self.p.write(self.call_data, b'\0' * 0x30)
                 self.p.write(self.call_code, phantom._cave(self.call_data, nxt_, 0))
@@ -102,6 +98,9 @@ class Actions:
             i = c.rindex(tgt)
             c[i:i + 8] = struct.pack('<Q', self.los_code)
         self.p.write(self.code, bytes(c))
+        # in the order they run; the last one jumps to the players update, and that is where the next one is put in (godaim.py)
+        self.chain = [h_ for h_ in (self.code, self.los_code, getattr(self, 'ray_code', None), getattr(self, 'call_code', None),
+                                    self.ops.cave if getattr(self, 'ops', None) else None) if h_]
         self.indices = list(index) if isinstance(index, (list, tuple)) else [index]
         self.index = self.indices[0]
         hdr = struct.pack('<B7xIxxxxI', 0, 0, len(self.indices)).ljust(0x40, b'\0')
@@ -114,7 +113,7 @@ class Actions:
         p, base, gw = self.p, self.base, self.g.g
         site = base + SITE
         orig = p.read(site, 5)
-        # a brain run stopped without uninstalling (taskkill /F, to restart the brains mid-activity) leaves
+        # a brain run stopped without uninstalling (by force, to restart the brains mid-activity) leaves
         # the site calling our trampoline; it is taken over (the trampoline is pointed at this run's code below) and the
         # original call is what uninstall puts back
         if orig[0] == 0xE8 and site + 5 + struct.unpack('<i', orig[1:])[0] == base + TRAMP \

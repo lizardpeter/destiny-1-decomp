@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""tools/branding/render-mark.py renders the typographic mark deterministically and the committed branding files match it."""
+"""tools/branding/render-mark.py scales the emblem into the logo files and the committed files match it."""
 import importlib.util
 import re
 import unittest
@@ -24,6 +24,17 @@ def load_script():
 
 @unittest.skipUnless(Image, "Pillow, fontTools or brotli is not installed")
 class RenderLogo(unittest.TestCase):
+    def test_the_artwork_set_has_every_picture_the_discord_status_can_name(self) -> None:
+        kinds = "orbit tower social mission strike raid crucible arena patrol"
+        places = "cosmodrome plaguelands moon venus mars dreadnought"
+        badges = "solo fireteam native testing host"
+        status = ROOT / "branding" / "status"
+        want = {f"{n}.jpg" for n in f"{kinds} {places}".split()} | {f"badge_{n}.png" for n in badges.split()}
+        self.assertEqual({p.name for p in status.iterdir()}, want)
+        for name in want:
+            with Image.open(status / name) as im:
+                self.assertEqual(im.size, (512, 512) if name.endswith(".jpg") else (256, 256), name)
+
     def test_the_font_and_its_licence_are_in_the_tree(self):
         self.assertTrue(FONT.is_file())
         self.assertIn("SIL OPEN FONT LICENSE", (ROOT / "branding" / "fonts" / "OFL.txt").read_text(encoding="utf-8").upper())
@@ -31,24 +42,20 @@ class RenderLogo(unittest.TestCase):
     def test_renders_match_the_committed_files_pixel_for_pixel_within_a_tolerance(self):
         # Decoded pixels, not file bytes: another Pillow or zlib may write different PNG bytes for the same picture.
         mod = load_script()
-        for name, fresh in (("mark-512.png", mod.render(512)), ("logo-256.png", mod.render(256)), ("wordmark.png", mod.render_wordmark())):
-            with Image.open(ROOT / "branding" / name) as committed:
-                self.assertEqual(committed.size, fresh.size, name)
+        for path, fresh in (("branding/mark-512.png", mod.render(512)), ("branding/logo-256.png", mod.render(256)),
+                            ("tools/item_manager/mark.png", mod.render(96)), ("branding/wordmark.png", mod.render_wordmark())):
+            with Image.open(ROOT / path) as committed:
+                self.assertEqual(committed.size, fresh.size, path)
                 a, b = fresh.convert("RGBA").tobytes(), committed.convert("RGBA").tobytes()
             worst = max(abs(x - y) for x, y in zip(a, b))
-            self.assertLessEqual(worst, 3, f"{name}: largest channel difference {worst}")
+            self.assertLessEqual(worst, 3, f"{path}: largest channel difference {worst}")
 
-    def test_the_mark_is_flat_with_transparent_corners_and_the_icon_sizes(self):
+    def test_the_mark_has_transparent_corners_and_the_icon_sizes(self):
         with Image.open(ROOT / "branding" / "mark-512.png") as im:
             self.assertEqual(im.size, (512, 512))
             rgba = im.convert("RGBA")
-        self.assertEqual(rgba.getpixel((0, 0))[3], 0)
-        self.assertEqual(rgba.getpixel((5, 256)), (0x10, 0x14, 0x24, 255))
-        self.assertEqual(rgba.getpixel((256, 256 + 120))[:3], (0x4F, 0xA3, 0xFF))  # the bar
-        colours = {c for _, c in rgba.getcolors(maxcolors=1 << 20) if c[3] == 255}
-        # flat fills plus anti-aliased edges only: the three solid colours dominate
-        self.assertGreater(sum(n for n, c in rgba.getcolors(maxcolors=1 << 20) if c[:3] in ((0x10, 0x14, 0x24), (0xF2, 0xF0, 0xEA), (0x4F, 0xA3, 0xFF))), 512 * 512 * 0.9)
-        self.assertTrue(colours)
+        for xy in ((0, 0), (511, 0), (0, 511), (511, 511)):
+            self.assertEqual(rgba.getpixel(xy)[3], 0, xy)
         with Image.open(ROOT / "branding" / "logo.ico") as ico:
             self.assertEqual(sorted(ico.info["sizes"]), [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (256, 256)])
 
@@ -59,22 +66,13 @@ class RenderLogo(unittest.TestCase):
         self.assertLessEqual(abs(box[0] - 120), 1)
         self.assertLessEqual(abs((box[1] + box[3]) / 2 - 300), 2)
 
-    def test_the_render_is_deterministic(self):
-        mod = load_script()
-        self.assertEqual(mod.render(128).tobytes(), mod.render(128).tobytes())
-        self.assertEqual(mod.logo_svg(), mod.logo_svg())
-        self.assertEqual(mod.wordmark_svg(), mod.wordmark_svg())
-
-    def test_the_svgs_are_the_scripts_output_with_outlined_glyphs(self):
-        mod = load_script()
-        for name, text in (("logo.svg", mod.logo_svg()), ("wordmark.svg", mod.wordmark_svg())):
-            svg = (ROOT / "branding" / name).read_text(encoding="utf-8")
-            self.assertEqual(svg, text, name)
-            self.assertNotIn("<text", svg)
-            self.assertNotIn("href", svg)
-            self.assertNotIn("Gradient", svg)
-            for number in re.findall(r"-?\d+\.\d+", svg):
-                self.assertLessEqual(len(number.split(".")[1]), 2, number)
+    def test_the_wordmark_svg_is_the_scripts_output_with_outlined_glyphs(self):
+        svg = (ROOT / "branding" / "wordmark.svg").read_text(encoding="utf-8")
+        self.assertEqual(svg, load_script().wordmark_svg())
+        self.assertNotIn("<text", svg)
+        self.assertNotIn("href", svg)
+        for number in re.findall(r"-?\d+\.\d+", svg):
+            self.assertLessEqual(len(number.split(".")[1]), 2, number)
 
 
 if __name__ == "__main__":

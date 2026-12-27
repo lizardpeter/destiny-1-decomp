@@ -3,32 +3,65 @@
 #
 # es\raid_epiphany\raid_epiphany\raid_epiphany_mission5.esp
 #
-# Phase 5, chamber_phase: Golgoroth's maze. The mini-bosses first (the first
-# lock opens when the sigil is clear), then the four plates one after another,
-# the door sequence and the way out (pm_chamber_end).
+# Phase 5, chamber_phase: Golgoroth's maze. Nobody fights here: in one run of the original
+# (one run is an example) none of the squads, lights and bombs of the bundle
+# raid_epiphany_chamber ever got a body, no objective was given out (the row
+# po_defeat_minibosses stayed empty), and the phase was over in the moment everybody alive
+# stood at the maze's end. Two doors stand from its first moment on.
+#
+# The chest in the middle is behind one of them. That its four plates have to be stepped on
+# in the right order is what players of the time wrote; the run shows only that a wrong one
+# does nothing. Ours: the first plate is always the same, the others follow in an order that
+# is new each time, a wrong one begins the row again, and the doors open to position 1.
 
-raid_epiphany_objective po_defeat_minibosses
-sequence s_first_lock_opened
-sequence s_door_opened
-static_array<player_monitor, 4> pm_plate
-player_monitor pm_chamber_end
 object no_secret_door
 object no_chest_door_a
-encounter_handle raid_epiphany_chamber
+static_array<player_monitor, 4> pm_plate
+static_array<hop_on, 4> ho_hidden_chest_rumble
+encounter_handle raid_epiphany_traps
+player_monitor pm_chamber_end
+sequence s_first_lock_opened
+sequence s_door_opened
 
 script init(): pass
 
 script complete(): pass
 
 script main():
-    po_defeat_minibosses.announce()
-    raid_epiphany_chamber.begin()
-    sleep_until(raid_epiphany_chamber.cleared())
-    s_first_lock_opened.start()
-    for plate in pm_plate:
-        sleep_until(plate.test_any_inside())
-    s_door_opened.start()
-    no_chest_door_a.create()
     no_secret_door.create()
-    sleep_until(pm_chamber_end.test_any_inside())
-    po_defeat_minibosses.finish()
+    no_chest_door_a.create()
+    sc_hidden_chest.wake()
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pm_chamber_end.test_all_inside() or raid_epiphany_traps.entered(), 0.25)
+    sc_hidden_chest.kill()
+
+script sc_hidden_chest():
+    order = [0, 1, 2, 3]
+    for i in range(1, 3):
+        j = mathlib.random_int_inclusive(i, 3)
+        kept = order[i]
+        order[i] = order[j]
+        order[j] = kept
+    held = [false, false, false, false]
+    at = 0
+    while at < 4:
+        sleep(0.5)
+        for i in range(0, 4):
+            inside = pm_plate[i].test_any_inside()
+            if inside and not held[i]:
+                if i == order[at]:
+                    ho_hidden_chest_rumble[at].set_all_players()
+                    if at == 0:
+                        s_first_lock_opened.start()
+                    at = at + 1
+                else:
+                    at = 0
+            held[i] = inside
+            if at == 4:
+                break
+    s_door_opened.start()
+    no_secret_door.set_device_position(1)
+    no_chest_door_a.set_device_position(1)
+    sleep(2)
+    for rumble in ho_hidden_chest_rumble:
+        rumble.clear_filter()

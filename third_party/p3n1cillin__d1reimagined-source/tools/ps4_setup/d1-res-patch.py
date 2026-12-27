@@ -69,7 +69,7 @@ def block(w, h, pool_mb=None, arena_mb=None):
         rows.append(f'      <!-- memory arena 2, {arena_mb} MB -->')
         rows.append(line(0xB45A2, bytes.fromhex('B8') + struct.pack('<I', arena_mb << 20), f'mov eax, {arena_mb << 20:#x}'))
     return (f'  <Metadata Name="D1 56578: render at {w}x{h} (synthetic, experimental)"\n'
-            '            isEnabled="true" AppVer="01.00" AppElf="eboot.bin" Author="d1reimagined" PatchVer="1.0">\n'
+            '            isEnabled="true" AppVer="01.00" AppElf="eboot.bin" Author="Project Tiger" PatchVer="1.0">\n'
             '    <PatchList>\n' + '\n'.join(rows) + '\n    </PatchList>\n  </Metadata>\n')
 
 

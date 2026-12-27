@@ -13,6 +13,9 @@
 act_venus_m02_southern_tides_goto_area_nav ch2m2_enter_bubble
 act_venus_m02_southern_tides_objective_nav ch2m2_collect_loot
 location headlands
+encounter_handle enc_southern_tides_m02
+encounter_handle bundle_22859cf8
+encounter_handle bundle_7e8804eb  # recorded sequences
 
 script init(): pass
 
@@ -22,11 +25,31 @@ def user_import():
     ch2m2_enter_bubble.bind_area(headlands)
 
 script main():
+    bundle_22859cf8.open_recorded_1()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     ch2m2_enter_bubble.announce()
-    sleep_until(ch2m2_enter_bubble.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(ch2m2_enter_bubble.reached() or enc_southern_tides_m02.entered())
     ch2m2_enter_bubble.finish()
     ch2m2_collect_loot.announce()
     sleep(10)  # open value: ours, nothing observed says what completes the loot objective
     ch2m2_collect_loot.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(ch2m2_enter_bubble.seq_is_up())
+    sleep(0.8)
+    bundle_7e8804eb.seq_vn02_010_s010.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(ch2m2_enter_bubble.seq_is_done())
+    bundle_7e8804eb.seq_vn02_010_s015.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(ch2m2_collect_loot.seq_is_done())
+    bundle_7e8804eb.seq_vn02_010_s024.cue_start()
+# end of recorded sequences

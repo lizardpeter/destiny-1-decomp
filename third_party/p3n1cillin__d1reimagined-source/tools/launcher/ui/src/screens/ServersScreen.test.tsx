@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -8,7 +8,7 @@ import { ServersScreen } from "./ServersScreen";
 
 afterEach(cleanup);
 
-const saved: ServersState = { servers: "hosted", thisPcWhy: "", keySaved: true, guardian: "Ada_1", renameWhy: "", notice: "", error: "" };
+const saved: ServersState = { servers: "hosted", thisPcWhy: "", keySaved: true, guardian: "Ada_1", renameWhy: "", resetWhy: "", notice: "", error: "" };
 const none = () => undefined;
 const nav = { servers: true, onTab: none, onBack: none, onOther: none };
 const box = () => screen.getByLabelText<HTMLInputElement>("Guardian name");
@@ -115,11 +115,9 @@ describe("ServersScreen", () => {
     expect(document.activeElement).toBe(button("Back"));  // an answer that is not about the key leaves the focus alone
   });
 
-  it("starts over on This PC only, and only after Are you sure", () => {
+  it("starts the chosen Guardian over, and only after Are you sure", () => {
     const onAction = vi.fn();
-    const { rerender } = render(<ServersScreen state={saved} onAction={onAction} nav={nav} />);
-    expect(screen.queryByRole("button", { name: /Start over/ })).toBeNull();  // Our servers
-    rerender(<ServersScreen state={{ ...saved, servers: "local" }} onAction={onAction} nav={nav} />);
+    const { rerender } = render(<ServersScreen state={{ ...saved, servers: "local" }} onAction={onAction} nav={nav} />);
     fireEvent.click(button("Start over on This PC..."));
     expect(screen.getByRole("alertdialog").textContent).toMatch(/Nothing is deleted/);
     expect(document.activeElement).toBe(button("Keep my Guardian"));  // Enter keeps it
@@ -127,8 +125,25 @@ describe("ServersScreen", () => {
     expect([screen.queryByRole("alertdialog"), onAction.mock.calls.length]).toEqual([null, 0]);
     fireEvent.click(button("Start over on This PC..."));
     fireEvent.click(button("Start over"));
-    expect(onAction.mock.calls).toEqual([[{ type: "settings/start-over", payload: { confirmed: true } }]]);
     expect(screen.queryByRole("alertdialog")).toBeNull();
+    fireEvent.click(screen.getByLabelText("My Guardian on the Test server"));
+    fireEvent.click(button("Start over on the Test server..."));
+    expect(screen.getByRole("alertdialog").textContent).toMatch(/on the Test server start again.*An operator can undo/);
+    expect(document.activeElement).toBe(button("Keep my Guardian"));
+    fireEvent.click(button("Start over"));
+    rerender(<ServersScreen state={{ ...saved, error: "A game of yours is still connected." }} onAction={onAction} nav={nav} />);
+    expect(status()).toBe("A game of yours is still connected.");
+    fireEvent.click(screen.getByLabelText("My Guardian on Our servers"));
+    fireEvent.click(button("Start over on Our servers..."));
+    fireEvent.click(button("Start over"));
+    expect(onAction.mock.calls).toEqual(["this-pc", "test", "ours"].map((server) => [{ type: "settings/start-over", payload: { confirmed: true, server } }]));
+  });
+
+  it("offers the Test server only with a key, and nothing while a game runs", () => {
+    const { rerender } = render(<ServersScreen state={{ ...saved, keySaved: false, thisPcWhy: "This PC needs Windows." }} onAction={none} nav={nav} />);
+    expect([screen.queryByLabelText("My Guardian on the Test server"), screen.queryByLabelText("My Guardian on This PC")]).toEqual([null, null]);
+    rerender(<ServersScreen state={{ ...saved, resetWhy: "Close the game first." }} onAction={none} nav={nav} />);
+    expect([button("Start over on Our servers...").disabled, screen.getByText("Close the game first.") !== null]).toEqual([true, true]);
   });
 
   it("is a tab only where the install can choose its servers", () => {

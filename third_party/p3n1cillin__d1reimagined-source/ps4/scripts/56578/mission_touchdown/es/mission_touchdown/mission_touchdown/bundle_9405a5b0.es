@@ -5,9 +5,9 @@
 #
 # The caves: the encounter of phase_touchdown_infiltrate_shroud, in the bundle 0x9405a5b0 (no name
 # found for it). Written (the 56578 reference notes' values and order): the cave and hall squads
-# that come at the shroud trigger, with their tasks, and the two lures with their triggers. Not
-# written: the Taken effect, the other cave, exterior and hall squads, the monitors. Authored from
-# the row names.
+# that come at the shroud trigger, with their tasks, the two lures with their triggers, the lures'
+# devices and the six bridges. Not written: the Taken effect, the other cave, exterior and hall
+# squads, the monitors. Authored from the row names.
 
 @activity_bundle(0x9405a5b0)
 bool placed_cave2_h1_squad = false
@@ -17,6 +17,14 @@ squad cave2_h1_squad
 squad hall1_h1_squad
 object hall_lure
 object chasm_lure
+device bridge00_device
+device bridge01_device
+device bridge02_device
+device bridge03_device
+device bridge04_device
+device bridge05_device
+device hall_lure_device
+device chasm_lure_device
 player_trigger shroud_trigger
 player_trigger hall_kickoff_trigger
 player_trigger hall_fallback_trigger
@@ -68,8 +76,13 @@ def thinned(sq, size, n):
 # The cave and hall squads wait for the shroud trigger, each with its task, and the lures stand while the party crosses the hall (lanes of beats, see
 # beats.mjs; the 56578 reference notes' values).
 def place_caves():
+    bridge00_device.set_device_position(1)
+    bridge01_device.set_device_position(1)
+    bridge02_device.set_device_position(1)
+    bridge03_device.set_device_position(1)
+    bridge04_device.set_device_position(1)
+    bridge05_device.set_device_position(1)
     cave2_h1_squad.set_objective(infiltrate_objective)
-    hall1_h1_squad.set_objective(infiltrate_objective)
     lane_shroud.wake()
     lane_lures.wake()
 
@@ -79,18 +92,18 @@ script lane_shroud():
     cave2_h1_squad.set_task("0x88697CA4")
     cave2_h1_squad.place()
     placed_cave2_h1_squad = true
-    hall1_h1_squad.set_task("0xC73B9F5D")
-    hall1_h1_squad.place()
     placed_hall1_h1_squad = true
 
 script lane_lures():
     hall_lure.create()
     hall_kickoff_trigger.reset()
     sleep_until(hall_kickoff_trigger.is_triggered())
+    hall_lure_device.set_device_position(1)
     chasm_lure.create()
     sleep(2)
     hall_lure.delete_object()
     hall_fallback_trigger.reset()
     sleep_until(hall_fallback_trigger.is_triggered())
+    chasm_lure_device.set_device_position(1)
     sleep(4)
     chasm_lure.delete_object()

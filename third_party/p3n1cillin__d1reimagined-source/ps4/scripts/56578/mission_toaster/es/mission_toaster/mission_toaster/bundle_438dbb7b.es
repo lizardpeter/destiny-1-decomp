@@ -127,6 +127,115 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_toaster: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending():
+            if idle_after([guard01_squad, minion_hive01_squad, minion_hive02_squad, minion_hive03_squad, anchor_hive01_squad, guard02_squad, officer01_squad, officer02_squad, guard03_squad, minion_hive04_squad, minion_hive05_squad, minion_hive06_squad, anchor_hive02_squad], []) > 0:
+                cw_0.give_up("guard01_squad", guard01_squad, true)
+                cw_1.give_up("minion_hive01_squad", minion_hive01_squad, true)
+                cw_2.give_up("minion_hive02_squad", minion_hive02_squad, true)
+                cw_3.give_up("minion_hive03_squad", minion_hive03_squad, true)
+                cw_4.give_up("anchor_hive01_squad", anchor_hive01_squad, true)
+                cw_5.give_up("guard02_squad", guard02_squad, false)
+                cw_6.give_up("officer01_squad", officer01_squad, true)
+                cw_7.give_up("officer02_squad", officer02_squad, true)
+                cw_8.give_up("guard03_squad", guard03_squad, false)
+                cw_9.give_up("minion_hive04_squad", minion_hive04_squad, true)
+                cw_10.give_up("minion_hive05_squad", minion_hive05_squad, true)
+                cw_11.give_up("minion_hive06_squad", minion_hive06_squad, true)
+                cw_12.give_up("anchor_hive02_squad", anchor_hive02_squad, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == guard01_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == minion_hive01_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == minion_hive02_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == minion_hive03_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == anchor_hive01_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == officer01_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == officer02_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == minion_hive04_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == minion_hive05_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == minion_hive06_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == anchor_hive02_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == guard01_squad:
+        return cw_0.still_for()
+    if sq == minion_hive01_squad:
+        return cw_1.still_for()
+    if sq == minion_hive02_squad:
+        return cw_2.still_for()
+    if sq == minion_hive03_squad:
+        return cw_3.still_for()
+    if sq == anchor_hive01_squad:
+        return cw_4.still_for()
+    if sq == guard02_squad:
+        return cw_5.still_for()
+    if sq == officer01_squad:
+        return cw_6.still_for()
+    if sq == officer02_squad:
+        return cw_7.still_for()
+    if sq == guard03_squad:
+        return cw_8.still_for()
+    if sq == minion_hive04_squad:
+        return cw_9.still_for()
+    if sq == minion_hive05_squad:
+        return cw_10.still_for()
+    if sq == minion_hive06_squad:
+        return cw_11.still_for()
+    if sq == anchor_hive02_squad:
+        return cw_12.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -182,8 +291,8 @@ def begin_hold():
 # The squads in the four steps one run of the live capture shows them change; the placement and the wait between steps are ours, the order is capture.
 script sc_hold():
     place_squads([guard01_squad, minion_hive01_squad, minion_hive02_squad, minion_hive03_squad, anchor_hive01_squad], [])
+    place_group([guard02_squad])
     sleep_until(squads_dead([guard01_squad, minion_hive01_squad, minion_hive02_squad, minion_hive03_squad, anchor_hive01_squad], []))
-    place_squads([guard02_squad], [])
     sleep_until(squads_dead([guard02_squad], []))
     place_squads([officer01_squad, officer02_squad, guard03_squad], [])
     sleep_until(squads_dead([officer01_squad, officer02_squad, guard03_squad], []))

@@ -12,6 +12,7 @@ object bay_entrance_door_object
 object bay_exit_door_object
 object depot_entrance_door_object
 encounter_handle bundle_9f24395b
+encounter_handle strike_vampire  # recorded sequences
 
 script init(): pass
 
@@ -29,3 +30,10 @@ script main():
     sleep_until(bay_trigger_volume_objective.reached())
     bay_trigger_volume_objective.finish()
     sleep_until(bundle_9f24395b.bay_cleared())
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(bay_trigger_volume_objective.seq_is_done())
+    strike_vampire.mns02_100_90.cue_start()
+# end of recorded sequences

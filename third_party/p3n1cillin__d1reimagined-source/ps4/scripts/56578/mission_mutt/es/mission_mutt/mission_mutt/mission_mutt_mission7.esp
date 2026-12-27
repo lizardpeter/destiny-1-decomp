@@ -12,7 +12,9 @@
 
 mission_mutt_objective_nav mutt_tomb_press_button_objective
 mission_mutt_objective mutt_tomb_pick_up_axe_objective
+nav_point mutt_tomb_pick_up_axe_nav_point
 mission_mutt_objective mutt_tomb_boss_generic_objective
+nav_point mutt_tomb_boss_nav_point
 encounter_handle bundle_eff29b22
 
 script init(): pass
@@ -24,10 +26,14 @@ script main():
     sleep(10)  # open value: ours, nothing observed says what completes the button
     mutt_tomb_press_button_objective.finish()
     mutt_tomb_pick_up_axe_objective.announce()
+    mutt_tomb_pick_up_axe_objective._player_objective.nav_point_activate(mutt_tomb_pick_up_axe_nav_point)  # waypoint: by analogy (ours)
     bundle_eff29b22.arm_axes()
     sleep(10)  # open value: ours, nothing observed says what completes the pick-up of the axe
+    mutt_tomb_pick_up_axe_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     mutt_tomb_pick_up_axe_objective.finish()
     mutt_tomb_boss_generic_objective.announce()
+    mutt_tomb_boss_generic_objective._player_objective.nav_point_activate(mutt_tomb_boss_nav_point)  # waypoint: by analogy (ours)
     bundle_eff29b22.begin_boss()
     sleep_until(bundle_eff29b22.boss_cleared())
+    mutt_tomb_boss_generic_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     mutt_tomb_boss_generic_objective.finish()

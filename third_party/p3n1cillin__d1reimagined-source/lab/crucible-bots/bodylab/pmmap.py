@@ -12,8 +12,7 @@ every copy whose first u16 is the launched game type and whose second is a Cruci
 common map. No address is kept: the copies are found by value each launch.
 
 CLI (py job): pmmap.py MODE_HASH -> prints the chosen map."""
-import collections, ctypes, os, sys
-from ctypes import wintypes as wt
+import collections, os, sys
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); MOD = os.path.dirname(HERE)
 TSV = os.path.join(MOD, 'content', 'generated', 'worlds', 'activities.tsv')     # the mod's generated table, if any
@@ -34,15 +33,9 @@ def table():
     return out
 
 
-class _MBI(ctypes.Structure):
-    _fields_ = [('BaseAddress', ctypes.c_void_p), ('AllocationBase', ctypes.c_void_p), ('AllocationProtect', wt.DWORD),
-                ('PartitionId', wt.WORD), ('RegionSize', ctypes.c_size_t), ('State', wt.DWORD), ('Protect', wt.DWORD),
-                ('Type', wt.DWORD)]
-
-
-def chosen_map(proc_handle, mode_index, maps):
+def chosen_map(p, mode_index, maps):
     """(map index or None, Counter of what the copies say). maps: the Crucible map indices."""
-    votes = lobby(proc_handle, [mode_index], maps).get(mode_index, collections.Counter())
+    votes = lobby(p, [mode_index], maps).get(mode_index, collections.Counter())
     return clear(votes), votes
 
 
@@ -54,13 +47,9 @@ def clear(votes):
     return top[0][0]
 
 
-def lobby(proc_handle, modes, maps, regions=None):
+def lobby(p, modes, maps, regions=None):
     """{game type index: Counter(map index)} for every u16 pair {game type, map} in guest memory. At launch the lobby's
     copies are released (14 Dec 09:53: one copy of Asylum left), so this is read while the lobby is open."""
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.VirtualQueryEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.POINTER(_MBI), ctypes.c_size_t]
-    k32.VirtualQueryEx.restype = ctypes.c_size_t
-    k32.ReadProcessMemory.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
     allowed = np.array(sorted(maps), dtype=np.uint16)
     wanted = np.array(sorted(modes), dtype=np.uint16)
     votes = collections.defaultdict(collections.Counter)
@@ -74,21 +63,17 @@ def lobby(proc_handle, modes, maps, regions=None):
             for b_, n_ in regions:
                 yield b_, n_
             return
-        addr, mbi = LO, _MBI()
-        while addr < HI and k32.VirtualQueryEx(proc_handle, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
-            b_, n_ = mbi.BaseAddress or 0, mbi.RegionSize
-            if mbi.State == 0x1000 and (mbi.Protect & 0xEE) and not (mbi.Protect & 0x100):
-                yield b_, n_
-            addr = b_ + n_
+        for r_ in p.regions(LO, HI):
+            yield r_.start, r_.size
     found_regions = set()
     for base, size in _regions():
         if True:
             off = 0
             while off < size:
                 n = min(CHUNK, size - off)
-                buf = ctypes.create_string_buffer(n); got = ctypes.c_size_t()
-                if k32.ReadProcessMemory(proc_handle, ctypes.c_void_p(base + off), buf, n, ctypes.byref(got)) and got.value > 4:
-                    a = np.frombuffer(buf.raw[:got.value // 2 * 2], dtype=np.uint16)
+                got = p.some(base + off, n)
+                if len(got) > 8:
+                    a = np.frombuffer(got[:len(got) // 2 * 2], dtype=np.uint16)
                     idx = np.nonzero(np.isin(a[:-3], wanted))[0]
                     # the lobby's copies sit on a 4-byte boundary and are followed by a small u32 or -1 (14 Dec 11:35,
                     # pmmapdbg.py): content that happens to hold the same pair is not (it diluted the vote at 11:33)
@@ -135,20 +120,18 @@ def read_copy(words, wanted, allowed):
     return words[0], words[1], pairs
 
 
-def reread(proc_handle, modes, maps):
+def reread(p, modes, maps):
     """14 Dec 17:45: the same vote as lobby(), from only the copies the last lobby() scan found (a few bytes each,
     milliseconds instead of ~10 s), so a map changed just before the launch is seen in time (14:27: you switched to
     Rusted Lands and launched inside the 15 s between two full scans; the host took the old choice, The Anomaly).
     A copy whose bytes no longer look like a lobby pair is skipped; the next full scan finds the new ones."""
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.ReadProcessMemory.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
     allowed, wanted = set(maps), set(modes)
     votes = collections.defaultdict(collections.Counter)
     for at in LAST_ADDRS:
-        buf = ctypes.create_string_buffer(40); got = ctypes.c_size_t()
-        if not k32.ReadProcessMemory(proc_handle, ctypes.c_void_p(at), buf, 40, ctypes.byref(got)) or got.value < 40:
+        buf = p.some(at, 40)
+        if len(buf) < 40:
             continue
-        got_ = read_copy([int(x) for x in np.frombuffer(buf.raw, dtype=np.uint16)], wanted, allowed)
+        got_ = read_copy([int(x) for x in np.frombuffer(buf, dtype=np.uint16)], wanted, allowed)
         if got_ is None:
             continue
         md, m, pairs = got_
@@ -163,41 +146,25 @@ LAST_ADDRS = []                                  # 17:45: where the last lobby()
 LAST_REGIONS = []                                # 20:30: the memory regions the last FULL scan found copies in
 
 
-def option_table(proc_handle):
+def option_table(p):
     """The Private Match option value lists, in content order: option N of a lobby setting is list N (14 Dec 12:15,
     optlists.py: Skirmish's (4,1) = list 4 [2500, 5000, ...] index 1 = 5000 and (0x11,2) = list 17 [300, ...] index 2 = 600 s;
     Control's (1,4) = list 1 index 4 = 20000 and (0x12,3) = 720 s, all as the lobby showed them). A list is tag
     0x80800184, u32 count, element tag 0x808012A5, 48-byte elements with the value as f32 first. The table is the
     longest run of such lists that follow each other closely; found by structure each time, no address kept."""
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.VirtualQueryEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.POINTER(_MBI), ctypes.c_size_t]
-    k32.VirtualQueryEx.restype = ctypes.c_size_t
-    k32.ReadProcessMemory.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
     import struct
     tag, el = struct.pack('<I', 0x80800184), struct.pack('<I', 0x808012A5)
     lists = []                                   # (address, values)
-    addr, mbi = LO, _MBI()
-    while addr < HI and k32.VirtualQueryEx(proc_handle, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
-        base, size = mbi.BaseAddress or 0, mbi.RegionSize
-        if mbi.State == 0x1000 and (mbi.Protect & 0xEE) and not (mbi.Protect & 0x100):
-            off = 0
-            while off < size:
-                n = min(CHUNK, size - off)
-                buf = ctypes.create_string_buffer(n); got = ctypes.c_size_t()
-                if k32.ReadProcessMemory(proc_handle, ctypes.c_void_p(base + off), buf, n, ctypes.byref(got)) and got.value:
-                    d = buf.raw[:got.value]
-                    i = 0
-                    while True:
-                        i = d.find(tag, i)
-                        if i < 0:
-                            break
-                        if d[i + 12:i + 16] == el:
-                            c = struct.unpack_from('<I', d, i + 4)[0]
-                            if 0 < c < 64 and i + 20 + 48 * c <= len(d):
-                                lists.append((base + off + i, [struct.unpack_from('<f', d, i + 20 + 48 * j)[0] for j in range(c)]))
-                        i += 4
-                off += CHUNK
-        addr = base + size
+    for base, size, _ in p.regions(LO, HI):
+        for off in range(0, size, CHUNK):
+            d = p.some(base + off, min(CHUNK, size - off))
+            i = d.find(tag)
+            while i >= 0:
+                if d[i + 12:i + 16] == el:
+                    c = struct.unpack_from('<I', d, i + 4)[0]
+                    if 0 < c < 64 and i + 20 + 48 * c <= len(d):
+                        lists.append((base + off + i, [struct.unpack_from('<f', d, i + 20 + 48 * j)[0] for j in range(c)]))
+                i = d.find(tag, i + 4)
     runs, cur = [], []
     for a_, v in lists:
         if cur and a_ - cur[-1][0] > 0x400:
@@ -228,12 +195,12 @@ def main():
     h = int(sys.argv[1], 0)
     mode = next((i for i, r in t.items() if r[0] == h), None)
     maps = [i for i, r in t.items() if r[2].startswith('pvp_')]
-    m, votes = chosen_map(g.p.h, mode, maps)
+    m, votes = chosen_map(g.p, mode, maps)
     print(f'game type {mode} ({t[mode][1] if mode in t else "?"}): map {m} ({t[m][1] + " / " + t[m][2] if m in t else "-"}); '
           f'copies {dict(votes)}')
     pairs = LAST_OPTIONS.get((mode, m))
     if pairs:
-        opt = option_table(g.p.h)
+        opt = option_table(g.p)
         print(f'options {pairs}; option table {len(opt)} lists; score/time {limits(pairs, opt)}')
 
 

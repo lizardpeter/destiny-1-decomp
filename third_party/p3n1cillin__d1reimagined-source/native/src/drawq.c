@@ -96,7 +96,8 @@ void* dq_put(DrawQ* q, u32 kind, u32 bytes) {
     if (q->put - q->sent >= DQ_STEP) dq_send(q);
     u64 n = (sizeof(DqMsg) + bytes + 15) & ~15ull, left = q->size - (q->put & (q->size - 1));
     u64 need = n <= left ? n : left + n;  // a message is in one piece: the end of the buffer is skipped when it is too small
-    if (q->put + need - q->seen > q->size) {
+    // the count seen last may be old: read it again before deciding the queue is full
+    if (q->put + need - q->seen > q->size && q->put + need - (q->seen = atomic_load(&q->done)) > q->size) {
         // full: once waiting, wait for half of it, not for one message
         u64 until = q->put + need - q->size, half = q->put - q->size / 2;
         q->waits++;

@@ -8,6 +8,7 @@
 # squads with a wizard) is not written.
 
 player_objective pobj_midboss_fallen
+nav_point nav_midboss
 encounter_handle enc_oath_bunker
 
 script init(): pass
@@ -24,6 +25,8 @@ def done(o):
 
 script main():
     show(pobj_midboss_fallen)
+    pobj_midboss_fallen.nav_point_activate(nav_midboss)  # waypoint: by analogy (ours)
     enc_oath_bunker.begin_midboss()
     sleep_until(enc_oath_bunker.midboss_cleared())
+    pobj_midboss_fallen.nav_point_clear()  # waypoint: by analogy (ours)
     done(pobj_midboss_fallen)

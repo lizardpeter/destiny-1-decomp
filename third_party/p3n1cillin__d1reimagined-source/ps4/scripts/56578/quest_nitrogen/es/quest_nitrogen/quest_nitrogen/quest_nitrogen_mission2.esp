@@ -15,6 +15,7 @@
 # usage, unverified).
 
 quest_nitrogen_objective nitrogen_main_lower_garden_objective
+nav_point ap
 encounter_handle bundle_1e92ac86
 
 script init(): pass
@@ -24,9 +25,11 @@ script complete():
 
 script main():
     nitrogen_main_lower_garden_objective.announce()
+    nitrogen_main_lower_garden_objective._player_objective.nav_point_activate(ap)  # waypoint: the live capture's
     bundle_1e92ac86.open_doors()  # stand-in (ours): opened when the area's objective starts
     bundle_1e92ac86.begin_garden()
     sleep_until(bundle_1e92ac86.garden_cleared())
+    nitrogen_main_lower_garden_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     nitrogen_main_lower_garden_objective.finish()
     sleep(3)  # open value: ours
     set_activity_complete()

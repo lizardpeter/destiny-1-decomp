@@ -183,6 +183,157 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("quest_paper: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_20.pending():
+            if idle_after([_sq_front_back_fodder, _sq_front_central_fodder, _sq_front_pit_fodder, _sq_front_side_heavy_fodder, _sq_front_punish_minotaur, _sq_main_early_hobgoblin_snipers, _sq_main_hobgoblin_sniper_left, _sq_main_early_stair_base_phalanx, _sq_main_front_pit_phalanx, _sq_main_goblin_assault_left, _sq_main_goblin_assault_right, _sq_main_goblin_core, _sq_main_minotaur_core, _sq_main_center_centurion, _sq_main_side_psions, _sq_main_disciple_fodder_left, _sq_main_disciple_fodder_right, _sq_main_disciple[0], _sq_main_disciple[1], _sq_main_punish_goblins, _sq_main_punish_upstairs_hobgoblins], []) > 0:
+                cw_0.give_up("_sq_front_back_fodder", _sq_front_back_fodder, true)
+                cw_1.give_up("_sq_front_central_fodder", _sq_front_central_fodder, true)
+                cw_2.give_up("_sq_front_pit_fodder", _sq_front_pit_fodder, true)
+                cw_3.give_up("_sq_front_side_heavy_fodder", _sq_front_side_heavy_fodder, true)
+                cw_4.give_up("_sq_front_punish_minotaur", _sq_front_punish_minotaur, true)
+                cw_5.give_up("_sq_main_early_hobgoblin_snipers", _sq_main_early_hobgoblin_snipers, true)
+                cw_6.give_up("_sq_main_hobgoblin_sniper_left", _sq_main_hobgoblin_sniper_left, true)
+                cw_7.give_up("_sq_main_early_stair_base_phalanx", _sq_main_early_stair_base_phalanx, true)
+                cw_8.give_up("_sq_main_front_pit_phalanx", _sq_main_front_pit_phalanx, true)
+                cw_9.give_up("_sq_main_goblin_assault_left", _sq_main_goblin_assault_left, true)
+                cw_10.give_up("_sq_main_goblin_assault_right", _sq_main_goblin_assault_right, true)
+                cw_11.give_up("_sq_main_goblin_core", _sq_main_goblin_core, true)
+                cw_12.give_up("_sq_main_minotaur_core", _sq_main_minotaur_core, true)
+                cw_13.give_up("_sq_main_center_centurion", _sq_main_center_centurion, false)
+                cw_14.give_up("_sq_main_side_psions", _sq_main_side_psions, true)
+                cw_15.give_up("_sq_main_disciple_fodder_left", _sq_main_disciple_fodder_left, true)
+                cw_16.give_up("_sq_main_disciple_fodder_right", _sq_main_disciple_fodder_right, true)
+                cw_17.give_up("_sq_main_disciple[0]", _sq_main_disciple[0], true)
+                cw_18.give_up("_sq_main_disciple[1]", _sq_main_disciple[1], true)
+                cw_19.give_up("_sq_main_punish_goblins", _sq_main_punish_goblins, true)
+                cw_20.give_up("_sq_main_punish_upstairs_hobgoblins", _sq_main_punish_upstairs_hobgoblins, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == _sq_front_back_fodder:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_front_central_fodder:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_front_pit_fodder:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_front_side_heavy_fodder:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_front_punish_minotaur:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_early_hobgoblin_snipers:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_hobgoblin_sniper_left:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_early_stair_base_phalanx:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_front_pit_phalanx:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_goblin_assault_left:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_goblin_assault_right:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_goblin_core:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_minotaur_core:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_side_psions:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_disciple_fodder_left:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_disciple_fodder_right:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_disciple[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_disciple[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_punish_goblins:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == _sq_main_punish_upstairs_hobgoblins:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == _sq_front_back_fodder:
+        return cw_0.still_for()
+    if sq == _sq_front_central_fodder:
+        return cw_1.still_for()
+    if sq == _sq_front_pit_fodder:
+        return cw_2.still_for()
+    if sq == _sq_front_side_heavy_fodder:
+        return cw_3.still_for()
+    if sq == _sq_front_punish_minotaur:
+        return cw_4.still_for()
+    if sq == _sq_main_early_hobgoblin_snipers:
+        return cw_5.still_for()
+    if sq == _sq_main_hobgoblin_sniper_left:
+        return cw_6.still_for()
+    if sq == _sq_main_early_stair_base_phalanx:
+        return cw_7.still_for()
+    if sq == _sq_main_front_pit_phalanx:
+        return cw_8.still_for()
+    if sq == _sq_main_goblin_assault_left:
+        return cw_9.still_for()
+    if sq == _sq_main_goblin_assault_right:
+        return cw_10.still_for()
+    if sq == _sq_main_goblin_core:
+        return cw_11.still_for()
+    if sq == _sq_main_minotaur_core:
+        return cw_12.still_for()
+    if sq == _sq_main_center_centurion:
+        return cw_13.still_for()
+    if sq == _sq_main_side_psions:
+        return cw_14.still_for()
+    if sq == _sq_main_disciple_fodder_left:
+        return cw_15.still_for()
+    if sq == _sq_main_disciple_fodder_right:
+        return cw_16.still_for()
+    if sq == _sq_main_disciple[0]:
+        return cw_17.still_for()
+    if sq == _sq_main_disciple[1]:
+        return cw_18.still_for()
+    if sq == _sq_main_punish_goblins:
+        return cw_19.still_for()
+    if sq == _sq_main_punish_upstairs_hobgoblins:
+        return cw_20.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -251,8 +402,9 @@ def begin_main():
 script sc_main():
     place_squads([_sq_dropship_squad_1, _sq_dropship_squad_2], [])
     place_squads([_sq_main_early_hobgoblin_snipers, _sq_main_hobgoblin_sniper_left, _sq_main_early_stair_base_phalanx, _sq_main_front_pit_phalanx], [])
+    place_group([_sq_main_goblin_core, _sq_main_minotaur_core])
     sleep_until(squads_dead([_sq_main_early_hobgoblin_snipers, _sq_main_hobgoblin_sniper_left, _sq_main_early_stair_base_phalanx, _sq_main_front_pit_phalanx], []))
-    place_squads([_sq_main_goblin_assault_left, _sq_main_goblin_assault_right, _sq_main_goblin_core, _sq_main_minotaur_core, _sq_main_center_centurion, _sq_main_side_psions], [])
+    place_group([_sq_main_goblin_assault_left, _sq_main_goblin_assault_right, _sq_main_center_centurion, _sq_main_side_psions])
     sleep_until(squads_dead([_sq_main_goblin_assault_left, _sq_main_goblin_assault_right, _sq_main_goblin_core, _sq_main_minotaur_core, _sq_main_center_centurion, _sq_main_side_psions], []))
     place_squads([_sq_main_disciple_fodder_left, _sq_main_disciple_fodder_right], [_sq_main_disciple])
     sleep_until(squads_dead([_sq_main_disciple_fodder_left, _sq_main_disciple_fodder_right], [_sq_main_disciple]))

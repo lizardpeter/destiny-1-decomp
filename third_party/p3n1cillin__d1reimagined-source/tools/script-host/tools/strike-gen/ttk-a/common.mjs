@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
+import { flagDecls, flagStartup } from "../player_flags.mjs";
 import { bundleKit, className, finalSquads, hasMembers, registerWorld, slotMode, NAMED_TARGETS, waitClass, waitedSquads } from "../carry.mjs";
 import { fnv1 } from "../h.mjs";
-import { HDR, OUT, loadWorld, write, wrapComment, HELPERS, WAIT_FALL } from "./lib.mjs";
+import { clearMarkers, mark } from "../markers.mjs";
+import { Bundle, HDR, OUT, loadWorld, write, wrapComment, HELPERS, WAIT_FALL } from "./lib.mjs";
 const BS = String.fromCharCode(92);
 
 // The three objective classes are written when the script ends: a class is written only if a phase uses it, and an
@@ -162,16 +164,16 @@ ${phases.map(([row, region]) => `@phase("${row}", ${rg(region)})`).join("\n")}
 
 ${phases.map(([row], i) => `${W}_mission${i + 1} ${row}`).join("\n")}
 
-@startup()
+${flagDecls(W)}@startup()
 script ss_${W}():
     print("script startup")
-    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+${flagStartup(W)}    c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
 `;
   write(`${dir}/${W}.es`, body);
 }
 export function mission(W, n, total, row, comment, decls, body, extra = "", end = false) {
   decls = useClasses(W, row, decls);
-  phaseTexts.set(W, [...(phaseTexts.get(W) ?? []), { n, body }]);
+  phaseTexts.set(W, [...(phaseTexts.get(W) ?? []), { n, row, body }]);
   write(`${OUT}/${W}/es/${W}/${W}/${W}_mission${n}.esp`, HDR + `#
 # es${BS}${W}${BS}${W}${BS}${W}_mission${n}.esp
 #
@@ -184,7 +186,19 @@ ${end ? `script complete():
     c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # convention from the #506 scripts, unverified` : "script complete(): pass"}
 ${extra}
 ${body.trim()}
-`);
+`, (t) => mark(W, row, t, names(W)));
+}
+// Device rows (type 22: doors, bridges, barriers): one def per order, { def name: [[row, position], ...] }. The positions are
+// the live capture's; they are sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1.
+export const deviceOrders = (ops) => Object.entries(ops)
+  .map(([name, list]) => `def ${name}():\n${list.map(([row, position]) => `    ${row}.set_device_position(${position})`).join("\n")}\n`)
+  .join("\n");
+// A bundle that holds only doors for a strike gets an encounter of its own (ops as deviceOrders takes them).
+export function doorEncounter(W, file, hex, comment, ops) {
+  const B = new Bundle(loadWorld(W), Number(hex));
+  for (const list of Object.values(ops)) for (const [row] of list) B.one(row);
+  const positions = "Device rows (type 22); the positions and their order are one run of the live capture's.";
+  encounter(W, file, hex, `${comment} ${positions}`, B.decls(), deviceOrders(ops));
 }
 const pending = []; // the encounters, written when the script ends (their last kill wait is known once every phase is)
 const phaseTexts = new Map(); // world -> [{ n, body }]
@@ -192,6 +206,7 @@ export function encounter(W, file, bundleExpr, comment, decls, body, { waitFall 
   pending.push({ W, file, bundleExpr, comment, decls, body, waitFall });
 }
 process.on("exit", () => {
+  for (const [W, list] of phaseTexts) clearMarkers(W, list.map(({ n, row }) => ({ phase: row, file: `${OUT}/${W}/es/${W}/${W}/${W}_mission${n}.esp` })), names(W));
   const byWorld = new Map();
   for (const e of pending) byWorld.set(e.W, [...(byWorld.get(e.W) ?? []), e]);
   for (const [W, list] of byWorld) {

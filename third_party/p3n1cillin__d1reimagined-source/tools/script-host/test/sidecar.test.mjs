@@ -6,6 +6,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -33,6 +35,32 @@ describe("sidecar process", { skip }, () => {
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim().split("\n").map((l) => JSON.parse(l));
   };
+
+  it("D1_SCRIPTS_MOD runs a mod's scripts for its world, and the normal ones when it is missing or broken", () => {
+    const mod = mkdtempSync(join(tmpdir(), "d1-mod-"));
+    try {
+      const es = join(mod, "missions", "test_cine", "es");
+      mkdirSync(join(mod, "missions", "test_cine"), { recursive: true });
+      cpSync(join(dir.dir, "es"), es, { recursive: true });
+      const hello = (folder) =>
+        run([{ activity: "test_cine", build: "56578", proto: 1, type: "hello" }, { type: "end" }], {
+          D1_SCRIPTS_DIR: dir.dir, D1_SCRIPTS_DIR_FOR: "", D1_SCRIPTS_MOD: folder, D1_SCRIPT_HOST_LOG: "",
+        });
+      const said = (out) => {
+        assert.ok(out.some((m) => m.type === "loaded"), JSON.stringify(out));
+        return out.filter((m) => m.type === "log" && m.text.startsWith("D1_SCRIPTS_MOD")).map((m) => m.text).join();
+      };
+      writeFileSync(join(mod, "mod.json"), JSON.stringify({ missions: [{ world: "test_cine" }] }));
+      assert.match(said(hello(mod)), /runs the mod's scripts/);
+      assert.match(said(hello(join(mod, "nowhere"))), /not used, .*mod\.json is missing/);
+      writeFileSync(join(es, "broken.es"), "class (((\n");
+      assert.match(said(hello(mod)), /not used, .*broken\.es/);
+      writeFileSync(join(mod, "mod.json"), JSON.stringify({ missions: [{ world: "another" }] }));
+      assert.equal(said(hello(mod)), "");
+    } finally {
+      rmSync(mod, { recursive: true, force: true });
+    }
+  });
 
   it("answers hello, start and ticks in order, and says bye", () => {
     const ticks = Array.from({ length: 12 }, (_, i) => ({ now: i + 1, type: "tick" }));

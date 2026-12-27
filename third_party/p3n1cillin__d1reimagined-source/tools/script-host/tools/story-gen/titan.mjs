@@ -35,7 +35,7 @@ export const spec = {
       name: "phase_solarforge_goto",
       region: REGION,
       short: "go to the forge (the start)",
-      comment: `the start (inferred from its name, goto), so once the party is ready the activity goes live here. One objective, pf_obj_goto_forge (an incoming and a completion line, no trigger of its own). The forge object and the ghost scan sphere are raised and the objective is done when the phase's monitor pm_enter_forge, bound to the volume tv_enter_forge (inferred from the names; in game this wait would stall if nobody enters the volume), sees a player inside. The action point ap_forge is not written.`,
+      comment: `the start (inferred from its name, goto), so once the party is ready the activity goes live here. One objective, pf_obj_goto_forge (an incoming and a completion line, no trigger of its own). The forge object and the ghost scan sphere are raised and the objective is done when the phase's monitor pm_enter_forge, bound to the volume tv_enter_forge (inferred from the names; in game this wait would stall if nobody enters the volume), sees a player inside.`,
       objectives: ["pf_obj_goto_forge"],
       decls: [["trigger_volume", "tv_enter_forge"], ["player_monitor", "pm_enter_forge"]],
       encs: [FORGE],

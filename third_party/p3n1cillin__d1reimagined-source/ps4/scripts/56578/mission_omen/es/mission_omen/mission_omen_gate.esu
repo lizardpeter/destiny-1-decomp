@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_omen\mission_omen_gate.esu
+#
+# The device row of the Wall's gateway prefab (row <name>.gateway_device). Our name for the class.
+
+device gateway_device
+object gateway_object
+
+def move(position):
+    gateway_device.set_device_position(position)

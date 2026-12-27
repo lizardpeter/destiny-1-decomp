@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_deja\mission_deja_lock.esu
+#
+# One lock of a door as the bundle keeps it (row <name>[i].lock_device). Only the lock's device is ordered; the key, the receptacle and
+# the interaction are not written. Our name for the class.
+
+device lock_device
+
+def set_position(x):
+    lock_device.set_device_position(x)

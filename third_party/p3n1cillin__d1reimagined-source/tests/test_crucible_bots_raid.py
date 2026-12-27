@@ -19,6 +19,8 @@ import raid  # noqa: E402
 
 NODE = shutil.which('node')
 SCRIPT = REPO / 'ps4' / 'scripts' / '56578' / 'venus_raid_1' / 'es' / 'venus_raid_1' / 'venus_raid_1.es'
+KINGS_FALL = REPO / 'ps4' / 'scripts' / '56578' / 'raid_epiphany' / 'es' / 'raid_epiphany' / 'raid_epiphany.es'
+CROTA = REPO / 'ps4' / 'scripts' / '56578' / 'moon_raid_1' / 'es' / 'moon_raid_1' / 'moon_raid_1.es'
 
 
 def make(state, objects):
@@ -27,14 +29,17 @@ def make(state, objects):
 
 
 def bots(n):
-    return [types.SimpleNamespace(i=i, los_seen={}, revive_job=lambda: None) for i in range(1, n + 1)]
+    return [types.SimpleNamespace(i=i, g=None, los_seen={}, revive_job=lambda: None) for i in range(1, n + 1)]
 
 
 class RaidSense(unittest.TestCase):
     def test_it_knows_the_phases_of_the_raids_own_script(self):
-        phases = re.findall(r'^@phase\("(\w+)"', SCRIPT.read_text(encoding='utf-8'), re.M)
-        self.assertEqual(len(phases), 10)
-        self.assertEqual(set(raid.PARTS), set(phases))
+        phases = {}
+        for script, n in ((SCRIPT, 10), (CROTA, 6), (KINGS_FALL, 9)):
+            phases[script.stem] = got = re.findall(r'^@phase\("(\w+)"', script.read_text(encoding='utf-8'), re.M)
+            self.assertEqual(len(got), n)
+        self.assertEqual(set(raid.PARTS), {p for got in phases.values() for p in got})
+        self.assertEqual(sorted(raid.WORLDS), sorted(phases))
 
     def test_the_confluxes_every_bot_guards_a_lit_one(self):
         at = {s: [x, 0.0, 0.0] for s, x in (('center', 0.0), ('left', 60.0), ('right', -60.0))}
@@ -136,6 +141,20 @@ class RaidWayIn(unittest.TestCase):
             console.log(JSON.stringify([people.report({ bundle: 7, type_index: 3, count: 1 }, poses), people.report({ bundle: 7, type_index: 3, count: 3 }, poses),
                 people.report({ bundle: 7, type_index: 3, count: 1 }, undefined), people.report({ bundle: 8, type_index: 3, count: 4 }, poses)]));''')
         self.assertEqual(got, [2, 3, 1, 4])
+
+    def test_in_crotas_end_a_bot_opens_the_way_like_a_player(self):
+        got = self.run_node('''
+            import { mkdtempSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path";
+            const { makePeople, triggerBox } = await import("./raid_people.mjs");
+            const dir = mkdtempSync(join(tmpdir(), "raid-")), f = join(dir, "w.json"), g = join(dir, "p.json");
+            writeFileSync(f, JSON.stringify({ bundles: [{ bundle: 7, rows: [{ typeId: 29, typeIndex: 3, name: "pt_here" }, { typeId: 29, typeIndex: 4, name: "pt_nowhere" }] }] }));
+            writeFileSync(g, JSON.stringify({ volumes: { tv_here: [[0, 0, 0], [10, 10, 5]] } }));
+            const boxes = { tv_a: 1, "p.tv_b[2]": 1, tv_c: 1 };
+            const seen = (world) => { const p = makePeople(); p.load(world, f, g); const at = (x) => p.tick({ world, you: [90, 90, 1], poses: { 1: [x, 2, 1] } }).filter((m) => m.type === "trigger");
+                return [at(50), at(2), at(3), at(50), at(2)].map((l) => l.map((m) => m.type_index)); };
+            console.log(JSON.stringify([seen("moon_raid_1"), seen("venus_raid_1"), triggerBox("pt_a", boxes), triggerBox("p.pt_b[2]", boxes), triggerBox("pt_z", boxes, { pt_z: "tv_c" }),
+                triggerBox("pt_z", boxes) ?? null]));''')
+        self.assertEqual(got, [[[], [3], [], [], [3]], [[], [], [], [], []], 'tv_a', 'p.tv_b[2]', 'tv_c', None])
 
 
 if __name__ == '__main__':

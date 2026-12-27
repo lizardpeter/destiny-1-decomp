@@ -11,8 +11,10 @@
 # volume with no use here.
 
 strike_pandora_objective pf_generic_pandora_boss
+nav_point _nav_point
 strike_pandora_objective pf_generic_kill_watcher
 encounter_handle enc_cell_pandora
+encounter_handle enc_cell_doors_pandora
 trigger_volume tv_descended_into_pit01
 player_trigger pt_descended_into_pit01 bind(tv_descended_into_pit01)
 
@@ -21,9 +23,12 @@ script init(): pass
 script complete(): pass
 
 script main():
+    enc_cell_doors_pandora.open_cell()
     pf_generic_pandora_boss.announce()
+    pf_generic_pandora_boss._player_objective.nav_point_activate(_nav_point)  # waypoint: the live capture's
     pt_descended_into_pit01.reset()
     sleep_until(pt_descended_into_pit01.is_triggered())
+    pf_generic_pandora_boss._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_generic_pandora_boss.finish()
     pf_generic_kill_watcher.announce()
     enc_cell_pandora.begin_boss()

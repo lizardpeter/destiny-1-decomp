@@ -6,6 +6,7 @@
 // leads to its fight and its door, no console blocks the strike, and no fight or walk is cut short.
 // Offline: nothing here says a prompt shows or the strike works in game.
 import assert from "node:assert/strict";
+import { parse } from "../tools/strike-gen/waves.mjs";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -44,13 +45,20 @@ async function start(world, phaseIndex = 0, assist) {
   return { advance, changes, offered, phases, placed, use };
 }
 
+// a script's time limits, without the next wave's (tools/strike-gen/waves.mjs: a limit with a full wait on the same squads after it, or a spacing)
+function limitsOf(text) {
+  const next = new Set(parse(text).blocks.flatMap((b) => (b.items ?? []).flatMap((it, i) =>
+    (it.how === "time" && b.items.slice(i + 1).some((w) => w.kind === "wait" && it.squads.every((s) => w.squads.includes(s))) ? it.lines.map((l) => l.trim()) : []))));
+  return (text.match(/sleep_until_timeout\(.*$/gm) ?? []).filter((l) => !next.has(l) && !l.includes("the spacing of one recording"));
+}
+
 for (const world of ["mars_portal_1", "mars_portal_1_com01"]) {
-  it(`${world}: only an unused console and phase 0's two arrival volumes have a limit`, () => {
+  it(`${world}: only an unused console, phase 0's two arrival volumes and the spot beside the second console have a limit`, () => {
     const dir = join(SCRIPTS, world, "es", world, world);
     const limits = readdirSync(dir).filter((f) => /^enc_|_mission\d+\.esp$/.test(f)).sort()
-      .flatMap((f) => readFileSync(join(dir, f), "utf8").match(/sleep_until_timeout\(.*$/gm) ?? [])
-      .map((l) => l.replace(/^sleep_until_timeout\(\w+\.(\w+)\(\), (\d+)\).*/s, "$1 $2"));
-    assert.deepEqual(limits, ["is_triggered 30", "is_triggered 30", "door1_used 180", "door2_used 180", "door3_used 180", "door4_used 180"]);
+      .flatMap((f) => limitsOf(readFileSync(join(dir, f), "utf8").replace(/\r\n/g, "\n")))
+      .map((l) => l.replace(/^sleep_until_timeout\(\w+\.(\w+)\(\)(?: or \w+\.entered\(\))?, (\d+)\).*/s, "$1 $2"));
+    assert.deepEqual(limits, ["is_triggered 30", "is_triggered 30", "door1_used 180", "is_triggered 2", "door2_used 180", "door3_used 180", "door4_used 180"]);
   });
 
   const file = bundlesPathFor(world);
@@ -73,17 +81,17 @@ for (const world of ["mars_portal_1", "mars_portal_1_com01"]) {
       const squad = world.endsWith("com01") ? "sq_office_intro_faction_fight_cabal" : "sq_office_cabal01";
       assert.ok(t.offered("pf_io_door1"));
       assert.ok(!t.placed(squad), "no fight before the use");
-      const before = t.changes("pf_io_door1._object", 4).length;
+      const present = (run) => run.changes("pf_io_door1._object", 4).at(-1).state.present;
       t.use("pf_io_door1");
       t.advance(10);
       assert.ok(t.placed(squad), "the fight starts");
-      assert.equal(t.changes("pf_io_door1._object", 4).length, before, "the console's object stays during the fight");
+      assert.equal(present(t), true, "the console's object stays during the fight");
       t.advance(600);
-      assert.equal(t.changes("pf_io_door1._object", 4).length, before, "no fight ends while its enemies live");
+      assert.equal(present(t), true, "no fight ends while its enemies live");
       won.advance(30);
       won.use("pf_io_door1");
       won.advance(120);
-      assert.ok(won.changes("pf_io_door1._object", 4).length > before, "the console's object goes");
+      assert.equal(present(won), false, "the console's object goes");
     });
 
     // doors 2, 3 and 4, each from its own phase: the lab assist answers the volumes and squads, never a console
@@ -92,15 +100,28 @@ for (const world of ["mars_portal_1", "mars_portal_1_com01"]) {
         const t = await start(world, phase, { kinds: new Set(["squad", "trigger"]), seconds: 2 });
         for (let i = 0; i < 1200 && !t.offered(door); i++) t.advance(1);
         assert.ok(t.offered(door), "the console is offered");
-        const before = t.changes(`${door}._object`, 4).length;
         const dummy = door === "pf_io_door3" ? t.changes("o_dummy_door3").length : 0;
         t.use(door);
         t.advance(60); // well inside the 180 s limit
-        assert.ok(t.changes(`${door}._object`, 4).length > before, "the console's object goes");
+        assert.equal(t.changes(`${door}._object`, 4).at(-1).state.present, false, "the console's object goes");
         if (door === "pf_io_door3") assert.ok(t.changes("o_dummy_door3").length > dummy, "and o_dummy_door3");
         assert.ok(t.phases().some((n) => n.startsWith(next)), `${next} starts`);
       });
     }
+
+    it("does not wait in phase 2 for the spot beside the second console", async () => {
+      const t = await start(world, 2);
+      t.advance(5);
+      assert.ok(t.phases().some((n) => n.startsWith("phase03")), "phase 3 begins");
+    });
+
+    it("moves both shutters as recorded: shut, open after the first fight, the second back to 0 after its fight", () => {
+      const enc = readdirSync(join(SCRIPTS, world, "es", world, world)).find((f) => f.startsWith("enc_atrium_portal1"));
+      const text = readFileSync(join(SCRIPTS, world, "es", world, world, enc), "utf8");
+      const orders = (door) => [...text.matchAll(new RegExp(`^ +${door}\\.set_device_position\\((\\d)\\)`, "gm"))].map((m) => m[1]).sort().join("");
+      assert.equal(orders("o_dummy_door1"), "01");
+      assert.equal(orders("o_dummy_door2"), "001");
+    });
 
     it("goes on 180 s after a console nobody uses", async () => {
       const t = await start(world, 1);

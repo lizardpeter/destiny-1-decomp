@@ -120,7 +120,9 @@ const FEAR = {
 
 **The phases** are the three type-60 rows (\`airfield_phase\`, \`base_entrance_phase\`, \`base_boss_phase\`); the order is inferred from their names (airfield, then the base entrance, then the base boss). **The objectives** (\`track_shade_objective\`, \`kill_taken_objective\`, \`kill_shade_objective\`) are rows of the phase bundle that carry no phase prefix, so they belong to no phase by name: which phase announces which is ours (inferred from the names: tracking the shade first, killing the Taken at the base, killing the shade at the end).
 
-**The squads** are the two encounter bundles': \`0xd46e0aaa\` (served in slice set 0 only: encounters a and b and the Taken effect object) is played in the airfield phase, \`0x6bb0c6e1\` (served in slice set 8 only: encounters c and d, the polyps, the boss, the mines, vents, darkness pools and shade spawner) in the base phases. Which squad belongs to which step, and the order inside an encounter, are ours (inferred from the names).`,
+**The squads** are the two encounter bundles': \`0xd46e0aaa\` (served in slice set 0 only: encounters a and b and the Taken effect object) is played in the airfield phase, \`0x6bb0c6e1\` (served in slice set 8 only: encounters c and d, the polyps, the boss, the mines, vents, darkness pools and shade spawner) in the base phases. Which squad belongs to which step, and the order inside an encounter, are ours (inferred from the names).
+
+**The three door devices are ordered as one run of the live capture orders them** (the transition door comes early, so it is never in the way: inferred). Closing orders on anything that blocks the way are not written, so that nobody is shut out. They are device rows (type 22), sent only with \`D1_AH_SCRIPTS_DEVICE_ROWS=1\`.`,
   names: "The phase bundle is the world's own name (`mission_microwave`: the FNV-1 of that name is the bundle's group id); no name was found for the two encounter bundles, so each is a file named for its group id.",
   bundles: [
     ["`mission_microwave`", "`0x0eaa3407`", "the phase rows (type 60), the three objectives, triggers, doors and sequences (36 rows)"],
@@ -138,9 +140,9 @@ const FEAR = {
   replay: "`base_entrance_phase` begins at 170 s, `base_boss_phase` 318, `activity_complete` at about 421 s with 20 assist releases in that replay (the placeholder assist's own output; the first phase begins at 0 s)",
   members: 103,
   openValues: "- Which phase announces which objective, the order of the encounters and the grouping of the squads are ours.\n- 15 s: the incoming and completion lines of each objective. Open value, ours.\n",
-  openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); what the three objectives count; the conditions of every trigger; what the base door devices gate; the start slice (see above).",
+  openList: "Open: everything about the order and the slices (the way to confirm it is a lab run); what the three objectives count; the conditions of every trigger; what the door devices gate; the start slice (see above).",
   notWritten: [
-    "The dialogue and music sequences, the objectives' own incoming and completion lines beyond waiting on them, and the three door devices.",
+    "The dialogue and music sequences, the objectives' own incoming and completion lines beyond waiting on them.",
     "The track-shade navigation point and volume, the dialogue volumes and the quarantine, lure and dummy volumes beyond the lure trigger.",
     "The firing areas and influencer sets, the squad groups (the rows list no children), the psion utility rows and the boss's teleport points, performance, floor toggles, hop-on and filter.",
     COMMON_NOT_WRITTEN,

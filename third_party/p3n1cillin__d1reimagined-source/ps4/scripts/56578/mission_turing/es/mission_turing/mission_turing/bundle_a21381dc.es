@@ -4,14 +4,16 @@
 # es\mission_turing\mission_turing\bundle_a21381dc.es
 #
 # Rasputin's vendor: the encounter of goto_rasputin_phase, in the bundle 0xa21381dc (no name found
-# for it). Written: nothing is placed. The vendor (sq_rasputin_vendor, member __vendor) and the
-# repairing Fallen (sq_fotc_repairing) are served by the host with the bundle at slice 144's load
-# (capture); never placed: the capture never spawns them (they stay in their initial state) and
-# the runtime has no place without spawn. Not written: the doors' devices, the two performance
-# sensors, the proximity trigger and the location. Authored from the row names.
+# for it). Written: the two hall doors (devices; nothing is placed). The vendor
+# (sq_rasputin_vendor, member __vendor) and the repairing Fallen (sq_fotc_repairing) are served by
+# the host with the bundle at slice 144's load (capture); never placed: the capture never spawns
+# them (they stay in their initial state) and the runtime has no place without spawn. Not written:
+# the two performance sensors, the proximity trigger and the location. Authored from the row
+# names.
 
 @activity_bundle(0xa21381dc)
-
+device left_door_device
+device right_door_device
 
 def arm_squad(sq):
     pass
@@ -59,3 +61,10 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 # No thread: the squads are never placed (capture: served at the slice 144 load, never spawned).
+def close_vendor_doors():
+    left_door_device.set_device_position(0)
+    right_door_device.set_device_position(0)
+
+def open_vendor_doors():
+    left_door_device.set_device_position(1)
+    right_door_device.set_device_position(1)

@@ -11,6 +11,7 @@
 # done when the boss is dead.
 
 quest_apollo_objective kill_taken_objective
+nav_point boss_nav_point
 encounter_handle bundle_fa1c069f
 
 script init(): pass
@@ -19,6 +20,8 @@ script complete(): pass
 
 script main():
     kill_taken_objective.announce()
+    kill_taken_objective._player_objective.nav_point_activate(boss_nav_point)  # waypoint: the live capture's
     bundle_fa1c069f.begin_garden()
     sleep_until(bundle_fa1c069f.garden_cleared())
+    kill_taken_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     kill_taken_objective.finish()

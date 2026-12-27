@@ -5,10 +5,12 @@
 #
 # The crypt: the encounter of goto_mind_a_phase, in the bundle 0x8c776dc2 (no name found for it).
 # Written: the centurion and the psion (centurion_squad, psion_squad), the squads one run of the
-# live capture serves. Not written: the strike doors' devices, the slide hop-on, the centurion
-# spawn trigger and the end music trigger. Authored from the row names.
+# live capture serves, and the two strike doors (devices). Not written: the slide hop-on, the
+# centurion spawn trigger and the end music trigger. Authored from the row names.
 
 @activity_bundle(0x8c776dc2)
+device device_turing_strikedoor_left
+device device_turing_strikedoor_right
 squad centurion_squad
 squad psion_squad
 objective mission_turing_crypt_objective
@@ -60,3 +62,7 @@ def wait_fall(boss):
 
 def place_crypt():
     place_squads([centurion_squad, psion_squad], [])
+
+def open_strike_doors():
+    device_turing_strikedoor_left.set_device_position(1)
+    device_turing_strikedoor_right.set_device_position(1)

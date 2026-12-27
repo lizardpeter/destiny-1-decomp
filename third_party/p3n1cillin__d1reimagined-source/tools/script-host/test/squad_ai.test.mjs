@@ -61,7 +61,7 @@ describe("script text", () => {
     const p = read(WK, `${WK}_mission1.esp`);
     assert.match(p, /encounter_handle enc_launchtubes_m7/);
     assert.ok(p.indexOf("enc_launchtubes_m7.begin_tubes()") > 0);
-    assert.ok(p.indexOf("enc_launchtubes_m7.begin_tubes()") < p.indexOf("sleep_until(sp_objective_goto.reached())"));
+    assert.ok(p.indexOf("enc_launchtubes_m7.begin_tubes()") < p.indexOf("sleep_until(sp_objective_goto.reached()"));
     assert.doesNotMatch(read(WK, `${WK}_mission2.esp`), /^(encounter_handle enc_launchtubes_m7|\s+enc_launchtubes_m7\.)/m);
     const t = read(WK, "enc_launchtubes_m7.es");
     assert.match(t, /@activity_bundle\(0x52f0f353\)/);

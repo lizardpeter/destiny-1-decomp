@@ -12,9 +12,10 @@
 # countdown hill and the seven heavy ammunition objects are raised, then the right, the centre,
 # the centre's melee and the left waves (the encounter bundle's squads and skiffs, in the order of
 # the export's enemy objectives; ours), each once the one before is dead. The defend's progress,
-# warning and complete sequences, the nav point and the zone volume are not written.
+# warning and complete sequences, and the zone volume are not written.
 
 mission_fireworks_objective pobj_locate
+nav_point nav_locate
 mission_fireworks_objective pobj_defend
 object o_ghost_forge_interactable
 object o_ghost_hack
@@ -32,15 +33,23 @@ script complete(): pass
 def user_import():
     _use_forge.import_only_bind(o_ghost_forge_interactable)
 
+# the Ghost's scan ends: the forge goes to 1 after the use
+script sc_forge_scan():
+    sleep(6)  # ours: the scan's length is not observed
+    o_ghost_forge_interactable.set_device_position(1)
+
 script main():
     pobj_locate.announce()
+    pobj_locate._player_objective.nav_point_activate(nav_locate)  # waypoint: by analogy (ours)
     pt_locate.reset()
     sleep_until(pt_locate.is_triggered())
+    pobj_locate._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_locate.finish()
     pobj_defend.announce()
     o_ghost_forge_interactable.create()
     _use_forge.enable_all_players()
     sleep_until(_use_forge.is_active())
+    sc_forge_scan.wake()
     o_ghost_hack.create()
     o_circle.create()
     o_countdown_hill.create()

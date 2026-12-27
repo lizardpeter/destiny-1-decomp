@@ -89,10 +89,34 @@ class PureFunctions(unittest.TestCase):
         fn = function(BOOT.read_text(encoding='utf-8-sig'), 'Get-D1BusyDeadline')
         r = ps(fn + """
 $t = [datetime]'2026-12-17T12:00:00'; $d = $t.AddSeconds(120); $max = $t.AddMinutes(15)
-foreach ($c in @(@(110, 9), @(110, 0.2), @(20, 9), @(895, 9))) {
-    [int]((Get-D1BusyDeadline $d $max $t.AddSeconds($c[0]) $c[1]) - $t).TotalSeconds
+foreach ($c in @(@(110, 9, 0), @(110, 0.2, 0), @(20, 9, 0), @(895, 9, 0), @(110, 0, 20), @(110, 0.2, 19), @(895, 0, 500))) {
+    [int]((Get-D1BusyDeadline $d $max $t.AddSeconds($c[0]) $c[1] $c[2]) - $t).TotalSeconds
 }""")
-        self.assertEqual(r.stdout.split(), ['140', '120', '120', '900'], r.stderr)
+        self.assertEqual(r.stdout.split(), ['140', '120', '120', '900', '140', '120', '900'], r.stderr)
+
+    def test_without_a_read_count_a_growing_log_stands_for_reading(self):
+        fn = function(BOOT.read_text(encoding='utf-8-sig'), 'Get-D1ReadsSince')
+        r = ps(fn + '\nforeach ($c in @(@(150, 100, 9, 9), @(100, 100, 50, 9), @(-1, 0, 4096, 0), @(0, 0, 4096, 4096))) '
+                    '{ Get-D1ReadsSince $c[0] $c[1] $c[2] $c[3] }')
+        self.assertEqual(r.stdout.split(), ['50', '0', '20', '0'], r.stderr)
+
+    @unittest.skipUnless(os.name == 'nt', 'GetProcessIoCounters is Windows')
+    def test_the_read_count_of_a_live_reading_process_grows(self):
+        fn = function(BOOT.read_text(encoding='utf-8-sig'), 'Get-D1ProcessReads')
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'shader'
+            f.write_bytes(b'x' * 100)
+            r = ps(fn + f"""
+$child = Start-Process -FilePath (Get-Process -Id $PID).Path -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "while (`$true) {{ `$null = [IO.File]::ReadAllBytes('{f}'); Start-Sleep -Milliseconds 20 }}"
+try {{
+    Start-Sleep 4; $a = Get-D1ProcessReads $child; Start-Sleep 3; $b = Get-D1ProcessReads $child
+    "$a $($b - $a)"
+}} finally {{ Stop-Process -Id $child.Id -Force; $child.WaitForExit(10000) | Out-Null }}
+Get-D1ProcessReads $null""")
+        first, grew, none = map(int, r.stdout.split())
+        self.assertGreater(first, 0, r.stderr)
+        self.assertGreaterEqual(grew, 20, r.stderr)
+        self.assertEqual(none, -1)
 
     def test_the_meaning_table(self):
         codes = ','.join(str(signed(c)) for c, _ in TABLE)
@@ -469,8 +493,8 @@ class BootExit(thc.BootBase):
             self.skipTest('a real emulator or server is running (pids %s): the stand-in servers share their names' % ' '.join(busy))
         for name in ('shadnet-server.exe', 'd1-responder.exe'):
             shutil.copy(self.server_exe, self.lay.bin / name)
-        r, out = self.boot(self.emu_plain, hosted=False, life=0, extra_env={'FAKE_LISTEN_LOCAL': '1', 'FAKE_EMU_WINDOW': '0',
-                                                                            'FAKE_EMU_EXIT': str(signed(0xC0000005))})
+        r, out = self.boot(self.emu_plain, hosted=False, life=0, extra_env={'FAKE_LISTEN_LOCAL': '10.77.0.2', 'FAKE_BIN': self.tmp.name,
+                                                                            'FAKE_EMU_WINDOW': '0', 'FAKE_EMU_EXIT': str(signed(0xC0000005))})
         self.assertNotEqual(r.returncode, 0, out)
         self.expect_early_exit(out, 0xC0000005, 'crashed (access violation)')
         stopped = (self.out / 'servers-stopped.txt').read_text()

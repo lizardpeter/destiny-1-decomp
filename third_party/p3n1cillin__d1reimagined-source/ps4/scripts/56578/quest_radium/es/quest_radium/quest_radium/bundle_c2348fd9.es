@@ -5,7 +5,10 @@
 #
 # Rasputin: the bundle 0xc2348fd9 (slice set 136; no name found for it). Written: the 36 minion
 # squads (waves a to e) and the doors o_door_minions01, o_door_minions02 and o_door_core (opened
-# as the phase starts: a stand-in, ours). The waves and their order are ours (inferred from the
+# from the first phase on: one run of the live capture creates them at position 1 in the run's
+# early part, and o_door in the door bundle too (capture); which of our phases that falls in is
+# inferred. The same run later shuts o_door_core again when nobody is in its monitor's volume; not
+# written, so that nobody is shut out). The waves and their order are ours (inferred from the
 # names). Not written: the squad members, the 14 spawner squads (spawner00 to spawner14), the 15
 # spawn objects, the console (sp_placement_console, an object with its filter), the core lights,
 # Rasputin's controls, the wizard and boss spawn objects, the ogre objects, the Hive announce
@@ -90,6 +93,24 @@ quest_radium_squadwait cw_32
 quest_radium_squadwait cw_33
 quest_radium_squadwait cw_34
 quest_radium_squadwait cw_35
+object o_core_lights
+
+# Ours: the next group comes when 2 or fewer of this one are left (see tools/strike-gen/waves.mjs). A squad counts once reported.
+def squads_low(squads, groups, n):
+    ok = true
+    left = 0
+    for sq in squads:
+        if not squad_gone(sq):
+            if not sq.was_reported_alive():
+                ok = false
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            if not squad_gone(sq):
+                if not sq.was_reported_alive():
+                    ok = false
+                left = left + sq.alive_count()
+    return ok and left <= n
 
 def arm_squad(sq):
     sq.set_objective(obj_rasputin_m6)
@@ -292,6 +313,234 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("quest_radium: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending() or cw_19.pending() or cw_20.pending() or cw_21.pending() or cw_22.pending() or cw_23.pending() or cw_24.pending() or cw_25.pending() or cw_26.pending() or cw_27.pending() or cw_28.pending() or cw_29.pending() or cw_30.pending() or cw_31.pending() or cw_32.pending() or cw_33.pending() or cw_34.pending() or cw_35.pending():
+            if idle_after([sq_minions_a0, sq_minions_a1, sq_minions_a2, sq_minions_a3, sq_minions_a4, sq_minions_a5, sq_minions_a6, sq_minions_a7, sq_minions_a8, sq_minions_b0, sq_minions_b1, sq_minions_b2, sq_minions_b3, sq_minions_b4, sq_minions_b5, sq_minions_b6, sq_minions_b7, sq_minions_c0, sq_minions_c1, sq_minions_c2, sq_minions_c3, sq_minions_c4, sq_minions_c10, sq_minions_c11, sq_minions_c12, sq_minions_c13, sq_minions_c14, sq_minions_d0, sq_minions_d1, sq_minions_d2, sq_minions_d3, sq_minions_d4, sq_minions_d5, sq_minions_d6, sq_minions_d7, sq_minions_e0], []) > 0:
+                cw_0.give_up("sq_minions_a0", sq_minions_a0, true)
+                cw_1.give_up("sq_minions_a1", sq_minions_a1, true)
+                cw_2.give_up("sq_minions_a2", sq_minions_a2, true)
+                cw_3.give_up("sq_minions_a3", sq_minions_a3, true)
+                cw_4.give_up("sq_minions_a4", sq_minions_a4, true)
+                cw_5.give_up("sq_minions_a5", sq_minions_a5, true)
+                cw_6.give_up("sq_minions_a6", sq_minions_a6, true)
+                cw_7.give_up("sq_minions_a7", sq_minions_a7, true)
+                cw_8.give_up("sq_minions_a8", sq_minions_a8, true)
+                cw_9.give_up("sq_minions_b0", sq_minions_b0, true)
+                cw_10.give_up("sq_minions_b1", sq_minions_b1, true)
+                cw_11.give_up("sq_minions_b2", sq_minions_b2, true)
+                cw_12.give_up("sq_minions_b3", sq_minions_b3, true)
+                cw_13.give_up("sq_minions_b4", sq_minions_b4, true)
+                cw_14.give_up("sq_minions_b5", sq_minions_b5, true)
+                cw_15.give_up("sq_minions_b6", sq_minions_b6, true)
+                cw_16.give_up("sq_minions_b7", sq_minions_b7, true)
+                cw_17.give_up("sq_minions_c0", sq_minions_c0, true)
+                cw_18.give_up("sq_minions_c1", sq_minions_c1, true)
+                cw_19.give_up("sq_minions_c2", sq_minions_c2, true)
+                cw_20.give_up("sq_minions_c3", sq_minions_c3, true)
+                cw_21.give_up("sq_minions_c4", sq_minions_c4, true)
+                cw_22.give_up("sq_minions_c10", sq_minions_c10, true)
+                cw_23.give_up("sq_minions_c11", sq_minions_c11, true)
+                cw_24.give_up("sq_minions_c12", sq_minions_c12, true)
+                cw_25.give_up("sq_minions_c13", sq_minions_c13, true)
+                cw_26.give_up("sq_minions_c14", sq_minions_c14, true)
+                cw_27.give_up("sq_minions_d0", sq_minions_d0, true)
+                cw_28.give_up("sq_minions_d1", sq_minions_d1, true)
+                cw_29.give_up("sq_minions_d2", sq_minions_d2, true)
+                cw_30.give_up("sq_minions_d3", sq_minions_d3, true)
+                cw_31.give_up("sq_minions_d4", sq_minions_d4, true)
+                cw_32.give_up("sq_minions_d5", sq_minions_d5, true)
+                cw_33.give_up("sq_minions_d6", sq_minions_d6, true)
+                cw_34.give_up("sq_minions_d7", sq_minions_d7, true)
+                cw_35.give_up("sq_minions_e0", sq_minions_e0, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_minions_a0:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a4:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a5:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a6:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a7:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a8:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b0:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b4:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b5:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b6:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b7:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c0:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c4:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c10:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c11:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c12:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c13:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c14:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_d0:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_d1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_d2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_d3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_d4:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_d5:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_d6:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_d7:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_e0:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_minions_a0:
+        return cw_0.still_for()
+    if sq == sq_minions_a1:
+        return cw_1.still_for()
+    if sq == sq_minions_a2:
+        return cw_2.still_for()
+    if sq == sq_minions_a3:
+        return cw_3.still_for()
+    if sq == sq_minions_a4:
+        return cw_4.still_for()
+    if sq == sq_minions_a5:
+        return cw_5.still_for()
+    if sq == sq_minions_a6:
+        return cw_6.still_for()
+    if sq == sq_minions_a7:
+        return cw_7.still_for()
+    if sq == sq_minions_a8:
+        return cw_8.still_for()
+    if sq == sq_minions_b0:
+        return cw_9.still_for()
+    if sq == sq_minions_b1:
+        return cw_10.still_for()
+    if sq == sq_minions_b2:
+        return cw_11.still_for()
+    if sq == sq_minions_b3:
+        return cw_12.still_for()
+    if sq == sq_minions_b4:
+        return cw_13.still_for()
+    if sq == sq_minions_b5:
+        return cw_14.still_for()
+    if sq == sq_minions_b6:
+        return cw_15.still_for()
+    if sq == sq_minions_b7:
+        return cw_16.still_for()
+    if sq == sq_minions_c0:
+        return cw_17.still_for()
+    if sq == sq_minions_c1:
+        return cw_18.still_for()
+    if sq == sq_minions_c2:
+        return cw_19.still_for()
+    if sq == sq_minions_c3:
+        return cw_20.still_for()
+    if sq == sq_minions_c4:
+        return cw_21.still_for()
+    if sq == sq_minions_c10:
+        return cw_22.still_for()
+    if sq == sq_minions_c11:
+        return cw_23.still_for()
+    if sq == sq_minions_c12:
+        return cw_24.still_for()
+    if sq == sq_minions_c13:
+        return cw_25.still_for()
+    if sq == sq_minions_c14:
+        return cw_26.still_for()
+    if sq == sq_minions_d0:
+        return cw_27.still_for()
+    if sq == sq_minions_d1:
+        return cw_28.still_for()
+    if sq == sq_minions_d2:
+        return cw_29.still_for()
+    if sq == sq_minions_d3:
+        return cw_30.still_for()
+    if sq == sq_minions_d4:
+        return cw_31.still_for()
+    if sq == sq_minions_d5:
+        return cw_32.still_for()
+    if sq == sq_minions_d6:
+        return cw_33.still_for()
+    if sq == sq_minions_d7:
+        return cw_34.still_for()
+    if sq == sq_minions_e0:
+        return cw_35.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -355,8 +604,10 @@ def begin_minions():
 
 script sc_minions():
     place_squads([sq_minions_a0, sq_minions_a1, sq_minions_a2, sq_minions_a3, sq_minions_a4, sq_minions_a5, sq_minions_a6, sq_minions_a7, sq_minions_a8], [])
+    sleep_until(squads_low([sq_minions_a0, sq_minions_a1, sq_minions_a2, sq_minions_a3, sq_minions_a4, sq_minions_a5, sq_minions_a6, sq_minions_a7, sq_minions_a8], [], 2))
+    place_group([sq_minions_b0])
     sleep_until(squads_dead([sq_minions_a0, sq_minions_a1, sq_minions_a2, sq_minions_a3, sq_minions_a4, sq_minions_a5, sq_minions_a6, sq_minions_a7, sq_minions_a8], []))
-    place_squads([sq_minions_b0, sq_minions_b1, sq_minions_b2, sq_minions_b3, sq_minions_b4, sq_minions_b5, sq_minions_b6, sq_minions_b7], [])
+    place_group([sq_minions_b1, sq_minions_b2, sq_minions_b3, sq_minions_b4, sq_minions_b5, sq_minions_b6, sq_minions_b7])
     sleep_until(squads_dead([sq_minions_b0, sq_minions_b1, sq_minions_b2, sq_minions_b3, sq_minions_b4, sq_minions_b5, sq_minions_b6, sq_minions_b7], []))
     place_squads([sq_minions_c0, sq_minions_c1, sq_minions_c2, sq_minions_c3, sq_minions_c4, sq_minions_c10, sq_minions_c11, sq_minions_c12, sq_minions_c13, sq_minions_c14], [])
     sleep_until(squads_dead([sq_minions_c0, sq_minions_c1, sq_minions_c2, sq_minions_c3, sq_minions_c4, sq_minions_c10, sq_minions_c11, sq_minions_c12, sq_minions_c13, sq_minions_c14], []))
@@ -368,3 +619,8 @@ script sc_minions():
 
 def minions_cleared():
     return minions_done
+
+# recorded opening orders: the rows and that the original opens them are recorded; the moment (this start) is ours
+def open_recorded_3():
+    o_core_lights.create()
+    o_core_lights.set_device_position(0.5)

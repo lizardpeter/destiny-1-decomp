@@ -151,6 +151,114 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("arena_champion: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending():
+            if idle_after([goblin_squads[0], goblin_squads[1], goblin_squads[2], goblin_squads[3], hobgoblin_squads[0], hobgoblin_major_squads[0], hobgoblin_major_squads[1], harpy_squads[0], minotaur_squads[0], hobgoblin_squads[1], minotaur_squads[1], vip_vex_major], []) > 0:
+                cw_0.give_up("goblin_squads[0]", goblin_squads[0], true)
+                cw_1.give_up("goblin_squads[1]", goblin_squads[1], true)
+                cw_2.give_up("goblin_squads[2]", goblin_squads[2], true)
+                cw_3.give_up("goblin_squads[3]", goblin_squads[3], true)
+                cw_4.give_up("hobgoblin_squads[0]", hobgoblin_squads[0], true)
+                cw_5.give_up("hobgoblin_major_squads[0]", hobgoblin_major_squads[0], true)
+                cw_6.give_up("hobgoblin_major_squads[1]", hobgoblin_major_squads[1], true)
+                cw_7.give_up("harpy_squads[0]", harpy_squads[0], true)
+                cw_8.give_up("minotaur_squads[0]", minotaur_squads[0], true)
+                cw_10.give_up("hobgoblin_squads[1]", hobgoblin_squads[1], true)
+                cw_11.give_up("minotaur_squads[1]", minotaur_squads[1], true)
+                cw_12.give_up("vip_vex_major", vip_vex_major, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == goblin_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == goblin_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == goblin_squads[2]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == goblin_squads[3]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == hobgoblin_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == hobgoblin_major_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == hobgoblin_major_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == harpy_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == minotaur_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == hobgoblin_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == minotaur_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == vip_vex_major:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == goblin_squads[0]:
+        return cw_0.still_for()
+    if sq == goblin_squads[1]:
+        return cw_1.still_for()
+    if sq == goblin_squads[2]:
+        return cw_2.still_for()
+    if sq == goblin_squads[3]:
+        return cw_3.still_for()
+    if sq == hobgoblin_squads[0]:
+        return cw_4.still_for()
+    if sq == hobgoblin_major_squads[0]:
+        return cw_5.still_for()
+    if sq == hobgoblin_major_squads[1]:
+        return cw_6.still_for()
+    if sq == harpy_squads[0]:
+        return cw_7.still_for()
+    if sq == minotaur_squads[0]:
+        return cw_8.still_for()
+    if sq == hobgoblin_squads[1]:
+        return cw_10.still_for()
+    if sq == minotaur_squads[1]:
+        return cw_11.still_for()
+    if sq == vip_vex_major:
+        return cw_12.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:

@@ -11,7 +11,8 @@
 # wave's forward and rear squads, each wave once the one before is dead (ours); the boss squad is
 # not waited on (the next phase does). The fourth wave (the hobgoblin and minotaur squads) is
 # placed once the chase trigger (wave_4_chase_trigger, with its volume wave_4_chase_volume;
-# inferred from the name) has fired, and the phase ends when it is dead (ours).
+# inferred from the name) has fired, and the phase ends when it is dead (ours). The pit's door
+# (door_a_device) is shut as the phase starts; it opens in the scan phase.
 
 encounter_handle bundle_f9440ab9
 
@@ -20,5 +21,6 @@ script init(): pass
 script complete(): pass
 
 script main():
+    bundle_f9440ab9.close_door()
     bundle_f9440ab9.begin_waves()
     sleep_until(bundle_f9440ab9.waves_cleared())

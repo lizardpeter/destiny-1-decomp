@@ -16,7 +16,8 @@
 @hard_wipe()
 act_moon_m1_launchtubes_goto_nav pf_trigger_ghost
 act_moon_m1_launchtubes_objective_nav pf_objective_kill
-trigger_group tg_moon_m1_climax_so
+trigger_volume sv_moon_m1_climax_so
+trigger_group tg_moon_m1_climax_so bind(sv_moon_m1_climax_so)
 encounter_handle bundle_43f9e8c0
 trigger_volume tv_wizard
 player_trigger pt_wizard bind(tv_wizard)

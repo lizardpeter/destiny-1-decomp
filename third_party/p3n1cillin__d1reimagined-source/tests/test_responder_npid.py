@@ -23,7 +23,7 @@ class ResponderNpid(unittest.TestCase):
         self.fail(f'no line matches {pattern!r}')
 
     def test_every_responder_start_passes_the_npid(self):
-        starts = [l for l in self.lines if "'d1-responder.exe'" in l and 'Start-Process' in l]
+        starts = [l for l in self.lines if "'d1-responder.exe'" in l and 'Start-D1Server' in l]
         self.assertGreaterEqual(len(starts), 2, 'the lab and loopback responders')
         for line in starts:
             self.assertIn("'--npid', $npid", line)

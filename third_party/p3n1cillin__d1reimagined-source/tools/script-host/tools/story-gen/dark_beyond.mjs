@@ -81,7 +81,7 @@ sleep_until(pf_cine_109_mnr.done())`,
       name: "phase_1_accelerator",
       region: "accelerator",
       short: "explore, the button, defend",
-      comment: `the accelerator, in the order the 56578 reference notes have it. The explore objective (pf_gen_obj_explore) comes up two seconds after the party reaches the objective volume (pt_accel_obj) and is done a second after it enters the accelerator (pt_accel_enter); then the button objective (pf_objective_button_a). The first press is a false start: the encounter's false start runs from the press (the audio, the Fallen inside the room, the west dropship; see the bundle ${ACC}). The button objective is done once the west dropship is in (its pilot counts; the reference waits with no cap, and ours adds a safety net of 120 s that cannot release before the ship could have been seen, for a host that never reports it), two seconds on. Then the defend objective (pf_gen_obj_defend), the combat trigger group on, and it is done two seconds after every squad of the accelerator is dead, once the last dropship's troops (sq_drop_d) have been seen (the reference's wait; the dead wait is the shared one, which carries on a squad the client never reports); the combat group goes off two seconds before the objective is done, and the phase ends seven seconds after it. The reference's nav points (ap_obj_1, ap_obj_2) are not written: the objectives' own nav points are.`,
+      comment: `the accelerator, in the order the 56578 reference notes have it. The explore objective (pf_gen_obj_explore) comes up two seconds after the party reaches the objective volume (pt_accel_obj) and is done a second after it enters the accelerator (pt_accel_enter); then the button objective (pf_objective_button_a). The first press is a false start: the encounter's false start runs from the press (the audio, the Fallen inside the room, the west dropship; see the bundle ${ACC}). The button objective is done once the west dropship is in (its pilot counts; the reference waits with no cap, and ours adds a safety net of 120 s that cannot release before the ship could have been seen, for a host that never reports it), two seconds on. Then the defend objective (pf_gen_obj_defend), the combat trigger group on, and it is done two seconds after every squad of the accelerator is dead, once the last dropship's troops (sq_drop_d) have been seen (the reference's wait; the dead wait is the shared one, which carries on a squad the client never reports); the combat group goes off two seconds before the objective is done, and the phase ends seven seconds after it.`,
       objectives: ["pf_gen_obj_explore", "pf_objective_button_a", "pf_gen_obj_defend"],
       decls: [["trigger_group", "tg_m1_accel_combat"]],
       instances: [[`${W}_interact`, "pf_placement_button_a"]],
@@ -97,6 +97,7 @@ pf_objective_button_a.announce()
 pf_placement_button_a.arm()
 sleep_until(pf_placement_button_a.used())
 pf_placement_button_a.disarm()
+pf_placement_button_a.scan(0.1, 4)
 ${ACC}.begin_false_start()
 sleep_until_timeout(${ACC}.west_ship_in(), ${SHIP_CAP})  # open value (ours): a safety net on the reference's wait for the dropship, which has no cap there; the ship is placed 13 s after the press and needs well under the rest to be seen
 sleep(2)
@@ -144,7 +145,7 @@ pf_objective_goto.finish()`,
       name: "phase_3_launchtubes",
       region: "launchtubes",
       short: "find the Guardian, the button",
-      comment: `the launch tubes. Two objectives in the order the 56578 reference notes have them: pf_gen_obj_find_guardian (done a second after the party reaches the fallen Guardian, pt_guardian_down) and pf_objective_button_false (the button does nothing; the phase ends seven seconds after the press: a second, then the music's switch, then six more; the reference's audio sequences are not written). The encounter bundle ${LT} wakes on entering slice 25 (capture); its helipad squads (sq_hp_*) are placed as the first objective starts (ours: the reference does not script them). The nav point ap_find_guardian is not written: the objective's own is.`,
+      comment: `the launch tubes. Two objectives in the order the 56578 reference notes have them: pf_gen_obj_find_guardian (done a second after the party reaches the fallen Guardian, pt_guardian_down) and pf_objective_button_false (the button does nothing; the phase ends seven seconds after the press: a second, then the music's switch, then six more; the reference's audio sequences are not written). The great gate and its three rune locks stand shut from the start of the phase; as it ends the locks are deleted and the gate is ordered open, right before the film. One run of the live capture shows the gate opening after the film (1.4 s after a report of its first lock): that run is film, then gate; ours is gate, then film, because the film moves the party to a slice set without the gate's bundle, and the client then ignores orders to what it already has. The encounter bundle ${LT} wakes on entering slice 25 (capture); its helipad squads (sq_hp_*) are placed as the first objective starts (ours: the reference does not script them).`,
       objectives: ["pf_gen_obj_find_guardian", "pf_objective_button_false"],
       trigs: ["pt_guardian_down"],
       instances: [[`${W}_interact`, "pf_placement_button_false"]],
@@ -152,6 +153,7 @@ pf_objective_goto.finish()`,
       encs: [LT],
       body: `pf_gen_obj_find_guardian.announce()
 ${LT}.begin_helipad()
+${LT}.shut_gate()
 sleep_until(pt_guardian_down.is_triggered())
 sleep(1)
 pf_gen_obj_find_guardian.finish()
@@ -160,8 +162,12 @@ pf_placement_button_false.arm()
 sleep_until_timeout(pf_placement_button_false.used(), 180)  # stand-in, ours: an unreported use never stops the mission
 pf_placement_button_false.disarm()
 sleep(1)
-sleep(6)
-pf_objective_button_false.finish()`,
+sleep(3)
+pf_placement_button_false._object.set_device_position(1)  # the recording has no part position for this one
+sleep(3)
+pf_objective_button_false.finish()
+${LT}.unlock_gate()
+sleep(1)  # ours: the orders go out while the client still holds the gate's bundle, before the film`,
     },
 
     {
@@ -177,7 +183,7 @@ sleep_until(pf_cine_110_mst.done())`,
       name: "phase_door_launchtubes",
       region: "launchtubes",
       short: "kill them all at the gate",
-      comment: `the gate, once the cinematic has played. The gate locks come off and the gate's Knights and first thrall come out on their tasks (the bundle ${LT}, as the 56578 reference notes have it: the locks are deleted, not created); four seconds on the phase's combat trigger group goes on and the wave is announced (seq_wave_announce), three seconds on the objective pf_gen_obj_kill_all begins, and it is done two seconds after a player enters the court (pt_spawn_court_interior), not when the gate squads are dead; the trigger group goes off with it.`,
+      comment: `the gate, once the cinematic has played (its locks are already gone and it stands open, see the phase before the cinematic). The gate's Knights and first thrall come out on their tasks (the bundle ${LT}, as the 56578 reference notes have it); four seconds on the phase's combat trigger group goes on and the wave is announced (seq_wave_announce), three seconds on the objective pf_gen_obj_kill_all begins, and it is done two seconds after a player enters the court (pt_spawn_court_interior), not when the gate squads are dead; the trigger group goes off with it.`,
       objectives: ["pf_gen_obj_kill_all"],
       decls: [["trigger_group", "tg_moon_m1_door_so"]],
       seqs: ["seq_wave_announce"],
@@ -238,7 +244,7 @@ set_activity_complete()`,
     },
   ],
   encounters: [
-    consoleEncounter(W, TERM, 0xc4e501ec, "pf_placement_m1_terminal", `The moonbase: the bundle 0xc4e501ec (slice set 48). Written: the console's placement only, an object with its filter. The script offers it and waits for its use, 600 s at most (ours), so an unreported use never stops the mission. That the console is this objective's is read from the identifier its object shares with the objective's own object (rows).`),
+    consoleEncounter(W, TERM, 0xc4e501ec, "pf_placement_m1_terminal", `The moonbase: the bundle 0xc4e501ec (slice set 48). Written: the console's placement only, an object with its filter. The script offers it and waits for its use, 600 s at most (ours), so an unreported use never stops the mission. That the console is this objective's is read from the identifier its object shares with the objective's own object (rows).`, [0.3, 10], true),
     {
       bundle: ACC,
       id: 0x2495f541,
@@ -288,6 +294,12 @@ def drop_d_seen():
 def defend_cleared():
     return ${e.D(...ALL)}
 
+# The next Fallen come when a player crosses the volume. The objective is to defend the Ghost, so a
+# player may stay with it: with every enemy so far dead they come after 15 seconds (#1826).
+def walked_or_cleared(volume, squads):
+    sleep_until(volume.is_triggered() or squads_dead(squads, []))
+    sleep_until_timeout(volume.is_triggered(), 15)  # open value: ours
+
 def begin_false_start():
     false_start.wake()
 
@@ -301,7 +313,7 @@ ${retask(ROOM)}
     ${arrive("west")}
     sleep(4)
     pt_drop_exit.reset()
-    sleep_until(pt_drop_exit.is_triggered())
+    walked_or_cleared(pt_drop_exit, [${ROOM.map(([n]) => n).join(", ")}])
 ${retask(FRONT)}
     sleep(2)
     sq_drop_initial.set_task("0x81B1F773")
@@ -326,7 +338,7 @@ script true_start():
     ${leave("east_1")}
     sleep(15)
     ${arrive("east_2")}
-    sleep_until(pt_accel_exit.is_triggered())
+    walked_or_cleared(pt_accel_exit, [${ALL.filter((n) => n !== "sq_drop_d").join(", ")}])
     sq_drop_d.set_task("${EAST_DROP}")
     drop_from(sq_dropship_east__pilot, sq_drop_c)
     drop_from(sq_dropship_east__pilot, sq_drop_d)
@@ -351,10 +363,10 @@ ${PATROL.map(([n, t]) => `    ${n}.set_task("${t}")\n    ${n}.place()`).join("\n
     {
       bundle: LT,
       id: 0x43f9e8c0,
-      header: `The launch tubes: in the bundle 0x43f9e8c0 (no name found for it), woken on entering slice 25 in the capture. The gate and the court take their tasks, delays and order from the 56578 reference notes of it, written here from tables. begin_gate() is the player back at the gate after the Hive cinematic: the three gate locks are deleted (the doors stand-in has made them with the other gate objects), two seconds on the gate's Knights and first thrall go in on their tasks, two on the thrall is retasked to the loiter task and the other three thralls come in on the objective a second apart (the reference only sets the objective; placing them there, on the first thrall's task, is ours: the original's gate fight has more thralls). The court: the turret group at pt_spawn_court_turret and the interior groups at pt_spawn_court_interior, each on its task, the volumes reset as the gate opens; the Knight (sq_court_high_b) goes in on its task when the party reaches the Ghost, its spawn performance started (place_knight(); the reference only sets the court groups' tasks; the original's Acolytes stand in the hall on arrival, so this places them at the same volumes). Written, ours: the helipad, tube and end squads, placed in the capture's order; the reference does not script them. The waits for a volume have no cap, as the reference has none. Not written: the gate's music, the Ghost's line and the tubes' ramps.`,
+      header: `The launch tubes: in the bundle 0x43f9e8c0 (no name found for it), woken on entering slice 25 in the capture. The gate and the court take their tasks, delays and order from the 56578 reference notes of it, written here from tables. shut_gate() makes the great gate (created without a position, so shut) and its three rune locks; unlock_gate() deletes the locks (the reference deletes them, never creates them) and orders the gate open. begin_gate() is the player back at the gate after the Hive cinematic: two seconds on the gate's Knights and first thrall go in on their tasks, two on the thrall is retasked to the loiter task and the other three thralls come in on the objective a second apart (the reference only sets the objective; placing them there, on the first thrall's task, is ours: the original's gate fight has more thralls). The court: the turret group at pt_spawn_court_turret and the interior groups at pt_spawn_court_interior, each on its task, the volumes reset as the gate opens; the Knight (sq_court_high_b) goes in on its task when the party reaches the Ghost, its spawn performance started (place_knight(); the reference only sets the court groups' tasks; the original's Acolytes stand in the hall on arrival, so this places them at the same volumes). Written, ours: the helipad, tube and end squads, placed in the capture's order; the reference does not script them. The waits for a volume have no cap, as the reference has none. Not written: the gate's music, the Ghost's line and the tubes' ramps.`,
       body(e) {
         e.bools.push("helipad_done = false");
-        e.obj("o_gate_lock01", "o_gate_lock02", "o_gate_lock03");
+        e.obj("o_gate_intro", "o_gate_lock01", "o_gate_lock02", "o_gate_lock03");
         e.sq("sq_gate_knights", "sq_gate_thrall_intro", "sq_gate_thrall_a", "sq_gate_thrall_c", "sq_gate_thrall_d", "sq_court_low_a", "sq_court_high_a", "sq_court_high_a_b", "sq_court_high_b");
         e.decl("performance", "sq_court_high_b_major_spawn_performance");
         e.trig("pt_spawn_court_turret", "pt_spawn_court_interior");
@@ -368,12 +380,23 @@ script helipad():
     ${e.F(/^sq_hp_/)}
     helipad_done = true
 
+def shut_gate():
+    o_gate_intro.create()
+${LOCKS.map((n) => `    ${n}.create()`).join("\n")}
+
+# Before the film, not after it: see the header.
+def unlock_gate():
+${LOCKS.map((n) => `    ${n}.delete_object()`).join("\n")}
+    o_gate_intro.set_device_position(1)
+
 def begin_gate():
+    # ours: once more for a slow client, as the recording repeats it (608.4 s). The film dropped the bundle, so it may be
+    # ignored; on a gate that is not there (after a hard wipe) it makes nothing.
+    o_gate_intro.snap_device_position(1)
     open_gate.wake()
 ${COURT.map(([pt]) => `    at_${pt.slice(3)}.wake()`).join("\n")}
 
 script open_gate():
-${LOCKS.map((n) => `    ${n}.delete_object()`).join("\n")}
     sleep(2)
     pt_spawn_court_turret.reset()
     pt_spawn_court_interior.reset()

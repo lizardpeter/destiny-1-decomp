@@ -57,11 +57,11 @@ describe("56578 natives", { skip }, () => {
 
   it("never replaces a verb the table already has", () => {
     const registered = [];
-    const table = { lookup: () => () => "theirs", verb: (name) => registered.push(name) };
+    const table = { lookup: () => () => "theirs", rowVerb: () => undefined, verb: (name) => registered.push(name) };
     const names = installNatives56578({ nativeRegistry: table }, () => undefined);
     assert.deepEqual([...names], []);
     assert.deepEqual(registered, []);
-    const empty = { lookup: () => undefined, verb: (name) => registered.push(name) };
+    const empty = { lookup: () => undefined, rowVerb: () => undefined, verb: (name) => registered.push(name) };
     assert.deepEqual([...installNatives56578({ nativeRegistry: empty }, () => undefined)], Object.keys(STUB_VERBS));
   });
 });

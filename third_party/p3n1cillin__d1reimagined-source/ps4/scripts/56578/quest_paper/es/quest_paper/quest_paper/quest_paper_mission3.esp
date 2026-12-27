@@ -11,12 +11,14 @@
 # squads, each after the one before is dead (ours); the two dropship squads are placed with the
 # first group and not waited on. The objective is done when the phase's trigger pt_subway (bound
 # to the phase's subway location; inferred) has fired or the squads are dead, whichever is first
-# (ours). The phase's disciples sequence and action point are not written.
+# (ours). The phase's disciples sequence is not written.
 
 quest_paper_objective pf_obj_goto_subway
+nav_point ap_disciples
 location subway
 player_trigger pt_subway
 encounter_handle bundle_65f8d907
+encounter_handle bundle_d1806916
 
 script init(): pass
 
@@ -27,7 +29,10 @@ def user_import():
 
 script main():
     pf_obj_goto_subway.announce()
+    pf_obj_goto_subway._player_objective.nav_point_activate(ap_disciples)  # waypoint: the live capture's
     bundle_65f8d907.begin_main()
     pt_subway.reset()
-    sleep_until(pt_subway.is_triggered() or bundle_65f8d907.main_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(pt_subway.is_triggered() or bundle_65f8d907.main_cleared() or bundle_d1806916.passed())
+    pf_obj_goto_subway._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_obj_goto_subway.finish()

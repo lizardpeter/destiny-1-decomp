@@ -19,6 +19,9 @@
 //! is building, reached through [`BubbleScriptBridge`]. Until that bridge lands, [`RecordingBridge`]
 //! stands in.
 //!
+//! With `D1_AH_PUBLIC_AMBIENT` an area's own scripts run its events, when they come included (`ps4/scripts/56578/ambient_*`,
+//! `ScriptBridge::take_event_over`); of this module they use the incidents. The rotation below then still starts nothing.
+//!
 //! ⚠ **Bungie's schedules were never published.** [`PLACEHOLDER_SCHEDULE`] is a labelled stand-in:
 //! its windows are not the game's, and its event names are the kinds of public event D1 had, not
 //! a list read from content.
@@ -249,6 +252,8 @@ pub enum EventPhase {
 /// `event_completion_reward2` (2413 → 3076), `event_completion_reward3` (2414 → 3077) and
 /// `public_event_complete_gold_tier` (604 → 732).
 pub const INCIDENT_PUBLIC_EVENT_COMPLETE: u32 = 1918;
+/// `public_event_engaged` (51539 342), said to a player as he took part.
+pub const INCIDENT_EVENT_ENGAGED: u32 = 415;
 pub const INCIDENT_EVENT_REWARD2: u32 = 3076;
 pub const INCIDENT_EVENT_REWARD3: u32 = 3077;
 pub const INCIDENT_EVENT_GOLD_TIER: u32 = 732;

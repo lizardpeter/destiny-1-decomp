@@ -114,9 +114,6 @@ script sc_tank():
     sq_tank.set_task("tank")
     carry_mark(sq_tank)
     sq_tank.place()
-    sq_fallen_left01.set_objective(obj_ground)
-    sq_fallen_left01.set_task("left01")
-    sq_fallen_left01.place()
     sq_fallen_left02.set_objective(obj_ground)
     sq_fallen_left02.set_task("left02")
     sq_fallen_left02.place()
@@ -153,8 +150,16 @@ script sc_tank():
     sq_fallen_shanks02.set_objective(obj_ground)
     sq_fallen_shanks02.set_task("shanks02")
     sq_fallen_shanks02.place()
-    sleep_until_timeout(squads_dead([sq_tank], []), 240)  # stand-in, ours: capped
+    sleep_until(squads_dead([sq_tank], []))
     tank_done = true
 
 def tank_cleared():
     return tank_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_tank.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_tank.area_passed()

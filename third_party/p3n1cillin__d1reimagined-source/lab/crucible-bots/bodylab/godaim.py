@@ -23,8 +23,7 @@ tick; before, the number went into its action, and brain.py took the lock-on awa
 10:50: with the eye point written exactly at the head (no forward offset) a still dummy took 0/12: the shot likely
 starts inside the shooter's own head. brain.py has always put it 0.5 m ahead, as player 0's camera sits.
 """
-import ctypes, math, struct
-from ctypes import wintypes as wt
+import math, struct
 import actions, goto, phantom
 
 CAVE = bytes.fromhex(
@@ -74,13 +73,10 @@ def eye_height(game):
 class GodAim:
     def __init__(self, game, act):
         self.g, self.p, self.act = game, game.p, act
-        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        k32.VirtualAllocEx.restype = ctypes.c_void_p
-        k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
-        self.data = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x04)
-        self.code = k32.VirtualAllocEx(self.p.h, None, 0x1000, 0x3000, 0x40)
+        self.data = self.p.alloc(0x1000)
+        self.code = self.p.alloc(0x1000, code=True)
         if not self.data or not self.code:
-            raise OSError('VirtualAllocEx failed')
+            raise OSError('no memory in the game')
         self.p.write(self.data, struct.pack('<II', 0, SLOTS).ljust(0x40 + SLOTS * 0x60, b'\0'))
         self.slot_of = {}
         self.chained = None
@@ -90,17 +86,15 @@ class GodAim:
         update 0x914A80 now goes through this cave, which jumps there."""
         a, base = self.act, self.g.base
         target = struct.pack('<Q', base + actions.TARGET)
-        # since the ray cave sits after the line-of-sight cave, the jump to the players update
-        # is in the RAY cave; looking only in the line-of-sight cave failed ('no jump to 0x914A80'), so the lock-on was
-        # off at the start of every match and the bots aimed with the slow Python aim (in sight but not firing 0.74).
-        # The last cave of the chain that holds the jump is the one to chain after.
+        # The last cave of the chain that holds the jump is the one to chain after. Which caves there are the action cave says itself
+        # (Actions.chain): with a list of its own here, each new cave behind the ray cave took the lock-on away without a word, and the
+        # bots aimed with the slow Python aim (in sight but not firing 0.74).
         host, i = None, -1
-        for h_ in (getattr(a, 'ray_code', None), a.los_code, a.code):
-            if h_:
-                i = self.p.read(h_, 0x200).rfind(target)
-                if i >= 0:
-                    host = h_
-                    break
+        for h_ in reversed(a.chain):
+            i = self.p.read(h_, 0x200).rfind(target)
+            if i >= 0:
+                host = h_
+                break
         if host is None:
             raise OSError('no jump to 0x914A80 in the action caves')  # 56578, unverified
         c = bytearray(CAVE)

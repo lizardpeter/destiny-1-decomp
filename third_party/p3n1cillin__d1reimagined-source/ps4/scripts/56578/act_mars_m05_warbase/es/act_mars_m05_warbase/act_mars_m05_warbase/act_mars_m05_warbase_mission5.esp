@@ -14,9 +14,13 @@
 
 act_mars_m05_warbase_goto_nav pf_trigger_wall
 act_mars_m05_warbase_objective pf_gen_obj_ambush
+nav_point ap_gatehouse_wall
 act_mars_m05_warbase_objective_nav pf_objective_button_door
 act_mars_m05_warbase_interact pf_placement_button_door
 encounter_handle enc_gatehouse_m05
+trigger_volume sv_mars_m5_gatehouse_climax_so
+trigger_group tg_mars_m5_gatehouse_climax_so bind(sv_mars_m5_gatehouse_climax_so)
+encounter_handle bundle_3d68033c  # recorded sequences
 
 script init(): pass
 
@@ -26,18 +30,41 @@ def user_import():
     pf_placement_button_door.bind_listener("0x5B54C09C")
 
 script main():
+    tg_mars_m5_gatehouse_climax_so.activate()
     enc_gatehouse_m05.place_doors()
     pf_trigger_wall.announce()
     sleep_until(pf_trigger_wall.reached())
     pf_trigger_wall.finish()
     pf_gen_obj_ambush.announce()
+    pf_gen_obj_ambush._player_objective.nav_point_activate(ap_gatehouse_wall)  # waypoint: the live capture's
     enc_gatehouse_m05.begin_waves()
     sleep_until(enc_gatehouse_m05.waves_cleared())
+    pf_gen_obj_ambush._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_gen_obj_ambush.finish()
     pf_objective_button_door.announce()
     pf_placement_button_door.arm()
     sleep_until(pf_placement_button_door.used())
     pf_placement_button_door.disarm()
+    pf_placement_button_door.scan(0.1, 2)
     enc_gatehouse_m05.begin_ambush_door()
     sleep_until(enc_gatehouse_m05.ambush_door_opened())
     pf_objective_button_door.finish()
+    tg_mars_m5_gatehouse_climax_so.deactivate()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_trigger_wall.seq_is_done())
+    bundle_3d68033c.seq_d_o2_s02.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_objective_button_door.seq_is_up())
+    bundle_3d68033c.seq_d_o2_s065.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(pf_placement_button_door.used())
+    sleep(1.7)
+    bundle_3d68033c.seq_d_o2_s07.cue_start()
+# end of recorded sequences

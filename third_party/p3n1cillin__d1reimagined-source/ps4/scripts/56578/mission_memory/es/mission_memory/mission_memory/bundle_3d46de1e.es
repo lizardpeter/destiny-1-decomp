@@ -158,6 +158,117 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_memory: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_8.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending():
+            if idle_after([sq_snowpit, sq_busstop, sq_wallcliff, sq_carchannel, sq_cliffrock, sq_ramp, sq_pedestal, sq_lake, sq_reinforcements, sq_gangplank_jumpers, sq_the_originals, sq_ketch_sniper, sq_ketch_gang, sq_ketch_cargo_snipers, sq_ketch_melee], []) > 0:
+                cw_0.give_up("sq_snowpit", sq_snowpit, true)
+                cw_1.give_up("sq_busstop", sq_busstop, true)
+                cw_2.give_up("sq_wallcliff", sq_wallcliff, false)
+                cw_3.give_up("sq_carchannel", sq_carchannel, true)
+                cw_4.give_up("sq_cliffrock", sq_cliffrock, true)
+                cw_5.give_up("sq_ramp", sq_ramp, true)
+                cw_6.give_up("sq_pedestal", sq_pedestal, false)
+                cw_8.give_up("sq_lake", sq_lake, true)
+                cw_10.give_up("sq_reinforcements", sq_reinforcements, false)
+                cw_11.give_up("sq_gangplank_jumpers", sq_gangplank_jumpers, true)
+                cw_12.give_up("sq_the_originals", sq_the_originals, false)
+                cw_13.give_up("sq_ketch_sniper", sq_ketch_sniper, true)
+                cw_14.give_up("sq_ketch_gang", sq_ketch_gang, false)
+                cw_15.give_up("sq_ketch_cargo_snipers", sq_ketch_cargo_snipers, true)
+                cw_16.give_up("sq_ketch_melee", sq_ketch_melee, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_snowpit:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_busstop:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_carchannel:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_cliffrock:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ramp:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_lake:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_gangplank_jumpers:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ketch_sniper:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_ketch_cargo_snipers:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_snowpit:
+        return cw_0.still_for()
+    if sq == sq_busstop:
+        return cw_1.still_for()
+    if sq == sq_wallcliff:
+        return cw_2.still_for()
+    if sq == sq_carchannel:
+        return cw_3.still_for()
+    if sq == sq_cliffrock:
+        return cw_4.still_for()
+    if sq == sq_ramp:
+        return cw_5.still_for()
+    if sq == sq_pedestal:
+        return cw_6.still_for()
+    if sq == sq_lake:
+        return cw_8.still_for()
+    if sq == sq_reinforcements:
+        return cw_10.still_for()
+    if sq == sq_gangplank_jumpers:
+        return cw_11.still_for()
+    if sq == sq_the_originals:
+        return cw_12.still_for()
+    if sq == sq_ketch_sniper:
+        return cw_13.still_for()
+    if sq == sq_ketch_gang:
+        return cw_14.still_for()
+    if sq == sq_ketch_cargo_snipers:
+        return cw_15.still_for()
+    if sq == sq_ketch_melee:
+        return cw_16.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -253,3 +364,7 @@ script sc_ketch():
 
 def ketch_cleared():
     return ketch_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_snowpit.area_entered()

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Implementation of the typed JSON bridge codec (see d1l/ui_bridge.h).
@@ -11,6 +11,7 @@
 #include <set>
 
 #include "d1l/account.h"
+#include "d1l/bindings.h"
 #include "d1l/json.h"
 #include "d1l/session.h"
 #include "update.h"
@@ -306,6 +307,7 @@ std::string encodeInfoMessage(const InfoSnapshot& info) {
     payload["status"] = Json::string(sanitizeBridgeText(info.status));
     payload["news"] = Json::string(sanitizeBridgeText(info.news));
     payload["teleport"] = Json::boolean(info.teleport);
+    payload["teleportKey"] = Json::string(sanitizeBridgeText(info.teleportKey));
     payload["language"] = Json::number(info.language);
     payload["setup"] = Json::string(sanitizeBridgeText(info.setup));
     payload["setupState"] = Json::string(sanitizeBridgeText(info.setupState));
@@ -393,6 +395,38 @@ std::string encodeGameMessage(const LauncherSettings& s, bool hasNative, bool sa
     return msg.dump(0);
 }
 
+std::string encodeKeysMessage(const std::map<std::string, std::string>& keys, bool pcLayout, bool native, bool saved, std::string_view error) {
+    // Json has no array factory: each action is its own object under its place in the list.
+    std::string list = "[";
+    for (const BindAction& a : bindActions()) {
+        const auto it = keys.find(a.id);
+        Json one = Json::object();
+        one["id"] = Json::string(a.id);
+        one["label"] = Json::string(a.label);
+        one["key"] = Json::string(it != keys.end() && bindableFor(a, it->second) ? it->second : std::string(a.defaultKey));
+        one["defaultKey"] = Json::string(a.defaultKey);
+        one["shortcut"] = Json::boolean(isShortcut(a));
+        list += (list.size() > 1 ? "," : "") + one.dump(0);
+    }
+    Json actions;
+    std::string ignored;
+    Json::parse(list + "]", actions, ignored);
+    Json names = Json::object();
+    for (const std::string& k : bindableKeys()) names[k] = Json::string(keyLabel(k));
+    names[kUnmapped] = Json::string(keyLabel(kUnmapped));
+    Json payload = Json::object();
+    payload["actions"] = std::move(actions);
+    payload["names"] = std::move(names);
+    payload["pcLayout"] = Json::boolean(pcLayout);
+    payload["native"] = Json::boolean(native);
+    payload["saved"] = Json::boolean(saved);
+    payload["error"] = Json::string(sanitizeBridgeText(error));
+    Json msg = Json::object();
+    msg["type"] = Json::string("state/keys");
+    msg["payload"] = std::move(payload);
+    return msg.dump(0);
+}
+
 std::string encodeServersMessage(const ServersSnapshot& s) {
     Json payload = Json::object();
     payload["servers"] = Json::string(s.servers == Servers::Local ? "local" : "hosted");
@@ -400,6 +434,7 @@ std::string encodeServersMessage(const ServersSnapshot& s) {
     payload["keySaved"] = Json::boolean(s.keySaved);
     payload["guardian"] = Json::string(accountNameOk(s.guardian) ? s.guardian : std::string());
     payload["renameWhy"] = Json::string(sanitizeBridgeText(s.renameWhy));
+    payload["resetWhy"] = Json::string(sanitizeBridgeText(s.resetWhy));
     payload["notice"] = Json::string(sanitizeBridgeText(s.notice));
     payload["error"] = Json::string(sanitizeBridgeText(s.error));
     Json msg = Json::object();
@@ -666,6 +701,25 @@ BridgeAction parseClientAction(std::string_view jsonText) {
         if (act.error.empty()) act.type = ActionType::SaveGame;
         return act;
     }
+    if (kind == "settings/get-keys") {
+        act.type = ActionType::GetKeys;
+        return act;
+    }
+    if (kind == "settings/save-keys") {
+        const Json* payload = doc.find("payload");
+        const Json* keys = payload ? payload->find("keys") : nullptr;
+        for (const BindAction& a : bindActions()) {
+            const Json* key = keys && keys->isObject() ? keys->find(a.id) : nullptr;
+            if (!key || !key->isString() || !bindableFor(a, key->asString())) {
+                act.keys.clear();
+                act.error = "settings/save-keys requires a key that can be bound for every action";
+                return act;
+            }
+            act.keys[a.id] = key->asString();
+        }
+        act.type = ActionType::SaveKeys;
+        return act;
+    }
     if (kind == "settings/get-servers") {
         act.type = ActionType::GetServers;
         return act;
@@ -699,6 +753,13 @@ BridgeAction parseClientAction(std::string_view jsonText) {
             act.error = "settings/start-over requires payload.confirmed";
             return act;
         }
+        const Json* server = payload->find("server");
+        const std::string to = server && server->isString() ? server->asString() : "";
+        if (to != "this-pc" && to != "ours" && to != "test") {
+            act.error = "settings/start-over requires payload.server of this-pc, ours or test";
+            return act;
+        }
+        act.server = to;
         act.type = ActionType::StartOver;
         return act;
     }
@@ -711,6 +772,11 @@ BridgeAction parseClientAction(std::string_view jsonText) {
         }
         act.type = ActionType::RenameGuardian;
         act.name = to->asString();
+        return act;
+    }
+    if (kind == "tools/open-sandbox") {
+        act.type = ActionType::TestTool;
+        act.target = "sandbox";
         return act;
     }
     if (kind == "tools/teleport" || kind == "tools/open-items") {

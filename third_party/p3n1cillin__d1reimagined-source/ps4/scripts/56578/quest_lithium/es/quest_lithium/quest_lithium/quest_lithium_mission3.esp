@@ -12,11 +12,12 @@
 # once the phase's boss trigger (pt_boss_trig_phase, bound to tv_boss_trig_phase) has fired or the
 # waves are dead, whichever is first (ours: so the phase cannot stall on a trigger that never
 # fires). The objective is done when the boss is dead. The phase's monitor pm_mesa, its location,
-# its action point and the door lock (pt_lock_door, mesa_prox_door) are not written. The activity
-# is completed after it: the phase waits a short time and completes the activity, and the lifetime
-# then ends the game after the results (30 follows the #506 scripts' usage, unverified).
+# and the door lock (pt_lock_door, mesa_prox_door) are not written. The activity is completed
+# after it: the phase waits a short time and completes the activity, and the lifetime then ends
+# the game after the results (30 follows the #506 scripts' usage, unverified).
 
 quest_lithium_objective lithium_main_mesa_objective
+nav_point ap
 encounter_handle bundle_75bb76f0
 trigger_volume tv_boss_trig_phase
 player_trigger pt_boss_trig_phase bind(tv_boss_trig_phase)
@@ -28,11 +29,13 @@ script complete():
 
 script main():
     lithium_main_mesa_objective.announce()
+    lithium_main_mesa_objective._player_objective.nav_point_activate(ap)  # waypoint: the live capture's
     bundle_75bb76f0.begin_waves()
     pt_boss_trig_phase.reset()
     sleep_until(pt_boss_trig_phase.is_triggered() or bundle_75bb76f0.waves_cleared())
     bundle_75bb76f0.begin_boss()
     sleep_until(bundle_75bb76f0.boss_cleared())
+    lithium_main_mesa_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     lithium_main_mesa_objective.finish()
     sleep(3)  # open value: ours
     set_activity_complete()

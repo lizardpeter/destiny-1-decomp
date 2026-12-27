@@ -50,6 +50,8 @@ pub mod layout {
 /// not a reward rule.
 pub const COMPLETION_PROGRESSIONS: [u16; 5] = [117, 118, 124, 249, 250];
 pub const CHARACTER_LEVEL: &str = "character_level";
+/// Its runtime index, the key of its entry in a profile.
+pub const CHARACTER_LEVEL_INDEX: u16 = 117;
 pub const CHARACTER_PRESTIGE: &str = "character_prestige";
 
 const BUILTIN_CURVES: &str = include_str!("../../../../fixtures/56578/progression/progression-curves.tsv");
@@ -104,6 +106,22 @@ impl Curve {
         match (self.repeat_last, self.steps.last()) {
             (true, Some(&last)) if last > 0 => level + ((progress - total) / u64::from(last)) as u32,
             _ => level,
+        }
+    }
+
+    /// How far `progress` is into the step it is on, 0.0 to under 1.0 (the experience bar): 0.0 at the
+    /// start of a step, and past the last one of a curve that does not repeat.
+    pub fn part(&self, progress: u64) -> f32 {
+        let mut left = progress;
+        for &s in &self.steps {
+            if left < u64::from(s) {
+                return (left as f64 / f64::from(s)) as f32;
+            }
+            left -= u64::from(s);
+        }
+        match (self.repeat_last, self.steps.last()) {
+            (true, Some(&last)) if last > 0 => ((left % u64::from(last)) as f64 / f64::from(last)) as f32,
+            _ => 0.0,
         }
     }
 
@@ -493,6 +511,13 @@ pub fn start_activity(obj: &mut [u8], activity: u16) -> anyhow::Result<String> {
     Ok(format!("activity {activity} started"))
 }
 
+/// The level a profile object says. None with no level entry: that is not a level.
+pub fn character_level(obj: &[u8]) -> Option<u32> {
+    check(obj).ok()?;
+    let xp = progressions(obj).get(&CHARACTER_LEVEL_INDEX)?.0;
+    Some(Curves::load().by_name(CHARACTER_LEVEL)?.level(xp.into()))
+}
+
 /// XP into the profile through the curves (character_level, then character_prestige).
 pub fn add_xp(obj: &mut [u8], curves: &Curves, amount: u32) -> anyhow::Result<XpGrant> {
     check(obj)?;
@@ -507,8 +532,28 @@ pub fn add_xp(obj: &mut [u8], curves: &Curves, amount: u32) -> anyhow::Result<Xp
     if g.prestige_xp != px {
         set_progress(obj, prestige, g.prestige_xp)?;
     }
+    pay_prestige_motes(obj, &g);
     Ok(g)
 }
+
+/// `D1_PRESTIGE_MOTES=1` (#1756): every full bar past level 40 (25,000 character_prestige) pays 5 Motes of Light, as every
+/// live capture of the original that crosses one shows. XP is never refused for it: a full bucket only loses the Motes.
+fn pay_prestige_motes(obj: &mut [u8], g: &XpGrant) {
+    let motes = MOTES_PER_BAR * g.prestige_after.saturating_sub(g.prestige_before);
+    if motes == 0 || !std::env::var("D1_PRESTIGE_MOTES").is_ok_and(|v| v == "1") {
+        return;
+    }
+    let paid = crate::content::bucket_of(MOTE_OF_LIGHT).ok_or_else(|| anyhow::anyhow!("no bucket"))
+        .and_then(|b| crate::player_store::add_profile_stack(obj, MOTE_OF_LIGHT, b, motes.into()));
+    match paid {
+        Ok(n) => tracing::info!("      💾 +{motes} Motes of Light for {} full bar(s) past level 40: {n}", motes / MOTES_PER_BAR),
+        Err(e) => tracing::warn!("      💾 {motes} Motes of Light for a full bar past level 40 not given: {e}"),
+    }
+}
+
+/// A Mote of Light's content index (hash 937555249), and what a full bar past level 40 pays.
+const MOTE_OF_LIGHT: u16 = 889;
+const MOTES_PER_BAR: u32 = 5;
 
 /// Complete `activity`: field [6] completed (0 -> 1 is what the client announces), the reward's
 /// completion subs, and its XP topped up so the activity has given `reward.xp` since it started
@@ -592,6 +637,16 @@ pub fn total_xp(obj: &[u8], curves: &Curves) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_part_of_a_level_is_the_experience_bar() {
+        let c = Curves::load();
+        let level = c.by_name(CHARACTER_LEVEL).unwrap();
+        assert_eq!([level.part(0), level.part(450), level.part(900), level.part(900 + 1025)], [0.0, 0.5, 0.0, 0.25]);
+        assert_eq!((level.part(346_000), level.part(400_000)), (0.0, 0.0), "level 40: the prestige entry's bar");
+        let prestige = c.by_name(CHARACTER_PRESTIGE).unwrap();
+        assert_eq!((prestige.part(12_500), prestige.part(27_500)), (0.5, 0.1), "it repeats");
+    }
 
     fn obj() -> Vec<u8> {
         vec![0u8; layout::OBJECT_BYTES]
@@ -826,6 +881,47 @@ mod tests {
         assert_eq!((ev.refundable_sales, ev.sales), (67, 123));
         assert_eq!(f.window_secs(3917130357, Some(ev.item_hashes[0])), Some(900));
         assert_eq!(f.window_secs(3917130357, Some(1)), None, "a sale that is not refundable");
+    }
+
+    /// `D1_PRESTIGE_MOTES` (#1756): 5 Motes for each full bar past level 40, only with the knob on; a full bucket loses the
+    /// Motes, never the experience.
+    #[test]
+    fn a_full_bar_past_level_40_pays_motes() {
+        let _env = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let c = Curves::parse(BUILTIN_CURVES);
+        let top = c.by_name(CHARACTER_LEVEL).unwrap().cap().unwrap() as u32;
+        let (first, n, _) = crate::vendor::bucket(crate::content::bucket_of(MOTE_OF_LIGHT).unwrap()).unwrap();
+        let entry = |o: &[u8]| (first..first + n).map(|s| crate::vendor::profile_entry(o, s)).filter(|e| e.0 == MOTE_OF_LIGHT).map(|e| e.1).collect::<Vec<_>>();
+        let empty = |content: u16| {
+            let mut o = obj();
+            ensure_progressions(&mut o, &COMPLETION_PROGRESSIONS).unwrap();
+            for s in first..first + n {
+                let e = crate::vendor::PROFILE_SLOTS + 32 * s as usize;
+                o[e..e + 2].copy_from_slice(&content.to_le_bytes());
+            }
+            o
+        };
+        std::env::set_var("D1_PRESTIGE_MOTES", "");
+        let mut o = empty(0xFFFF);
+        add_xp(&mut o, &c, top + 24_990).unwrap();
+        add_xp(&mut o, &c, 10).unwrap();
+        assert_eq!(entry(&o), Vec::<u32>::new(), "empty is off");
+        std::env::set_var("D1_PRESTIGE_MOTES", "1");
+        let mut o = empty(0xFFFF);
+        add_xp(&mut o, &c, top + 24_990).unwrap();
+        assert_eq!(entry(&o), Vec::<u32>::new(), "reaching level 40 and most of the first bar");
+        add_xp(&mut o, &c, 9).unwrap();
+        assert_eq!(entry(&o), Vec::<u32>::new());
+        add_xp(&mut o, &c, 1).unwrap();
+        assert_eq!(entry(&o), [5]);
+        add_xp(&mut o, &c, 100).unwrap();
+        assert_eq!(entry(&o), [5], "paid once");
+        add_xp(&mut o, &c, 75_000).unwrap();
+        assert_eq!(entry(&o), [20], "three bars at once, into the same stack");
+        let mut full = empty(1);
+        let g = add_xp(&mut full, &c, top + 25_000).unwrap();
+        assert_eq!((entry(&full), g.prestige_xp), (vec![], 25_000), "a full bucket");
+        std::env::remove_var("D1_PRESTIGE_MOTES");
     }
 
     #[test]

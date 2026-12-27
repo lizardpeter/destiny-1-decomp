@@ -14,30 +14,37 @@
 # waypoint monitor are not written.
 
 strike_oyster_objective kill_bowl_generic_objective
+nav_point ap_intro
 object o_gate_intro
 object o_gate_exit
 object o_gate_exit_ketch
 object o_gate_exit_screen
 encounter_handle bundle_6e792092
+encounter_handle bundle_26f3186d
+encounter_handle bundle_cc212d95
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    o_gate_intro.create()
+    o_gate_exit.create()
+    o_gate_exit_ketch.create()
+    o_gate_exit_screen.create()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
-    o_gate_intro.create()
+    bundle_26f3186d.open_rush_gate()
     o_gate_intro.set_device_position(1)
-    o_gate_exit.create()
     o_gate_exit.set_device_position(1)
-    o_gate_exit_ketch.create()
     o_gate_exit_ketch.set_device_position(1)
-    o_gate_exit_screen.create()
     o_gate_exit_screen.set_device_position(1)
     kill_bowl_generic_objective.announce()
+    kill_bowl_generic_objective._player_objective.nav_point_activate(ap_intro)  # waypoint: by analogy (ours)
     bundle_6e792092.begin_gateway()
     bundle_6e792092.begin_bowl()
-    sleep_until(bundle_6e792092.bowl_cleared() or bundle_6e792092.exit_reached())  # a party that left the bowl is not held up by what it left alive
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(bundle_6e792092.bowl_cleared() or bundle_6e792092.exit_reached() or bundle_cc212d95.entered())  # a party that left the bowl is not held up by what it left alive
+    kill_bowl_generic_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     kill_bowl_generic_objective.finish()
-    sleep_until(bundle_6e792092.exit_reached())
+    sleep_until(bundle_6e792092.exit_reached() or bundle_cc212d95.entered())

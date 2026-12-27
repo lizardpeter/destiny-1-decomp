@@ -18,12 +18,11 @@
 #   d1-mac.sh hosted [orbit|mission1 [ACTIVITY]|tower|together|test-together]  the same on our servers: d1-relay + emulator, no local servers
 #   d1-mac.sh tune fast [WxH]  speed settings in config.json: asynchronous, quieter logging and a lower
 #                        internal resolution (default 1280x720); tune default puts them back; tune show
+#   d1-mac.sh items-env  KEY=VALUE lines for tools/item_manager/item_manager.py (the launcher's Items button)
 #   d1-mac.sh perfcheck  while the game runs (second Terminal tab): where the time goes, saved to the run folder
 #
 # Per-run knobs (environment or mac.env):
 #   D1_MAC_EMU_ENV="K=V K=V"  extra emulator knobs after the profile's, e.g. "D1_FPS=30 D1_DRAW_STATS=1"
-#   D1_MAC_VK_ICD=FILE.json   another Vulkan driver (an x86_64 or universal one, e.g. the LunarG SDK's MoltenVK). On an Intel Mac
-#                        the release's bundled MoltenVK (bin/macos/moltenvk/) is the default; Apple Silicon uses KosmicKrisp
 #   D1_MAC_NET=auto|contained|lab  which network hosted uses. auto: the emulator's own contained network when its binary has one,
 #                        else the lab network that net-up makes
 #
@@ -31,18 +30,18 @@
 # reopen Terminal. Without it macOS hands no gamepad to the emulator.
 #   d1-mac.sh status     what is set up and what is listening
 #
-# Settings come from the environment or ~/.config/d1reimagined/mac.env (KEY=VALUE lines):
+# Settings come from the environment or ~/.config/ProjectTiger/mac.env (KEY=VALUE lines):
 #   D1_GAME     the base dump folder (holds eboot.bin, sce_sys, packages)
 #   D1_UPDATE   the update folder (default: $D1_GAME-UPDATE, or $D1_GAME-patch when only that is there)
 #   D1_SRC      the project-tiger-source checkout
 #   D1_EMU      the folder holding the built shadps4 (build-d1)
-#   D1_DATA     where generated files and run folders go (default ~/Library/Application Support/D1Reimagined)
+#   D1_DATA     where generated files and run folders go (default ~/Library/Application Support/ProjectTiger/data)
 #   D1_PLAYER_NAME  the Guardian name a run signs in as (3 to 16 letters, digits, _ or -; default D1Guardian): users.json user
 #               1000's shadnet_npid is set to it by config and at every hosted start
 #   D1_CREATE_GUARDIAN=1  on This PC the game's own character creation (race, gender, class, look) at sign-in, until a Guardian has been
 #               created, instead of the ready-made Titan (the responder's D1_CREATE_IF_NEW; the same opt-in as linux/d1-linux.sh)
 #
-# Hosted play also needs, in ~/.config/d1reimagined/:
+# Hosted play also needs, in ~/.config/ProjectTiger/:
 #   tester-key     your tester key, one line (mode 600; /tester-key in our Discord). It is only ever handed to d1-relay as a file.
 #   launcher.env   a line D1_RELAY_URL=... (also looked for in $D1_SRC and the folder above this script), or set
 #                  D1_LAUNCHER_RELAY_URL for one run. Without either, the address is asked of the project's API with the key,
@@ -64,9 +63,23 @@ CONTAINED_HOST=127.77.0.2   # the contained network's host side
 LOW_PORT_OFFSET=20000       # d1-relay listens for the guest's ports 80 and 443 at 20080 and 20443 (no root for the relay)
 BEGIN='# >>> D1 local redirects (d1-mac.sh)'
 END='# <<< D1 local redirects'
-CONF_DIR="$HOME/.config/d1reimagined"
+# The folders under their new names, moved from the old ones before anything is opened in them (d1-folders.sh, beside this file in a
+# release and in ../linux in the source tree).
+_d1f="$(dirname "$0")/d1-folders.sh"; [[ -f "$_d1f" ]] || _d1f="$(dirname "$0")/../linux/d1-folders.sh"
+. "$_d1f"; d1_move_old_folders; unset _d1f
+CONF_DIR="$(d1_folder "$HOME/.config/ProjectTiger" "$HOME/.config/d1reimagined")"
 CONF="$CONF_DIR/mac.env"
 [[ -f "$CONF" ]] && set -a && . "$CONF" && set +a
+# One set of setting names on all three systems: the Windows launcher's (launcher.env). The older Linux names D1_FPS60, D1_WIDTH and
+# D1_HEIGHT still work when the new one is not set, so nobody loses a setting; the new one wins when both are.
+adopt_setting_names() {
+    if [[ -n "${D1_LAUNCHER_FPS60:-}" ]]; then
+        if [[ "$D1_LAUNCHER_FPS60" == 0 ]]; then D1_FPS60=""; else D1_FPS60=1; fi
+    fi
+    [[ -z "${D1_LAUNCHER_WIDTH:-}" ]] || D1_WIDTH="$D1_LAUNCHER_WIDTH"
+    [[ -z "${D1_LAUNCHER_HEIGHT:-}" ]] || D1_HEIGHT="$D1_LAUNCHER_HEIGHT"
+}
+adopt_setting_names
 # "Match my monitor" (D1_FPS=monitor, the Windows launcher's word): the cap is the monitor's refresh rate minus 3, 30 to 1000, so the present queue
 # stays empty (monitorFpsCap in tools/launcher/src/session.cpp). The launcher gives the rate for each start (D1_LAUNCHER_MONITOR_HZ); without a
 # known one (this script run by hand, or 0 or 1) there is no cap and the session's default stays. The emulator only ever sees a number.
@@ -79,10 +92,21 @@ resolve_monitor_fps() {
     export D1_FPS="$cap"
 }
 resolve_monitor_fps
-D1_DATA="${D1_DATA:-$HOME/Library/Application Support/D1Reimagined}"
+D1_DATA="${D1_DATA:-$(d1_folder "$HOME/Library/Application Support/ProjectTiger/data" "$HOME/Library/Application Support/D1Reimagined")}"
 D1_GAME="${D1_GAME:-}"; [[ "$D1_GAME" == /*[^/]/ ]] && D1_GAME="${D1_GAME%/}"
 if [[ -z "${D1_UPDATE:-}" && ! -d "${D1_GAME:-}-UPDATE" && -d "${D1_GAME:-}-patch" ]]; then D1_UPDATE="$D1_GAME-patch"; fi
 D1_UPDATE="${D1_UPDATE:-${D1_GAME:-}-UPDATE}"
+
+# The game's packages folders for the oracle, as in PATH: the game's, then the update's. A split dump needs both: the update holds
+# the newest item tables, and they point back at data only the base has.
+package_dirs() {
+    local d out=""
+    for d in ${D1_GAME:+"$D1_GAME/packages"} ${D1_UPDATE:+"$D1_UPDATE/packages"}; do
+        [[ -d "$d" ]] || continue
+        if [[ "$out$d" == *:* ]]; then out="$d"; else out+="${out:+:}$d"; fi  # a ":" in a folder's name: one folder, the update's
+    done
+    printf '%s' "$out"
+}
 EMU_USER="$HOME/Library/Application Support/shadPS4"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # The macOS release zip: this file is <root>/macos/d1-mac.sh and <root>/bin/macos/ holds the emulator (shadps4 and its Vulkan
@@ -90,16 +114,11 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 if [[ -f "$HERE/../RELEASE.txt" && -d "$HERE/../bin/macos" && "${D1_USE_OWN:-}" != 1 ]]; then
     D1_SRC="$(cd "$HERE/.." && pwd)"; D1_EMU="$D1_SRC/bin/macos"; D1_SERVER_BIN="$D1_EMU/servers"
 fi
-# An Intel Mac (x86_64): the bundled KosmicKrisp driver is for Apple GPUs, so use the bundled MoltenVK unless D1_MAC_VK_ICD is set.
-# The emulator is an x86_64 program: it runs natively here (no `arch` prefix), through Rosetta 2 on Apple Silicon.
-D1_MAC_VK_NOTE=""
-if [[ -z "${D1_MAC_VK_ICD:-}" && "$(uname -m)" == x86_64 && -f "${D1_EMU:-/nonexistent}/moltenvk/MoltenVK_icd.json" ]]; then
-    D1_MAC_VK_ICD="$D1_EMU/moltenvk/MoltenVK_icd.json"; D1_MAC_VK_NOTE=" (bundled MoltenVK: Intel Mac)"
-fi
 ELF="$D1_DATA/eboot-56578.elf"
 MANIFEST="$D1_DATA/manifest-56578.bin"
 PATCH="$D1_DATA/d1-lab-orbit-0133.xml"
-PF_ANCHOR=com.apple/d1reimagined
+PF_ANCHOR=com.apple/projecttiger
+PF_OLD_ANCHOR=com.apple/d1reimagined   # releases before the rename
 PF_TOKEN="$D1_DATA/pf-token"
 out=""
 pids=()
@@ -128,12 +147,49 @@ die() { printf 'd1-mac: %s\n' "$*" >&2; exit 1; }
 need() { [[ -n "${!1:-}" ]] || die "set $1 (environment or $CONF)"; }
 bin_dir() { echo "${D1_SERVER_BIN:-$D1_SRC/ps4/d1-server/target/release}"; }
 
+# The client patch for the emulator, AppVer matched to the param.sfo it loads (as tools/ps4_setup/D1ClientPatch.ps1): another label and
+# the emulator skips the whole patch.
+APPVER=01.33
+write_patch() { sed "s/AppVer=\"01\.00\"/AppVer=\"$APPVER\"/g" "$D1_SRC/ps4/patches/CUSA00219-56578-lab-orbit.xml" > "$PATCH"; }
+# Sets APPVER and VERSION_TEXT. 0: the updated game; 3: the old 1.00 program; else it cannot be told.
+read_version() {
+    local out="" rc=0 label tool="$HERE/d1_ui_bridge.py"
+    [[ -f "$tool" ]] || tool="$HERE/../linux/d1_ui_bridge.py"      # the source tree; a release has it next to this file
+    out="$(python3 -I "$tool" "$D1_GAME" "$D1_UPDATE" "$D1_DATA/eboot-build.json")" || rc=$?
+    out="${out//$'\r'/}"; label="${out%%$'\n'*}"; VERSION_TEXT=""
+    [[ "$out" != *$'\n'* ]] || VERSION_TEXT="${out#*$'\n'}"
+    [[ ! "$label" =~ ^[0-9A-Za-z._-]{1,16}$ ]] || APPVER="$label"
+    return "$rc"
+}
+# Stops a start of the old game before anything is launched, and makes the client patch fresh.
+check_version() {
+    local rc=0; read_version || rc=$?
+    case "$rc" in
+        0) ;;
+        3) die "$VERSION_TEXT" ;;
+        *) say "note: ${VERSION_TEXT:-Could not check the game version.} Starting anyway." ;;
+    esac
+    [[ ! -f "$PATCH" ]] || write_patch
+    [[ "$rc" != 0 ]] || check_copy      # the check knows the updated game's files only
+}
+# Stops a start of a copy of the game that is known not to run (files missing, damaged or still encrypted), as Setup does on Windows.
+check_copy() {
+    local out="" rc=0 line tool="$HERE/d1_ui_bridge.py"
+    [[ -f "$tool" ]] || tool="$HERE/../linux/d1_ui_bridge.py"
+    [[ -f "$D1_DATA/package-check.json" ]] || say "checking your copy of the game..."
+    out="$(python3 -I "$tool" copy "$D1_GAME" "$D1_UPDATE" "$D1_DATA/package-check.json" "$(bin_dir)/d1-pkg" \
+        "$D1_SRC/ps4/fixtures/56578/package-generations.txt")" || rc=$?
+    [[ "$rc" != 3 ]] || die "$out"
+    while IFS= read -r line; do [[ -z "$line" ]] || say "WARNING: $line"; done <<<"$out"
+}
+
 cmd_prepare() { # $1 = hosted: only the client patch
     need D1_GAME; need D1_SRC
     if [[ "${1:-}" == hosted ]]; then
         mkdir -p "$D1_DATA"
-        sed 's/AppVer="01.00"/AppVer="01.33"/g' "$D1_SRC/ps4/patches/CUSA00219-56578-lab-orbit.xml" > "$PATCH"
-        say "ok: client patch $PATCH ($(grep -c 'AppVer="01.33"' "$PATCH") sections)"
+        read_version || true      # only the patch's label here: a start is what refuses the old game
+        write_patch
+        say "ok: client patch $PATCH ($(grep -c "AppVer=\"$APPVER\"" "$PATCH") sections)"
         say "hosted only: no ELF or manifest needed (our servers have their own)"; return 0
     fi
     [[ -d "$D1_UPDATE" ]] || die "no update folder at $D1_UPDATE (set D1_UPDATE)"
@@ -151,9 +207,9 @@ cmd_prepare() { # $1 = hosted: only the client patch
     elif grep -aqs CUSA00219 "$D1_GAME/sce_sys/param.sfo"; then
         say "WARNING: your copy of the game does not look complete: its package list differs from a full CUSA00219 01.33 copy. The game will probably crash after 'Preparing'. Copy the game and its update again, then prepare again (manifest sha256 $sha)."
     else say "NOTE: manifest sha256 $sha differs from the CUSA00219 pin (expected for another region's packages; tell the developer)"; fi
-    # The lab client patch with AppVer matched to a base+update dump (APP_VER 01.33).
-    sed 's/AppVer="01.00"/AppVer="01.33"/g' "$D1_SRC/ps4/patches/CUSA00219-56578-lab-orbit.xml" > "$PATCH"
-    say "ok: client patch $PATCH ($(grep -c 'AppVer="01.33"' "$PATCH") sections)"
+    read_version || true
+    write_patch
+    say "ok: client patch $PATCH ($(grep -c "AppVer=\"$APPVER\"" "$PATCH") sections)"
 }
 
 hosts_names() { awk '/^[[:space:]]*127\.0\.0\.1[[:space:]]/ {print $2}' "$D1_SRC/tools/ps4_setup/d1-hosts.txt" | awk '!seen[$0]++'; }
@@ -170,7 +226,7 @@ write_hosts() { # $1 = target address, or empty to remove the block
 }
 
 pf_off() { # remove the old pf rule and release the pf enable this script took (if any)
-    sudo pfctl -a "$PF_ANCHOR" -F all >/dev/null 2>&1 || true
+    for a in "$PF_ANCHOR" "$PF_OLD_ANCHOR"; do sudo pfctl -a "$a" -F all >/dev/null 2>&1 || true; done
     if [[ -s "$PF_TOKEN" ]]; then sudo pfctl -X "$(cat "$PF_TOKEN")" >/dev/null 2>&1 || true; rm -f "$PF_TOKEN"; fi
 }
 
@@ -268,12 +324,19 @@ cmd_config() {
     [[ -f "$EMU_USER/users.json" ]] && cp "$EMU_USER/users.json" "$EMU_USER/users.json.d1-backup-$stamp"
     local npid=D1Guardian   # the Guardian's name, as the launcher passes it: 3 to 16 letters, digits, _ or -
     [[ "${D1_PLAYER_NAME:-}" =~ ^[A-Za-z0-9_-]{3,16}$ ]] && npid="$D1_PLAYER_NAME"
-    python3 -I - "$EMU_USER" "$D1_SRC/tools/ps4_setup/shadps4-config.d1.json" <<'PY'
-import json, sys, pathlib
+    D1_WIDTH="${D1_WIDTH:-}" D1_HEIGHT="${D1_HEIGHT:-}" python3 -I - "$EMU_USER" "$D1_SRC/tools/ps4_setup/shadps4-config.d1.json" <<'PY'
+import json, os, sys, pathlib
 user, tmpl = pathlib.Path(sys.argv[1]), json.load(open(sys.argv[2]))
 cfg_p = user / "config.json"; cfg = json.loads(cfg_p.read_text(encoding="utf-8-sig"))
 for sec, kv in tmpl.items():
     cfg.setdefault(sec, {}).update(kv)
+w, h = os.environ.get("D1_WIDTH", ""), os.environ.get("D1_HEIGHT", "")
+if w.isdigit() and h.isdigit() and (int(w), int(h)) != (1920, 1080):
+    cfg["D1Video"] = {**cfg.get("D1Video", {}), "width": int(w), "height": int(h)}   # F10's field of view and the rest stay; the render-size route (apply_emu_env sets D1_VIDEO=1)
+    print(f"ok: render size {w}x{h} (D1Video in config.json)")
+else:
+    for k in ("width", "height"):
+        cfg.get("D1Video", {}).pop(k, None)
 gen = cfg.get("General", {})
 for k in tmpl.get("Network", {}):   # the network keys live in Network only (d1/README.md)
     gen.pop(k, None)
@@ -306,11 +369,88 @@ apply_emu_env() {
     for kv in ${chosen[@]+"${chosen[@]}"}; do export "$kv"; done
     # The PC layout off takes its mouse layers with it, as on Windows (the profile turns them on).
     [[ "${D1_PC_LAYOUT:-}" != 0 ]] || unset D1_MOUSE_CURSOR D1_MOUSE_BUTTONS D1_MOUSE_LOOK D1_PAD_KEEP_KEYBOARD D1_KBM_PROMPTS
+    export D1_VIDEO=1   # the in-game F10 panel at every render size, whatever the profile says, as on Windows
     export_discord_knobs
+}
+
+# Tower characters (#1091): the orbit and mission1 sessions' world tables name the Tower North hand list only, so the plaza's and the hangar's
+# vendors are missing when they go to the Tower. Same steps as Start-D1Session.ps1: copy the fixtures' mission folder to the staging folder, make the
+# all-areas list and the table that names it (and starts on the plaza) with tools/ps4_setup/d1-tower-npcs.py, and set D1_AH_WORLD_TABLE and
+# D1_AH_SENSOR_AUTHORITY. Returns 1 (and sets nothing) when anything is missing or fails.
+tower_npcs() { # $1 = the run folder, $2 = orbit or mission1 (whose table differs)
+    local tool="$D1_SRC/tools/ps4_setup/d1-tower-npcs.py" fix="$D1_SRC/ps4/fixtures/56578" stage="$D1_DATA/staging/launcher"
+    local list=sensor-clients-city_tower_all-areas.txt option=--orbit-table name=world-table-cine-live.txt
+    [[ "$2" == mission1 ]] && option=--world-table name=world-table-tower.txt
+    local table="$D1_DATA/staging/launcher/mission/$name"
+    [[ -f "$tool" ]] || { say "Tower characters: $tool is missing (update the checkout)"; return 1; }
+    [[ -d "$fix/mission" ]] || return 1
+    rm -rf "$stage/mission"; mkdir -p "$stage" || return 1
+    cp -r "$fix/mission" "$stage/mission" || return 1
+    python3 -I "$tool" --out "$stage/mission/$list" "$option" "$table" --fixtures "$fix" >"$1/tower-npcs.log" 2>&1 || { say "Tower characters: d1-tower-npcs.py failed (see $1/tower-npcs.log)"; return 1; }
+    export D1_AH_WORLD_TABLE="$table" D1_AH_SENSOR_AUTHORITY=3,1,0
+}
+
+# Refuses a start on an Intel Mac (the emulator ends at once there) and below macOS 26 (the graphics driver does not start and the game
+# window just closes). A shell under Rosetta says x86_64 on an Apple chip too, so sysctl is asked. A version that cannot be read is let
+# through. Exit 77, as check_drives.
+check_macos() {
+    if [[ "$(uname -s)" == Darwin && "$(uname -m)" == x86_64 && "$(PATH="$PATH:/usr/sbin" sysctl -n sysctl.proc_translated 2>/dev/null)" != 1 &&
+          "$(PATH="$PATH:/usr/sbin" sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]]; then
+        printf 'd1-mac: %s\n' "This Mac has an Intel processor. Project Tiger needs a Mac with an Apple chip (M1 or newer) and macOS 26 or newer." >&2
+        exit 77
+    fi
+    local v; v="$(sw_vers -productVersion 2>/dev/null)" || v=""
+    [[ "${v%%.*}" =~ ^[0-9]+$ ]] && [[ "$v" != 10.16* ]] && (( ${v%%.*} < 16 )) || return 0     # 15 was followed by 26, which calls itself 16 or 10.16 to older programs
+    printf 'd1-mac: This Mac runs macOS %s. Project Tiger needs macOS 26 or newer: its graphics driver does not start on older versions. Update macOS, then press Play again.\n' "$v" >&2
+    exit 77
+}
+
+# Refuses a start when the drive of the data folder, of the emulator or of the home folder has less than 1 GB free (on Windows: preflight.cpp).
+# Exit 77: the launcher starts anyway at the next Play, for what was refused (D1_DRIVE_ANYWAY=";mount|use;..."; a passed check
+# forgets it). A free space that cannot be read is skipped.
+check_drives() {
+    local pair use dir out free mount note="drive check:" full="" short="" seen="|"
+    for pair in "for its data|$D1_DATA" "for its data|$D1_DATA/runs" "to run|${D1_EMU:-}" "home|${HOME:-}"; do
+        use="${pair%%|*}"; dir="${pair#*|}"
+        while [[ ! -e "$dir" && "$dir" == */?* ]]; do dir="${dir%/*}"; done
+        out="$(df -Pk "$dir" 2>/dev/null | awk 'NR==2 && match($0, /-?[0-9]+ +[0-9]+% +/) { split(substr($0, RSTART), a, " "); print a[1]; print substr($0, RSTART + RLENGTH) }')" || out=""
+        free="${out%%$'\n'*}"; mount="${out#*$'\n'}"
+        if [[ ! "$free" =~ ^[0-9]+$ ]]; then note="$note $dir free space not readable, skipped ($use);"; continue; fi
+        if [[ "$use" == home ]]; then       # the home folder (settings, logs): only when it is on a drive of its own
+            [[ "$seen" != *"|$mount|"* ]] || continue
+            use="to run"
+        fi
+        seen="$seen$mount|"
+        note="$note $mount $((free / 1024)) MB free ($use);"
+        (( free < 1048576 )) || continue
+        short=1
+        [[ -n "$full" || "${D1_DRIVE_ANYWAY:-}" == *";$mount|$use;"* ]] ||
+            full="Drive $mount is almost full: $((free / 1024)) MB free. Destiny needs at least 1 GB there $use. Free some space first, or press Play again to try anyway."
+    done
+    if [[ -z "$short" ]]; then say "$note -> ok"
+    elif [[ -z "$full" ]]; then say "$note -> refused before; Play pressed again, starting anyway"
+    else
+        say "$note -> refused"
+        printf 'd1-mac: %s\n' "$full" >&2
+        exit 77
+    fi
+}
+
+# The launchers ask for this first, before any step of a Play (one-time setup included): the macOS version, old run folders out, then
+# the drive check.
+cmd_pre_start() {
+    check_macos
+    local tool="$HERE/d1_ui_bridge.py"
+    [[ -f "$tool" ]] || tool="$HERE/../linux/d1_ui_bridge.py"
+    python3 -I "$tool" clean "$D1_DATA" || say "old session folders: the clean-up did not run"
+    check_drives
 }
 
 cmd_run() {
     need D1_GAME; need D1_SRC; need D1_EMU
+    check_macos
+    check_drives
+    check_version
     local bin; bin="$(bin_dir)"
     local want="${1:-orbit}"      # the session, for export_discord_knobs (the relay loop below reuses $1)
     for f in "$ELF" "$MANIFEST" "$PATCH"; do [[ -f "$f" ]] || die "missing $f: run d1-mac.sh prepare"; done
@@ -319,13 +459,6 @@ cmd_run() {
     has_hosts || die "hosts redirects missing: run d1-mac.sh net-up"
     [[ ! -s "$PF_TOKEN" ]] || die "the old pf rule is still active: run d1-mac.sh net-up again (it removes it)"
     command -v socat >/dev/null || die "socat is needed for the port 80/443 relays: brew install socat"
-    if [[ -n "${D1_MAC_VK_ICD:-}" ]]; then
-        local lib
-        lib="$(python3 -I -c 'import json,sys,os; p=sys.argv[1]; l=json.load(open(p))["ICD"]["library_path"]; print(l if os.path.isabs(l) or "/" not in l else os.path.normpath(os.path.join(os.path.dirname(p), l)))' "$D1_MAC_VK_ICD")" \
-            || die "D1_MAC_VK_ICD: cannot read $D1_MAC_VK_ICD"
-        [[ "$lib" != /* || "$(lipo -archs "$lib" 2>/dev/null)" == *x86_64* ]] \
-            || die "D1_MAC_VK_ICD: $lib has no x86_64 code (the emulator runs as x86_64; use a universal build such as the LunarG SDK's)"
-    fi
     say "sudo is needed for the two port relays (80 and 443 need root on macOS):"
     sudo -v || die "sudo refused"
     # Leftovers of an earlier run that ended without its cleanup (Terminal closed, Mac slept): only
@@ -339,9 +472,12 @@ cmd_run() {
         pkill -f "$bin/(d1-responder|shadnet-server|d1-activity-host)" 2>/dev/null || true
         sleep 2
     fi
-    local busy="" a p
+    local busy="" a p who
     for a in "$LAB_IP" 127.0.0.1; do for p in 80 443 8080 8443 8788 3075 31313 31315 32556; do
-        port_up "$a" "$p" && busy="$busy $a:$p"
+        port_up "$a" "$p" || continue
+        # the program's name where lsof can see it (a program of the same user)
+        who="$(PATH="$PATH:/usr/sbin" lsof -nP -iTCP:"$p" -sTCP:LISTEN -Fpc 2>/dev/null | awk '/^p/ { pid = substr($0, 2) } /^c/ && !n++ { print " (" substr($0, 2) ", pid " pid ")" }')" || who=""
+        busy="$busy $a:$p$who"
     done; done
     [[ -z "$busy" ]] || die "server ports already in use:$busy (an earlier run still going? pkill -f d1-responder; pkill -f shadnet-server)"
 
@@ -379,12 +515,15 @@ EOF
     [[ -f "$profile" ]] || profile="$D1_SRC/ps4/profiles/$1"
     [[ -f "$profile" ]] || die "no profile '$1' (orbit, mission1, or a profile file)"
     mkdir -p "$D1_DATA/staging/sensor-cache"
+    if [[ "$want" == orbit ]] && mission_scripts "$profile" "$out" "$D1_SRC/bin/macos/node/$(uname -m)/node"; then profile="$out/this-pc.env"; fi
+    [[ "$want" != mission1 ]] || say "Mission scripts: off for this session. Mission 1 and the Tower play without them: start Orbit for the other missions."
     python3 -I "$HERE/d1-profile.py" "$profile" "$out/profile" REPO="$D1_SRC" FIXTURES="$D1_SRC/ps4/fixtures/56578" \
         PROFILES="$D1_SRC/ps4/profiles" RUN="$out" BIN="$bin" STAGING="$D1_DATA/staging" ROOT="$D1_DATA" \
         TOOLS="$D1_DATA/tools" WORKSPACE="$D1_DATA" || die "the profile could not be read"
     ACTIVITY="$(awk -F= '$1=="ACTIVITY"{print substr($0, index($0,"=")+1)}' "$out/profile/launch.env")"
     export D1_ACTIVITY_HOST=1 D1_AH_HOST_TOKEN=0xD1A0000000000001 D1_AH_HOST_TEXT=d1ah-d1a0000000000001 D1_AH_PORT=4110
     [[ -n "$ACTIVITY" ]] && export D1_AH_ACTIVITY="$ACTIVITY"
+    cat "$out/profile/sidecar.env" >> "$out/profile/server.env"   # the activity host hands its environment on to the script host
     local kv k v
     while IFS= read -r kv; do
         [[ -n "$kv" ]] || continue; k="${kv%%=*}"; v="${kv#*=}"
@@ -393,20 +532,25 @@ EOF
     # What a perk costs is read from the game's packages through the oracle (and kept in the content cache), as d1-linux.sh sets both
     [[ -z "${D1_ORACLE:-}" ]] && export D1_ORACLE="$bin/d1-oracle"
     if [[ -z "${D1_PKGDIR:-}" ]]; then
-        if [[ -d "$D1_UPDATE/packages" ]]; then export D1_PKGDIR="$D1_UPDATE/packages"
-        elif [[ -n "${D1_GAME:-}" && -d "$D1_GAME/packages" ]]; then export D1_PKGDIR="$D1_GAME/packages"; fi
+        D1_PKGDIR="$(package_dirs)"; [[ -z "$D1_PKGDIR" ]] || export D1_PKGDIR
     fi
     # D1_STORE_SUFFIX (the launcher's "Test server on This PC"): a Guardian of its own, in the store folder with the suffix added (as d1-linux.sh)
-    [[ -n "${D1_STORE_SUFFIX:-}" ]] && export D1_STORE_DIR="${D1_STORE_DIR:-$HOME/.d1reimagined/player-store}$D1_STORE_SUFFIX"
+    [[ -n "${D1_STORE_SUFFIX:-}" ]] && export D1_STORE_DIR="${D1_STORE_DIR:-$(d1_folder "$HOME/.project-tiger" "$HOME/.d1reimagined")/player-store}$D1_STORE_SUFFIX"
     # D1_CREATE_GUARDIAN=1: the game's own character creation at sign-in, until a Guardian has been created, instead of the ready-made
     # Titan (the same opt-in as linux/d1-linux.sh; the responder's D1_CREATE_IF_NEW; after the profile, so its lines cannot turn it off)
     if [[ "${D1_CREATE_GUARDIAN:-}" == 1 ]]; then
         export D1_CREATE_IF_NEW=1
         # The Mission 1 session has no player store: it gets the Orbit session's store knobs (ps4/profiles/full-game.env)
         if [[ "${1:-orbit}" == mission1 ]]; then
-            export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1
+            export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_STORY_FRONTIER=1
             [[ -f "$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv" ]] && export D1_STARTING_KIT="$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv"
         fi
+    fi
+    # Settings "Tower characters" (on unless D1_LAUNCHER_TOWER_NPCS=0): the characters of all three Tower areas in an Orbit or Mission 1 session, as the
+    # Windows launcher does (tools/launcher/Start-D1Session.ps1). A copy of the mission folder gets a list made by d1-tower-npcs.py and
+    # the session's world table names that list for the two Tower rows. A failure costs the extra characters, never the session.
+    if [[ ( "$want" == orbit || "$want" == mission1 ) && "${D1_LAUNCHER_TOWER_NPCS:-1}" != 0 ]]; then
+        tower_npcs "$out" "$want" || say "Tower characters: not set up (the Tower keeps only its first area's characters)"
     fi
     env | grep -E '^D1_' | sort > "$out/server-environment.txt"
 
@@ -418,6 +562,7 @@ EOF
         sudo pkill -f "socat TCP-LISTEN:(80|443),bind=($LAB_IP|127\.0\.0\.1)" 2>/dev/null || true
         sleep 1
         for p in "${pids[@]:-}"; do [[ -n "$p" ]] && kill -9 "$p" 2>/dev/null || true; done
+        return_keys
         say "run folder: $out"
     }
     trap cleanup EXIT INT TERM
@@ -474,21 +619,18 @@ EOF
     for p in "${pids[@]}"; do renice -n 10 -p "$p" >/dev/null 2>&1 || true; done
     say "servers up (shadNet, responders, activity host for ${ACTIVITY:-its default}). Starting the game; press X at the title."
     apply_language
-
+    lend_keys
+    local patch; patch="$(client_patch)"
     ( cd "$D1_EMU"
       apply_emu_env "$out/profile/emulator.env"
+      [[ "${D1_LAUNCHER_SERVERS:-}" == test* ]] || unset D1_TELEPORT      # the F10 teleport is a Test server feature (from the settings file and the environment alike)
       # macOS: read gamepads as HID devices (needs Terminal in Input Monitoring); Apple's Game Controller
       # framework registered an Xbox Elite Series 2 but passed none of its input. Override with SDL_JOYSTICK_MFI=1.
       export SDL_JOYSTICK_MFI="${SDL_JOYSTICK_MFI:-0}"
       for kv in ${D1_MAC_EMU_ENV:-}; do [[ "$kv" == *=* ]] && export "$kv"; done
-      if [[ -n "${D1_MAC_VK_ICD:-}" ]]; then
-          export VK_DRIVER_FILES="$D1_MAC_VK_ICD" VK_ICD_FILENAMES="$D1_MAC_VK_ICD"
-          echo "d1-mac: Vulkan driver from $D1_MAC_VK_ICD$D1_MAC_VK_NOTE"
-      else
-          echo "d1-mac: Vulkan driver: KosmicKrisp (bundled)"
-      fi
+      echo "d1-mac: Vulkan driver: KosmicKrisp (bundled)"
       env | grep -E '^(D1_|VK_)' | sort > "$out/emulator-environment.txt"
-      D1_GUEST_IP="$LAB_IP" exec ./shadps4 --show-fps -p "$PATCH" -g "$D1_GAME/eboot.bin" ) \
+      D1_GUEST_IP="$LAB_IP" exec ./shadps4 --show-fps -p "$patch" -g "$D1_GAME/eboot.bin" ) \
         >"$out/emulator.log" 2>&1 & local emu=$!; pids+=($emu)
     # Progress, as the game logs it.
     tail -n +1 -F "$out/emulator.log" 2>/dev/null | grep --line-buffered -oE "(Entering state '[^']*'|for reason 'error\.[a-z_]+')" &
@@ -556,6 +698,7 @@ PY
 # ports; RELAY80 says whether root socat relays carry the guest's 80 and 443 to the relay's 20080 and 20443 (a program that is not
 # root cannot bind a specific address below 1024 on macOS, so the relay always listens above and the emulator or socat bridges).
 NET=lab; HOST_IP="$LAB_IP"; EMU_OFFSET=0; RELAY80=1
+MOVED_PORTS=''   # P=Q[,...]: the ports another program holds, which the relay opened elsewhere
 emu_has() { [[ -f "$D1_EMU/shadps4" ]] && grep -aq -- "$1" "$D1_EMU/shadps4"; }
 choose_net() {
     local want="${D1_MAC_NET:-auto}"
@@ -625,6 +768,7 @@ hosted_cleanup() { # stops what hosted started, by exact PID; the root relays by
     sudo pkill -f "socat TCP-LISTEN:(80|443),bind=$HOST_IP,reuseaddr,fork TCP:$HOST_IP:200(80|43)" 2>/dev/null || true
     sleep 1
     for p in ${pids[@]+"${pids[@]}"}; do [[ -n "$p" ]] && kill -9 "$p" 2>/dev/null || true; done
+    return_keys
     [[ -z "$out" ]] || say "run folder: $out"
 }
 
@@ -638,6 +782,15 @@ relay_peer_now() { # $1 = the run folder
     [[ "$l" =~ ^d1-relay:\ peer\ address=(10\.78\.0\.([1-9]|1[0-2]))\ player=([A-Za-z0-9_-]{1,16})$ ]] || return 0
     printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}"
 }
+# "d1-relay: moved P=Q" lines (before `ready`): sets MOVED_PORTS and says each one.
+take_moved_ports() { # $1 = the run folder
+    local m
+    MOVED_PORTS=''
+    for m in $(sed -n 's/^d1-relay: moved \([0-9]\{1,5\}=[0-9]\{1,5\}\)[[:space:]]*$/\1/p' "$1/relay.log" 2>/dev/null); do
+        say "port ${m%=*} is used by another program; Destiny uses ${m#*=} instead"
+        MOVED_PORTS="${MOVED_PORTS:+$MOVED_PORTS,}$m"
+    done
+}
 TOGETHER_UNSUPPORTED="Our servers can't do Play together yet. Try again later."
 # Play together, on Our servers' set or the Test servers' own.
 shared_session() { [[ "$1" == together || "$1" == test-together ]]; }
@@ -645,6 +798,9 @@ shared_session() { [[ "$1" == together || "$1" == test-together ]]; }
 cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = an activity index (mission1 only)
     set +x
     need D1_GAME; need D1_SRC; need D1_EMU
+    check_macos
+    check_drives
+    check_version
     local session="${1:-orbit}" activity="${2:-}" bin; bin="$(bin_dir)"
     # tower: on our servers the Tower is Mission 1's own start; the hosted set plays it and goes on to the Tower (relay --session tower).
     # together: what the launcher's Play starts, an Orbit session in the shared server set (the relay's --session together).
@@ -719,8 +875,14 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
     _d1_relay_args+=(--low-port-offset "$LOW_PORT_OFFSET" --loop-ports 31313,31315)
     if [[ "$NET" == contained ]]; then _d1_relay_args+=(--lab-addr "$CONTAINED_HOST"); fi
     [[ -z "$activity" ]] || _d1_relay_args+=(--activity "$activity")
+    # A port another program holds: the relay opens a free one instead, for an emulator that can be told. Not beside the socat
+    # relays: they forward to the fixed 20080 and 20443.
+    if [[ "$NET" == contained ]] && (( ! RELAY80 )) && emu_has D1_NET_MOVED_PORTS; then _d1_relay_args+=(--move-taken-ports); fi
+    # The Discord status of a hosted session: the relay writes it into the file the emulator reads (the Settings switch off: none).
+    local statusfile; statusfile="$(sed -n 's/^D1_DISCORD_STATUS_FILE=//p' "$out/profile/emulator.env" | tail -n 1)"
+    [[ "${D1_LAUNCHER_DISCORD:-}" != 0 ]] || statusfile=""
     # The address is on d1-relay's own command line and nowhere else.
-    "$bin/d1-relay" ${_d1_relay_args[@]+"${_d1_relay_args[@]}"} </dev/null >"$out/relay.log" 2>"$out/relay.err.log" & local relay=$!; pids+=("$relay")
+    D1_DISCORD_STATUS_FILE="$statusfile" "$bin/d1-relay" ${_d1_relay_args[@]+"${_d1_relay_args[@]}"} </dev/null >"$out/relay.log" 2>"$out/relay.err.log" & local relay=$!; pids+=("$relay")
     unset _d1_relay_url _d1_relay_args
     if (( RELAY80 )); then
         local r
@@ -741,7 +903,7 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
         fi
         if [[ -n "$bad" ]]; then
             case "$bad" in
-                *"refused: server full"*) say "Hosted servers: $bad"; say "All places are taken: wait a while and start again."; exit 75 ;;
+                *"refused: server full"*) say "Hosted servers: $bad"; say "The servers are full or being updated: wait a while and start again."; exit 75 ;;
                 *"refused: unknown key"*) say "Hosted servers: $bad"; say "Check your tester key with /tester-key in our Discord."; exit 76 ;;
                 *"refused: unknown session"*) ! shared_session "$session" || die "$TOGETHER_UNSUPPORTED"; die "Hosted servers: $bad" ;;
                 *"cannot bind"*) die "Hosted servers: $bad (is the address on lo0? run d1-mac.sh net-up)" ;;
@@ -758,6 +920,7 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
         need_own_address "${peer%% *}"
         export D1_NET_SELF="${peer%% *}" D1_PLAYER_NAME="${peer#* }"    # the game's address there; the name it signs in as (set_npid)
     fi
+    take_moved_ports "$out"
     say "relay ready (${line#d1-relay: ready }; network: $NET). Starting the game; press X at the title."
     start_emulator_hosted "$out" "$out/profile/emulator.env"
     if [[ "$NET" == contained ]]; then confirm_contained "$out"; fi
@@ -765,7 +928,35 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
     wait "$EMU_PID" || true
 }
 
+# The client patch to start with: $PATCH, or with D1_FPS60=1 the 60 Hz one made the same way (AppVer matched the same way).
+client_patch() {
+    if [[ "${D1_FPS60:-}" == 1 ]]; then
+        local src="$D1_SRC/ps4/patches/CUSA00219-56578-lab-orbit-60hz.xml" dst="$D1_DATA/d1-lab-orbit-60hz-0133.xml"
+        if [[ -f "$src" ]] && sed "s/AppVer=\"01\.00\"/AppVer=\"$APPVER\"/g" "$src" > "$dst"; then echo "$dst"; return 0; fi
+        echo "no 60 Hz client patch in this release: playing at the stock 30 Hz clock" >&2
+    fi
+    echo "$PATCH"
+}
+
 # Starts the emulator (background; its pid is $EMU_PID) with the profile's knobs. $1 = run folder, $2 = a file of KEY=VALUE lines.
+# The launcher's own key bindings (Settings, Keys) go into the emulator's input_config for this start; its own files come back at the end, or at the
+# next start after a kill. Nothing happens without bindings, with the PC layout off.
+keys_tool() {
+    local tool="$HERE/d1_ui_bridge.py"
+    [[ -f "$tool" ]] || tool="$HERE/../linux/d1_ui_bridge.py"
+    python3 -I "$tool" "$@"
+}
+lend_keys() {
+    keys_lent=1
+    [[ "${D1_PC_LAYOUT:-}" != 0 ]] || { return_keys; return 0; }      # what a killed start left still goes back
+    keys_tool lend-keys "${D1_LAUNCHER_INPUT_DIR:-$CONF_DIR/input}" "$EMU_USER/input_config" || say "WARNING: your key bindings could not be applied"
+}
+return_keys() {
+    [[ -n "${keys_lent:-}" ]] || return 0
+    keys_lent=""
+    keys_tool return-keys "$EMU_USER/input_config" || say "WARNING: the emulator's own key file could not be put back; the next start tries again"
+}
+
 # The launcher's game language (D1_LAUNCHER_LANGUAGE: a PS4 system language id): General.console_language of the emulator's config.json, set
 # before each start, only when it differs. Written through a temporary file in the same folder (config.json.bak is kept once). Nothing set, or a
 # config.json that does not parse or whose General is not an object: the file stays as it is.
@@ -818,16 +1009,17 @@ export_discord_knobs() { # the session and activity of the caller (cmd_hosted's 
 }
 
 start_emulator_hosted() {
-    local run="$1" envfile="$2"
+    local run="$1" envfile="$2" patch
+    patch="$(client_patch)"
     set_npid
     touch "$run/emu-started"
     apply_language
+    lend_keys
     ( cd "$D1_EMU"
       apply_emu_env "$envfile"
       [[ "${D1_LAUNCHER_SERVERS:-}" == test* ]] || unset D1_TELEPORT      # the F10 teleport is a Test server feature (from the settings file and the environment alike)
       export SDL_JOYSTICK_MFI="${SDL_JOYSTICK_MFI:-0}"   # see run: gamepads as HID devices
       for kv in ${D1_MAC_EMU_ENV:-}; do [[ "$kv" == *=* ]] && export "$kv"; done
-      if [[ -n "${D1_MAC_VK_ICD:-}" ]]; then export VK_DRIVER_FILES="$D1_MAC_VK_ICD" VK_ICD_FILENAMES="$D1_MAC_VK_ICD"; fi
       export D1_GUEST_IP="$LAB_IP"
       if [[ "$NET" == contained ]]; then
           # The emulator reads D1_NET_HOSTS as a plain path; it fails closed (refuses everything) on a bad value.
@@ -836,28 +1028,55 @@ start_emulator_hosted() {
       else
           unset D1_NET_CONTAINED D1_NET_HOSTS D1_NET_LOW_PORT_OFFSET
       fi
+      if [[ -n "${MOVED_PORTS:-}" ]]; then export D1_NET_MOVED_PORTS="$MOVED_PORTS"; else unset D1_NET_MOVED_PORTS; fi
       env | grep -E '^(D1_|VK_|SDL_)' | grep -Ev '^(D1_PLAYER_NAME|D1_NET_SELF)=' | sort > "$run/emulator-environment.txt"
-      exec ./shadps4 --show-fps -p "$PATCH" -g "$D1_GAME/eboot.bin" ) \
+      exec ./shadps4 --show-fps -p "$patch" -g "$D1_GAME/eboot.bin" ) \
         >"$run/emulator.log" 2>&1 &
     EMU_PID=$!
     pids+=("$EMU_PID")
 }
 
+# The emulator's processor time so far in 1/100 s ("1:02.50" from ps); 0 when it cannot be read.
+emu_cpu() { # $1 = its pid
+    { LC_ALL=C ps -o time= -p "$1" 2>/dev/null || true; } | LC_ALL=C awk -F: '{ for (i = 1; i <= NF; i++) n = n * 60 + $i } END { printf "%d\n", n * 100 }'
+}
+# The start's deadline, in seconds after the start, as Get-D1BusyDeadline of Start-D1ContainedBoot.ps1: 30 s from now when the
+# emulator worked since the last look, never later than 9 minutes (the relay ends an unused session at 10); else the one it had.
+busy_deadline() { # $1 = the deadline, $2 = now, $3 = 1 when it worked
+    local next=$(( $2 + 30 ))
+    (( next <= 540 )) || next=540
+    if (( $3 && next > $1 )); then echo "$next"; else echo "$1"; fi
+}
+
 # The emulator must say it has the contained network, or it is stopped (its own refusals would otherwise go unseen).
-confirm_contained() { # $1 = run folder; waits up to 120 s
+# Before that line it reads every saved shader, which takes minutes from a cold disk, so a working one gets more than 120 s.
+confirm_contained() { # $1 = run folder; waits 120 s, up to 540 while the emulator works
     # The host address must end there: 127.77.0.2 is not 127.77.0.20.
     local run="$1" t=0 log="$EMU_USER/log/shad_log.txt"
+    local start=$SECONDS deadline=120 look=10 said=0 work cpu=0 disk=0 c
     local want="D1 contained network: ${LAB_IP//./\\.} -> ${CONTAINED_HOST//./\\.}([^0-9]|\$)"
-    while (( t < 120 )); do
+    while :; do
         if grep -qE "$want" "$run/emulator.log" 2>/dev/null ||
            { [[ "$log" -nt "$run/emu-started" ]] && grep -qE "$want" "$log" 2>/dev/null; }; then
             say "ok: the emulator confirms its contained network ($LAB_IP -> $CONTAINED_HOST)"; return 0
         fi
         kill -0 "$EMU_PID" 2>/dev/null || die "the emulator exited before it confirmed its contained network; see $run/emulator.log"
-        sleep 1; t=$((t + 1))
+        t=$(( SECONDS - start ))
+        # macOS has no cheap read counter: the state U (waiting for the disk), looked at every second, stands for reading.
+        [[ "$(ps -o state= -p "$EMU_PID" 2>/dev/null || true)" != *U* ]] || disk=1
+        if (( t >= look )); then
+            look=$(( t + 10 ))
+            c="$(emu_cpu "$EMU_PID")"
+            work=0; (( c - cpu >= 100 || disk )) && work=1
+            cpu=$c disk=0
+            deadline="$(busy_deadline "$deadline" "$t" "$work")"
+            if (( deadline > 120 && ! said )); then said=1; say "the emulator is still preparing its graphics"; fi
+        fi
+        (( t < deadline )) || break
+        sleep 1
     done
     kill "$EMU_PID" 2>/dev/null || true
-    die "the emulator did not confirm its contained network in 120 s and was stopped; see $run/emulator.log"
+    die "the emulator did not confirm its contained network in $t s and was stopped; see $run/emulator.log"
 }
 
 # Progress as the game logs it, polled (no tail -F, so no orphan to clean up).
@@ -885,9 +1104,9 @@ cmd_perfcheck() {
         find "$D1_EMU" -name intro-buildoptions.json -path '*kosmickrisp*' 2>/dev/null | head -n 1 | while read -r j; do
             python3 -I -c 'import json,sys; o={x["name"]:x["value"] for x in json.load(open(sys.argv[1]))}; print("KosmicKrisp (Mesa):", {k:o.get(k) for k in ("buildtype","optimization","debug","b_ndebug")})' "$j"
         done
-        echo "Vulkan driver file: $(lipo -archs "$D1_EMU/libvulkan_kosmickrisp.dylib" 2>/dev/null); this run: $(grep -m1 '^VK_DRIVER_FILES=' "$run/emulator-environment.txt" 2>/dev/null || echo 'KosmicKrisp (bundled)')"
+        echo "Vulkan driver file: $(lipo -archs "$D1_EMU/libvulkan_kosmickrisp.dylib" 2>/dev/null)"
         echo "# GPU / driver lines from the log"
-        grep -iE "kosmickrisp|moltenvk|Apple M[0-9]|Vulkan (instance|device|api)" "$run/emulator.log" | head -n 6 | cut -c1-200
+        grep -iE "kosmickrisp|Apple M[0-9]|Vulkan (instance|device|api)" "$run/emulator.log" | head -n 6 | cut -c1-200
         echo "# hitch watchdog (EU fix): $(grep -m1 -oE 'D1 hitch detector: [^;]*' "$run/emulator.log" || echo 'no line yet')"
         echo "# power"
         pmset -g | grep -iE "lowpowermode|powermode"; pmset -g batt | head -n 2; pmset -g therm | grep -i limit
@@ -934,6 +1153,19 @@ cmd_status() {
     done; done; true
 }
 
+# What tools/item_manager/item_manager.py needs to find this script's runs and the game's data (the launcher's Items button reads it;
+# by hand: env $(d1-mac.sh items-env) python3 tools/item_manager/item_manager.py). Only KEY=VALUE lines, nothing secret.
+cmd_items_env() {
+    need D1_SRC
+    printf 'D1_STAGING=%s\nD1_ORACLE=%s\nD1_EBOOT=%s\n' "$D1_DATA/runs" "$(bin_dir)/d1-oracle" "$ELF"
+    [[ -z "${D1_GAME:-}" ]] || printf 'D1_GAME=%s\n' "$D1_GAME"
+    # The oracle refuses to start without its build registry, and the item manager's talent-grid helper (a subclass's abilities, a weapon's
+    # perks) runs it: without these a subclass it gives has no talent grid ("the item has no talent grid"), so its abilities cannot follow.
+    printf 'D1_REPO=%s\nD1_BUILDS=%s\nD1_BUILD=later-56578\n' "$D1_SRC" "$D1_SRC/ps4/capture-rig/builds.json"
+    local packages; packages="$(package_dirs)"
+    [[ -z "$packages" ]] || printf 'D1_PKGDIR=%s\n' "$packages"
+}
+
 # Where the This PC servers keep the Guardian: the session's profile D1_STORE_DIR (an empty one unsets it), else the environment's, else the
 # responder's default. The launcher's "Start over on This PC" (as d1-linux.sh store-dir).
 cmd_store_dir() {
@@ -950,23 +1182,20 @@ cmd_store_dir() {
     done < "$tmp/profile/server.env"
     rm -rf "$tmp"
     (( found )) || dir="${D1_STORE_DIR:-}"
-    printf '%s\n' "${dir:-$HOME/.d1reimagined/player-store}${D1_STORE_SUFFIX:-}"
+    printf '%s\n' "${dir:-$(d1_folder "$HOME/.project-tiger" "$HOME/.d1reimagined")/player-store}${D1_STORE_SUFFIX:-}"
 }
 
-# Exit 0 when a This PC session is running, from any source (its servers, or their ports taken by something), else 1.
+# Exit 0 when a This PC session is running, from any source (its servers), else 1.
 cmd_running() {
-    local a p
+    local p
     for p in d1-responder shadnet-server d1-activity-host; do if pgrep -x "$p" >/dev/null 2>&1; then exit 0; fi; done
-    for a in "$LAB_IP" 127.0.0.1; do for p in 31313 31315 32556 4110; do
-        if port_up "$a" "$p"; then exit 0; fi
-    done; done
     exit 1
 }
 
 case "${1:-}" in
     prepare) cmd_prepare "${2:-}" ;; net-up) cmd_net_up ;; net-down) cmd_net_down ;;
-    config) cmd_config ;; run) cmd_run "${2:-}" ;; hosted) cmd_hosted "${2:-orbit}" "${3:-}" ;; status) cmd_status ;;
+    config) cmd_config ;; run) cmd_run "${2:-}" ;; hosted) cmd_hosted "${2:-orbit}" "${3:-}" ;; status) cmd_status ;; pre-start) cmd_pre_start ;;
     tune) cmd_tune "${2:-show}" "${3:-}" ;; perfcheck) cmd_perfcheck ;;
-    store-dir) cmd_store_dir "${2:-}" ;; running) cmd_running ;;
-    *) sed -n '3,30p' "$0"; exit 2 ;;
+    store-dir) cmd_store_dir "${2:-}" ;; running) cmd_running ;; items-env) cmd_items_env ;;
+    *) sed -n '3,28p' "$0"; exit 2 ;;
 esac

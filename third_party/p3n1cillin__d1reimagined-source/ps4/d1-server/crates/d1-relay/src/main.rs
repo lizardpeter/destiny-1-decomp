@@ -50,6 +50,10 @@ enum Mode {
         /// Added to every role 0 port below 1024 (Linux under Wine/Proton refuses those ports to ordinary programs).
         #[arg(long, default_value_t = 0)]
         low_port_offset: u16,
+        /// A port another program holds is opened on a free one and said as `d1-relay: moved P=Q` before `ready`
+        /// (the game is told with D1_NET_MOVED_PORTS).
+        #[arg(long)]
+        move_taken_ports: bool,
         /// Bind only these TCP ports (and no UDP port) on the loopback address. Default: all of them.
         #[arg(long, value_delimiter = ',')]
         loop_ports: Option<Vec<u16>>,
@@ -93,6 +97,9 @@ enum Mode {
         store_root: PathBuf,
         #[arg(long, default_value = "logs")]
         log_root: PathBuf,
+        /// Where d1-slot writes the shared sets' seat secrets (D1H_ENV_DIR).
+        #[arg(long, default_value = "/run/d1set")]
+        seat_dir: PathBuf,
         /// Seconds to wait for D1R_LAB_ADDR:443 after launch.
         #[arg(long, default_value_t = 120)]
         ready_timeout: u64,
@@ -160,7 +167,7 @@ fn main() {
 async fn real_main(cli: Cli) -> anyhow::Result<i32> {
     match cli.mode {
         Mode::Client {
-            url, key_file, install_id, release, session, launcher_version, lab_addr, loop_addr, ports, port_offset, low_port_offset, loop_ports, activity, items_port, peer_net,
+            url, key_file, install_id, release, session, launcher_version, lab_addr, loop_addr, ports, port_offset, low_port_offset, move_taken_ports, loop_ports, activity, items_port, peer_net,
         } => {
             if !client::url_allowed(&url) {
                 anyhow::bail!("--url: plain ws:// is only for this PC's own address (127.0.0.1, localhost or [::1]); use wss://");
@@ -185,10 +192,15 @@ async fn real_main(cli: Cli) -> anyhow::Result<i32> {
                 ports: Arc::new(allow),
                 port_offset,
                 low_port_offset,
+                move_taken_ports,
                 loop_ports,
                 activity,
                 items_port,
                 peer_net,
+                // the launcher's Discord switch off (D1_DISCORD=0) asks for nothing
+                status_file: std::env::var_os("D1_DISCORD_STATUS_FILE")
+                    .filter(|p| !p.is_empty() && std::env::var("D1_DISCORD").as_deref() != Ok("0"))
+                    .map(PathBuf::from),
             };
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ClientEvent>();
             tokio::spawn(async move {
@@ -211,7 +223,7 @@ async fn real_main(cli: Cli) -> anyhow::Result<i32> {
             }
         }
         Mode::Server {
-            listen, keys, ports, max_sets, max_conns, max_sessions_per_tester, busy_wait, sentinel_addr, launch_cmd, stop_cmd, store_root, log_root, ready_timeout,
+            listen, keys, ports, max_sets, max_conns, max_sessions_per_tester, busy_wait, sentinel_addr, launch_cmd, stop_cmd, store_root, log_root, seat_dir, ready_timeout,
             idle_stop, addr_template, loop_template, target_port_offset, admin_listen, admin_token_file,
             session_map, activities, items_port,
         } => {
@@ -240,6 +252,7 @@ async fn real_main(cli: Cli) -> anyhow::Result<i32> {
                 stop_cmd,
                 store_root,
                 log_root,
+                seat_dir,
                 ready_timeout: Duration::from_secs(ready_timeout),
                 idle_stop: Duration::from_secs(idle_stop),
                 lab_template: addr_template,

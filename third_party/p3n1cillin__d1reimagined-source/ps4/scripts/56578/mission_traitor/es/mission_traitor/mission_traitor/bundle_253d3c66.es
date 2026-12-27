@@ -41,6 +41,7 @@ mission_traitor_squadwait cw_3
 mission_traitor_squadwait cw_4
 
 # The wait on a squad (ours, see mission_traitor_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+static_array<object, 15> candy_dynamic_objects
 def carry_mark(sq):
     if sq == sq_fallen_reinf_left:
         cw_0.mark()
@@ -83,6 +84,79 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_traitor: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending():
+            if idle_after([sq_fallen_reinf_left, sq_fallen_reinf_right, sq_fallen_sniper, sq_major_captain, sq_major_vandal_blade], []) > 0:
+                cw_0.give_up("sq_fallen_reinf_left", sq_fallen_reinf_left, true)
+                cw_1.give_up("sq_fallen_reinf_right", sq_fallen_reinf_right, true)
+                cw_2.give_up("sq_fallen_sniper", sq_fallen_sniper, true)
+                cw_3.give_up("sq_major_captain", sq_major_captain, true)
+                cw_4.give_up("sq_major_vandal_blade", sq_major_vandal_blade, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_fallen_reinf_left:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_fallen_reinf_right:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_fallen_sniper:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_major_captain:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_major_vandal_blade:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_fallen_reinf_left:
+        return cw_0.still_for()
+    if sq == sq_fallen_reinf_right:
+        return cw_1.still_for()
+    if sq == sq_fallen_sniper:
+        return cw_2.still_for()
+    if sq == sq_major_captain:
+        return cw_3.still_for()
+    if sq == sq_major_vandal_blade:
+        return cw_4.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -225,3 +299,29 @@ script begin_lift_0():
 
 def is_lift_up():
     return lift_up
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_fallen_btm01.area_entered()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    candy_dynamic_objects[0].create()
+    candy_dynamic_objects[10].create()
+    candy_dynamic_objects[11].create()
+    candy_dynamic_objects[12].create()
+    candy_dynamic_objects[13].create()
+    candy_dynamic_objects[14].create()
+    candy_dynamic_objects[1].create()
+    candy_dynamic_objects[2].create()
+    candy_dynamic_objects[3].create()
+    candy_dynamic_objects[4].create()
+    candy_dynamic_objects[5].create()
+    candy_dynamic_objects[6].create()
+    candy_dynamic_objects[7].create()
+    candy_dynamic_objects[8].create()
+    candy_dynamic_objects[9].create()
+
+@startup()
+script sc_area():
+    make_area()

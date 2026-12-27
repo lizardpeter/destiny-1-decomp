@@ -135,7 +135,7 @@ node --test test/venus_raid_1.test.mjs          # in tools/script-host; the repl
 ```
 
 `D1_BUNDLES_DIR` is the content export folder holding `venus_raid_1.json`. The test compiles the folder, checks
-that every declared member is a row of its bundle with the row's type, and lets a made-up client and party (`venus_raid_1_client.mjs`,
+that every declared member is a row of its bundle with the row's type, and lets a made-up client and party (`raid_client.mjs`,
 `venus_raid_1_parties.mjs`) play the raid from phase 0 to `activity_complete`, through a wipe in the Oracles.
 
 ## Not written (open items)
@@ -151,3 +151,7 @@ that every declared member is a row of its bundle with the row's type, and lets 
 - The host's array of a name can run past this bundle's rows when another bundle has more rows of that
   name (`dynamic_object_candy` has 18, 20, 20 and 10 rows in four bundles); the scripts index their arrays
   with their own `range`.
+
+## A party already past the spot (ours)
+
+Ours: phase 2 ended on a spot on the way out. That wait now also ends when the client reports a later area past the spot (the host says which area bundles are active), so a party that ran or fell past the spot is not held. No timer, and no earlier fight or console wait is touched. Only waits in the phase scripts are covered, not those inside the encounter files. Offline results only: nothing here says how it plays in game.

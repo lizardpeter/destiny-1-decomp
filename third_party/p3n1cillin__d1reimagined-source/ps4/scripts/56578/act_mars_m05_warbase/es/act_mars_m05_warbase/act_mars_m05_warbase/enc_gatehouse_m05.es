@@ -13,8 +13,8 @@
 # mc_door_b) are created as the first wave is placed; the side doors go back to 0 as the second is
 # placed; the ambush door goes to 1 0.7 s after the door button is used (the reference does it as
 # the mini-boss is placed after the button) and the two extra doors are deleted. The mini-boss's
-# eye cage (o_minoeye_cage) and the warbase's cable, laser and eye key animation are cosmetic and
-# not written.
+# eye cage (o_minoeye_cage) and the warbase's cable and eye key are only opened; the laser and the
+# key animation are not written.
 
 @activity_bundle("enc_gatehouse_m05")
 bool waves_done = false
@@ -52,6 +52,7 @@ act_mars_m05_warbase_squadwait cw_4
 act_mars_m05_warbase_squadwait cw_5
 
 # The wait on a squad (ours, see act_mars_m05_warbase_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+static_array<object, 20> dynamics
 def carry_mark(sq):
     if sq == sq_wave_1_a:
         cw_0.mark()
@@ -99,6 +100,72 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_mars_m05_warbase: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending():
+            if idle_after([sq_wave_1_a, sq_wave_1_b, sq_wave_2_a, sq_wave_2_b, sq_wave_3_a, sq_wave_3_b], []) > 0:
+                cw_0.give_up("sq_wave_1_a", sq_wave_1_a, false)
+                cw_1.give_up("sq_wave_1_b", sq_wave_1_b, false)
+                cw_2.give_up("sq_wave_2_a", sq_wave_2_a, false)
+                cw_3.give_up("sq_wave_2_b", sq_wave_2_b, false)
+                cw_4.give_up("sq_wave_3_a", sq_wave_3_a, false)
+                cw_5.give_up("sq_wave_3_b", sq_wave_3_b, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_wave_1_a:
+        return cw_0.still_for()
+    if sq == sq_wave_1_b:
+        return cw_1.still_for()
+    if sq == sq_wave_2_a:
+        return cw_2.still_for()
+    if sq == sq_wave_2_b:
+        return cw_3.still_for()
+    if sq == sq_wave_3_a:
+        return cw_4.still_for()
+    if sq == sq_wave_3_b:
+        return cw_5.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -241,3 +308,30 @@ def ambush_door_opened():
 
 def waves_cleared():
     return waves_done
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    dynamics[0].create()
+    dynamics[10].create()
+    dynamics[11].create()
+    dynamics[12].create()
+    dynamics[13].create()
+    dynamics[14].create()
+    dynamics[15].create()
+    dynamics[16].create()
+    dynamics[17].create()
+    dynamics[18].create()
+    dynamics[19].create()
+    dynamics[1].create()
+    dynamics[2].create()
+    dynamics[3].create()
+    dynamics[4].create()
+    dynamics[5].create()
+    dynamics[6].create()
+    dynamics[7].create()
+    dynamics[8].create()
+    dynamics[9].create()
+
+@startup()
+script sc_area():
+    make_area()

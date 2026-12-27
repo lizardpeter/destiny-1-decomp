@@ -35,14 +35,14 @@ export const spec = {
       name: "phase_hive_shore",
       region: "hive_shore",
       short: "the shore, the cave (the start)",
-      comment: `the start, so once the party is ready the activity goes live here. Two objectives in the order one run of the live capture shows them, both active in slice 120: obj_m7_o1a (a volume with its own trigger; that it is done when the party is in the volume is inferred from the row names) and obj_m7_o1b (no trigger of its own). The shore's bundle (${SHORE}, served on the entry to slice 120) holds the fights: its first squad (sq_hive_entrance_thrall01) is placed as the first objective starts, and the cave squads in the order that run shows them change (the Fallen servitor and cave squads, the two Hive cave squads, then the two last Fallen cave squads) as the second starts, which is done once they are dead (ours: which objective a squad belongs to and what counts are not observed). The phase's fallback monitor (pm_obj_m7_o1a_fallback) is declared; the o1a fallback volume and the o1b volume and action point are not written.`,
+      comment: `the start, so once the party is ready the activity goes live here. Two objectives in the order one run of the live capture shows them, both active in slice 120: obj_m7_o1a (a volume with its own trigger; that it is done when the party is in the volume is inferred from the row names) and obj_m7_o1b (no trigger of its own). The shore's bundle (${SHORE}, served on the entry to slice 120) holds the fights: its first squad (sq_hive_entrance_thrall01) is placed as the first objective starts, and the cave squads in the order that run shows them change (the Fallen servitor and cave squads, the two Hive cave squads, then the two last Fallen cave squads) as the second starts, which is done once they are dead (ours: which objective a squad belongs to and what counts are not observed). The phase's fallback monitor (pm_obj_m7_o1a_fallback) is declared; the o1a fallback volume and the o1b volume are not written.`,
       objectives: ["obj_m7_o1a", "obj_m7_o1b"],
       monitors: ["pm_obj_m7_o1a_fallback"],
       encs: [SHORE, REFINERY],
       body: `${READY}
 obj_m7_o1a.announce()
 ${SHORE}.place_entrance()
-sleep_until(obj_m7_o1a.reached())
+sleep_until_timeout(obj_m7_o1a.reached(), 180)  # ours: the waypoint is outside this volume
 obj_m7_o1a.finish()
 obj_m7_o1b.announce()
 ${SHORE}.begin_cave()
@@ -55,7 +55,7 @@ obj_m7_o1b.finish()`,
       name: "phase_refinery",
       region: "refinery",
       short: "the refinery",
-      comment: `the refinery. One objective, obj_m7_o2b (no trigger of its own), active in slice 152; the phase's other objective, obj_m7_o2a, never activates in that run and is not scripted (open). The refinery's bundle (${REFINERY}, served on the entry to slice 152) holds the fight: its squads in the order that run shows them change (the Fallen strike, the two Hive strikes, the Hive pod, the Hive runners, the Fallen pod, the Hive guards and the Fallen guards) are placed as the objective starts and it is done once they are dead (ours: what counts is not observed). The phase's monitors (pm_refinery, pm_refinery_transition1 and 2) are declared; the refinery's volumes and action point are not written.`,
+      comment: `the refinery. One objective, obj_m7_o2b (no trigger of its own), active in slice 152; the phase's other objective, obj_m7_o2a, never activates in that run and is not scripted (open). The refinery's bundle (${REFINERY}, served on the entry to slice 152) holds the fight: its squads in the order that run shows them change (the Fallen strike, the two Hive strikes, the Hive pod, the Hive runners, the Fallen pod, the Hive guards and the Fallen guards) are placed as the objective starts and it is done once they are dead (ours: what counts is not observed). The phase's monitors (pm_refinery, pm_refinery_transition1 and 2) are declared; the refinery's volumes are not written.`,
       objectives: ["obj_m7_o2b"],
       monitors: ["pm_refinery", "pm_refinery_transition1", "pm_refinery_transition2"],
       encs: [REFINERY],
@@ -75,7 +75,7 @@ obj_m7_o2b.finish()`,
       body: `obj_m7_o3b.announce()
 ${COMMAND}.begin_rooms()
 sleep_until(${COMMAND}.rooms_cleared())
-sleep_until(obj_m7_o3b.reached())
+sleep_until_timeout(obj_m7_o3b.reached(), 180)  # ours: the waypoint is outside this volume
 obj_m7_o3b.finish()`,
     },
     {

@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\venus_raid_1\venus_raid_1\venus_raid_1_mission4.esp
+#
+# Phase 4, bridge_phase02: the Oracles (enc_raid_bridge_oracle). The party stands
+# in the Well already when the Confluxes are won, so the encounter starts with the
+# phase; after a wipe it starts again when they are back in the Well
+# (pt_bridge02_encounter is told once only: the client does not report it again
+# after a wipe).
+
+@hard_wipe()
+venus_raid_1_objective raid_phase02_objective
+hop_on ho_ammo
+encounter_handle enc_raid_bridge
+encounter_handle enc_raid_bridge_oracle
+int back_seconds = 20        # open value: it starts by then in any case
+
+script init(): pass
+
+script complete(): pass
+
+script main():
+    # who died comes back at the middle Conflux
+    c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(128, "0x6BD11A08")
+    enc_raid_bridge.tries_oracles = enc_raid_bridge.tries_oracles + 1
+    if enc_raid_bridge.tries_oracles > 1:
+        sleep_until_timeout(enc_raid_bridge.party_is_here, back_seconds)
+    raid_phase02_objective.announce()
+    enc_raid_bridge_oracle.begin()
+    sleep_until(enc_raid_bridge_oracle.cleared())
+    raid_phase02_objective.finish()
+    ho_ammo.set_all_players()
+    sleep(4)
+    ho_ammo.clear_filter()

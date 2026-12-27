@@ -201,11 +201,11 @@ describe("the Vault of Glass replay on the content export", { skip: skipReplay }
   });
 
   // The lab assist cannot play it any more (somebody has to win a plate back, break a shield, carry a relic home), so a made-up client
-  // and party do (venus_raid_1_client.mjs, venus_raid_1_parties.mjs). The party is dead once in the Oracles.
+  // and party do (raid_client.mjs, venus_raid_1_parties.mjs). The party is dead once in the Oracles.
   it("is played to its end by a made-up party, through a wipe", async () => {
-    const { World } = await import("./venus_raid_1_client.mjs");
+    const { World } = await import("./raid_client.mjs");
     const P = await import("./venus_raid_1_parties.mjs");
-    const w = new World({ file: bundlesFile, seed: 1 });
+    const w = new World({ activity: "venus_raid_1", file: bundlesFile, seed: 1 });
     const stats = {};
     const parts = [
       P.opening({ stats }), P.corridor(), P.conflux({ kps: 0.9 }), P.oracles(), P.templar(), P.gorgons({ how: "kill" }), P.jump(),
@@ -240,9 +240,9 @@ describe("the Vault of Glass replay on the content export", { skip: skipReplay }
     ["the Gatekeepers' Conflux", "throne_phase01", (P, stats) => P.gatekeepers({ lose: true, stats }), "final_pillar.o_vex_block"],
   ]) {
     it(`goes on after ${who} was lost and nothing wiped the party`, async () => {
-      const { World } = await import("./venus_raid_1_client.mjs");
+      const { World } = await import("./raid_client.mjs");
       const P = await import("./venus_raid_1_parties.mjs");
-      const w = new World({ file: bundlesFile, seed: 1 });
+      const w = new World({ activity: "venus_raid_1", file: bundlesFile, seed: 1 });
       w.wipeOff = true;
       const stats = {};
       const part = party(P, stats);
@@ -265,9 +265,9 @@ describe("the Vault of Glass replay on the content export", { skip: skipReplay }
     ["Atheon", "sq_ultra_minotaur__boss", "throne_phase02", (P) => P.atheon({ need: 20 }), (w) => w.complete],
   ]) {
     it(`does not take ${who} for dead when he is slow to appear`, async () => {
-      const { World } = await import("./venus_raid_1_client.mjs");
+      const { World } = await import("./raid_client.mjs");
       const P = await import("./venus_raid_1_parties.mjs");
-      const w = new World({ file: bundlesFile, seed: 1 });
+      const w = new World({ activity: "venus_raid_1", file: bundlesFile, seed: 1 });
       w.late = { [member]: 45 };
       const part = party(P);
       let started;

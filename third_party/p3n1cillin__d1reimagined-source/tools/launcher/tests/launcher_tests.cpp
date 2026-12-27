@@ -41,6 +41,9 @@ int main() {
     EXPECT(runFolderFromLog("x\n2026-12-03T10:00:00Z run folder: C:\\runs\\a b\\play-1 (manifest.json, boot\\)\r\ny\n") == "C:\\runs\\a b\\play-1");
     EXPECT(runFolderFromLog("run folder: one (manifest.json)\nrun folder: two\n") == "two");
     EXPECT(runFolderFromLog("nothing here\n").empty());
+    EXPECT(scriptsOffNote("a\r\nMission scripts: off for this session. No Python found.\r\nb\r\n") == "Mission scripts: off for this session. No Python found.");
+    EXPECT(scriptsOffNote("Mission scripts: off for this session.") == "Mission scripts: off for this session.");
+    EXPECT(scriptsOffNote("Mission scripts: on\n").empty());
     EXPECT(awaitingBootReport(true, false, 0));
     EXPECT(awaitingBootReport(false, true, 29999));
     EXPECT(!awaitingBootReport(false, false, 500));
@@ -121,6 +124,7 @@ int main() {
         EXPECT(t.rfind("The start was refused:\n\nRefusing launch: network", 0) == 0);
         EXPECT(t.find("The Setup window opens next") != std::string::npos && t.find("The Setup window opens next") < t.find("The game did not start."));
         EXPECT(t.find("ignored") == std::string::npos && t.find("started: x") != std::string::npos && t.find("Full log: L.log") != std::string::npos);
+        EXPECT(startFailureText("Refusing: Windows would not start d1-responder.exe (Windows error 5): x\r\n", "", "tail", "L.log", true).find("Setup") == std::string::npos);  // Setup can't fix that and doesn't open
         const std::string lab = startFailureText("", "\x1b[31mboot died\x1b[0m\n", "tail", "L.log", false);
         EXPECT(lab.rfind("The start was refused:\n\nboot died", 0) == 0 && lab.find("Setup") == std::string::npos);
         EXPECT(startFailureText("", "", "tail", "L.log", true) == "The game did not start.\n\ntail\n\nFull log: L.log");
@@ -250,6 +254,12 @@ int main() {
     EXPECT(ini.find("cross = enter") != std::string::npos);  // the fixed extras stay
     EXPECT(ini.find("l1 = f    # d1l:super") != std::string::npos && ini.find("r1 = f    # d1l:super") != std::string::npos);
     // The fork's own default layout is untagged, so it reads back as the defaults.
+    // What a binding can use: the emulator's and the game layer's own keys are not in it. The extras keep Backspace (skips a cutscene).
+    EXPECT(bindableKey("q") && bindableKey("kp7") && bindableKey("sidebuttonback") && bindableKey("backspace"));
+    for (const char* no : {"", "f4", "f9", "esc", "delete", "kpplus", "kpminus", "leftbutton", "Q", "q\nr1 = w"}) EXPECT(!bindableKey(no));
+    for (const BindAction& a : bindActions()) EXPECT(bindableKey(a.defaultKey));
+    for (const std::string& k : bindableKeys()) EXPECT(!keyLabel(k).empty());
+    EXPECT(ini.find("\ncircle = backspace\n") != std::string::npos);
     EXPECT(parseBindings("cross = space            # jump\nl3 = lshift\n") == parseBindings(""));
     EXPECT(writePromptLabelsIni(keys).find("E002=R") != std::string::npos);
     // Reserved keys: Esc, function keys, Delete, keypad + and - cannot be bound.
@@ -257,6 +267,40 @@ int main() {
     EXPECT(keyNameFromVirtualKey(0x1B, false).empty() && keyNameFromVirtualKey(0x73, false).empty());
     EXPECT(keyNameFromVirtualKey(0x2E, false).empty() && keyNameFromVirtualKey(0x6B, false).empty());
     EXPECT(keyLabel("lshift") == "Left Shift" && keyLabel("q") == "Q");
+    // Shortcuts: F1 to F12 where the emulator has nothing fixed; a line in the file only when changed.
+    EXPECT(keyNameFromVirtualKey(0x70, false) == "f1" && keyNameFromVirtualKey(0x7B, false) == "f12" && keyNameFromVirtualKey(0x78, false).empty());
+    EXPECT(parseBindings("").at("teleport") == "f1" && ini.find("hotkey_") == std::string::npos);
+    auto shortcuts = parseBindings("");
+    shortcuts["panel"] = "q";
+    const std::string moved = writeBindingsIni(shortcuts);
+    EXPECT(moved.find("\nhotkey_d1_panel = q    # d1l:panel\n") != std::string::npos && moved.find("hotkey_d1_teleport") == std::string::npos);
+    EXPECT(parseBindings(moved) == shortcuts);
+    // The screenshot is the emulator's plain capture; its Alt+F12 is left alone.
+    shortcuts = parseBindings("");
+    shortcuts["screenshot"] = "q";
+    EXPECT(writeBindingsIni(shortcuts).find("\nhotkey_capture_frame = q    # d1l:screenshot\n") != std::string::npos);
+    EXPECT(writeBindingsIni(shortcuts).find("hotkey_screenshot_with_overlays") == std::string::npos);
+    // A shortcut whose key is taken is written unmapped; the panel never is, it goes back to F10.
+    shortcuts = parseBindings("");
+    EXPECT(assignKey(shortcuts, "jump", "f11") && shortcuts.at("jump") == "f11" && shortcuts.at("fullscreen") == "unmapped");
+    EXPECT(writeBindingsIni(shortcuts).find("\nhotkey_fullscreen = unmapped    # d1l:fullscreen\n") != std::string::npos);
+    EXPECT(parseBindings(writeBindingsIni(shortcuts)) == shortcuts && keyLabel("unmapped") == "Not set");
+    const auto before = shortcuts;
+    EXPECT(!assignKey(shortcuts, "jump", "f10") && !assignKey(shortcuts, "fullscreen", "w") && shortcuts == before);
+    EXPECT(assignKey(shortcuts, "panel", "q") && assignKey(shortcuts, "teleport", "q"));
+    EXPECT(shortcuts.at("panel") == "f10" && shortcuts.at("teleport") == "q");
+    // The panel and the teleport take keyboard keys only; the other shortcuts take mouse buttons and the wheel.
+    EXPECT(!assignKey(shortcuts, "panel", "sidebuttonback") && !assignKey(shortcuts, "teleport", "mousewheelup"));
+    EXPECT(assignKey(shortcuts, "screenshot", "sidebuttonback") && assignKey(shortcuts, "reloadkeys", "mousewheelup"));
+    EXPECT(parseBindings("x = sidebuttonback # d1l:panel\n") == parseBindings(""));
+    // Panel off F10 with something else on F10: the emulator's frame counter is unmapped, otherwise not.
+    shortcuts = parseBindings("");
+    EXPECT(assignKey(shortcuts, "panel", "p") && writeBindingsIni(shortcuts).find("hotkey_show_fps") == std::string::npos);
+    EXPECT(assignKey(shortcuts, "jump", "f10") && writeBindingsIni(shortcuts).find("\nhotkey_show_fps = unmapped\n") != std::string::npos);
+    shortcuts["panel"] = "unmapped";
+    shortcuts["jump"] = "unmapped";
+    EXPECT(writeBindingsIni(shortcuts).find("hotkey_d1_panel") == std::string::npos);
+    EXPECT(parseBindings("x = unmapped # d1l:jump\nhotkey_d1_panel = unmapped # d1l:panel\n") == parseBindings(""));
     // Side buttons and the wheel (#1369), by the names the emulator's input config reads.
     EXPECT(keyNameFromMouse(0x020B, 1u << 16) == "sidebuttonback" && keyNameFromMouse(0x020D, 2u << 16) == "sidebuttonforward");
     EXPECT(keyNameFromMouse(0x020A, 120u << 16) == "mousewheelup" && keyNameFromMouse(0x020A, 0xFF88u << 16) == "mousewheeldown");

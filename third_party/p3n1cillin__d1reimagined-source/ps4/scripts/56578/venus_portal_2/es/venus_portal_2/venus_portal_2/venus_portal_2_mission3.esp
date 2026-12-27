@@ -7,6 +7,8 @@
 
 venus_portal_2_objective pf_clear_dock
 encounter_handle enc_fallen_dock_portal2
+encounter_handle enc_technogod_portal2
+encounter_handle bundle_989f44bc  # recorded sequences
 
 script init(): pass
 
@@ -15,5 +17,13 @@ script complete(): pass
 script main():
     pf_clear_dock.announce()
     enc_fallen_dock_portal2.begin_clear()
-    sleep_until(enc_fallen_dock_portal2.clear_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_fallen_dock_portal2.clear_cleared() or enc_technogod_portal2.passed())
     pf_clear_dock.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_clear_dock.seq_is_done())
+    bundle_989f44bc.md_vns02_020_20.cue_start()
+# end of recorded sequences

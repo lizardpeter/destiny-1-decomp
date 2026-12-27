@@ -2,174 +2,132 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 # King's Fall (`raid_epiphany`) mission scripts, build 56578
 
-A project-authored BullShcript script for Destiny 1's King's Fall raid (activities 160, 161, 621 and
-625, world `raid_epiphany`). It runs on the script-host sidecar ([`tools/script-host`](../../../../tools/script-host)).
+Project-authored BullShcript scripts for Destiny 1's King's Fall raid (activities 160, 161, 621 and
+625, world `raid_epiphany`). They run on the script-host sidecar ([`tools/script-host`](../../../../tools/script-host)).
 
 ## Provenance
 
-- **Not Bungie's script.** No reference notes for this raid exist in Fukugen Daihon, and no
-  file is copied here; where the scripting API allows only one shape (an objective's incoming, active,
-  complete), the code has that shape in our own order. This one was written for this project from two inputs: the **row names of the game's
-  own content** (the 56578 activity-bundle export, local only, never in this repository) and the
-  **community's description of the D1 raid** (Destinypedia: King's Fall, Warpriest and Golgoroth pages,
-  read 4 Dec 2026; D1 parts only, D2 changes excluded). Fukugen's scripts were read only for the
-  conventions (decorators, phases, objectives, archetype classes); no text is taken from them.
-- `raid_epiphany_objective.esu` uses only the player-objective and sequence API (set_incoming,
-  set_active, set_complete, clear; start, is_done) in our own order. How long a line may hold the
-  objective is unknown: its 15 s limit is our placeholder, marked as an open value.
-- **The shared `story_common` binder is not in this folder.** The bundle's lifetime rows need it and it
-  is functionally the reference notes' binder (the rows dictate it), so this repository does not carry
-  it: the loader takes it from the local shared-scripts folder (`D1_SCRIPTS_DIR`). Nothing from that
-  folder is in this repository.
-- **Offline, and one whole run in game with the lab assist.** It compiles, and it replays from phase 0 to
-  `activity_complete` in the sidecar against the content export with the lab assist releasing player-only
-  waits. In game it ran whole once on 5 December (kfh3, run 20261205-094522Z): all nine phases in order to
-  the results screen and CONTINUE, with the lab assist doing the encounter mechanics (synthetic: nobody
-  played it), on a save with the unlock flags the client's permission gate asks for (+435, -3390, -307).
-- The mechanics are the community's description, level-matched to the rows; where a
-  number is not a content row it carries a `community (Destinypedia), unverified` comment.
+- **Not Bungie's scripts.** No reference notes for this raid exist in Fukugen Daihon, and no file is
+  copied here. They were written for this project from the **row names of the game's own content** (the
+  56578 activity-bundle export, local only, never in this repository), the places, tasks and filters
+  those rows have, the definitions of the effects they name (what an effect does, how long it lasts and
+  what it reports back), and **one run of the original** on another build and console, seen in a private
+  recording that is not in this repository either.
+- **One run is an example, not a constant.** It shows the order, who comes when, and what follows on
+  what. Every second, number of bodies and position taken from it is marked as an open value, and every
+  script says at its head what was not seen in that run and is ours.
+- The meaning of a round that nobody can read from rows alone (which plate comes next, what running out
+  of time does) is the community's description of the D1 raid where the script says so.
+- **The first part seen in the game, the rest offline.** The scripts compile, bind to the content's rows and play from the Hall of Souls to
+  `activity_complete` with a made-up client and party (below). In the game one
+  player with lab bots has played the Hall of Souls as far as its fifth statue (24 December, build 56578);
+  the bots' taking of the Relics was reported for them. Nothing after that has run in game yet. An earlier
+  draft of this folder did once, on 5 December, with the lab assist doing the encounters (kfh3, run
+  20261205-094522Z); it says nothing about these.
 
-## How the names were found
+## The encounters
 
-- Each encounter's bundle hash is `fnv1` of its file name. Candidate names of the form
-  `raid_epiphany_<x>` were hashed against the export's 30 bundle hashes; nine match: the root
-  (`raid_epiphany` is the phase bundle) and `ring_of_blood`, `platforming`, `control`, `knight_boss`,
-  `chamber`, `ogre_boss`, `scepter`, `oryx_boss` and `traps`. The other 21 bundles (block, deck, hold,
-  tower, canal gateways, shared object bundles) are not named by any candidate and are not scripted.
-- The root declares the nine phase rows (type 60, in bundle `raid_epiphany`).
+Each encounter's bundle hash is `fnv1` of its file name. Slice sets pair as the raid does: Totems and
+Warpriest share one, so do the maze and Golgoroth, and the Daughters and Oryx.
 
-## Encounter to phase mapping
-
-Order is from the D1 raid's flow, matched to the rows. Slice sets pair as the raid does: Totems and
-Warpriest share a slice set, so do the maze and Golgoroth, and the Daughters and Oryx.
-
-| # | Raid encounter | Phase row | Encounter bundle (slice set) | Evidence |
+| # | Encounter | Phase row | Encounter bundle (slice set) | Ends when |
 |---|---|---|---|---|
-| 1 | Hall of Souls | `ring_of_blood_phase` | `raid_epiphany_ring_of_blood` (72) | six `epiphany_statue_lock` rows, statue defenders, portal defenders and teleporters, chest |
-| 2 | Hive ship jumps | `platforming_phase` | `raid_epiphany_platforming` (16) | the phase row has no rows of its own; its bundle is the canal: cutter ships in stages, four door plates, a canal door, a secret door. The control phase has a `quarantine_canal` volume, so the canal precedes it |
-| 3 | Totems | `control_phase` | `raid_epiphany_control` (64) | light and dark crystals with sentinels, aura monitors, light/dark spawners, a sigil plate, `t_damage_dark/light` |
-| 4 | Warpriest | `knight_boss_phase` | `raid_epiphany_knight_boss` (64) | `sq_ultra_knight`, three monoliths with glyph plates, four waves, `enrage_timer`, `seq_roar` |
-| 5 | Golgoroth's maze | `chamber_phase` | `raid_epiphany_chamber` (32) | `po_defeat_minibosses` and `sq_relic_knight[2]`; four plates and a chamber end; a sigil door that three object monitors (thrall, anchors, relic knights) govern. Weakest mapping: the maze itself has no row |
-| 6 | Golgoroth | `ogre_boss_phase` | `raid_epiphany_ogre_boss` (32) | `sq_ultra_ogre`, six waves, `boss_pool`, `hardmode_pool[6]`, `enrage_timer`, dark artifact with six runes |
-| 7 | Transept | `traps_phase` | `raid_epiphany_traps` (144) | six spine platforms, ram-rod traps, three ziggurat plates, a door to the transition. The scepter phase has a `quarantine_traps` volume, so traps directly precedes the Daughters. Reading the "traps" bundle as the Transept is ours |
-| 8 | Daughters of Oryx | `scepter_phase` | `raid_epiphany_scepter` (120) | `sq_twin1/2`, four ziggurats and four rings of floating platforms, snipers |
-| 9 | Oryx | `oryx_boss_phase` | `raid_epiphany_oryx_boss` (120) | `oryx.sq_dead_king`, `oryx.pocket_dimension.sq_oryx_incarnation`, portals, `aura_knight_spawner`, `chest_reward`, `chest_reward_alt_win` |
+| 1 | Hall of Souls | `ring_of_blood_phase` | `raid_epiphany_ring_of_blood` (72) | somebody leaves the room of the chest behind the Portal |
+| 2 | Hive ships | `platforming_phase` | `raid_epiphany_platforming` (16) | somebody stands above the lift at the canal's end |
+| 3 | Annihilator Totems | `control_phase` | `raid_epiphany_control` (64) | the gate's ten runes are lit |
+| 4 | Warpriest | `knight_boss_phase` | `raid_epiphany_knight_boss` (64) | he is dead; the way down is his Portal |
+| 5 | Golgoroth's maze | `chamber_phase` | none of `raid_epiphany_chamber`'s rows came into being in the run seen | everybody alive stands at its end |
+| 6 | Golgoroth | `ogre_boss_phase` | `raid_epiphany_ogre_boss` (32) | he is dead |
+| 7 | Transept | `traps_phase` | `raid_epiphany_traps` (144) | everybody is through the door to the lift |
+| 8 | Daughters of Oryx | `scepter_phase` | `raid_epiphany_scepter` (120) | both are dead |
+| 9 | Oryx | `oryx_boss_phase` | `raid_epiphany_oryx_boss` (120) | he is dead, some seconds after the chest stands |
 
-Regions: each phase's `@phase` region is the **region hash of the slice set** it plays in, from the
-export (slice sets 72, 16, 64, 32, 144, 120), written as a hash literal; BullShcript takes `0x...`
-for a slice name that never cracked, and the replay confirms each phase's slice hash equals the
-export's. The region names (`block`, `deck`, `hold`, `tower`) are not used: the export's `block`,
-`deck`, `hold` and `tower` slice sets hold none of the encounter bundles. The start slice is the Hall
-of Souls' (slice set 72): that is the first phase's slice set, **not** confirmed as where the raid
-starts.
+What each of them does is at the head of its file (`es/raid_epiphany/raid_epiphany/`), with what is from
+the rows, what from the run and what is ours. What several have in common is in `es/raid_epiphany/*.esu`:
+a statue and its Relics (`_statue_lock`), blights and those who come out of them (`_blight`,
+`_taken_fx`, `_hive_spawner`, `_acolyte_spawner`), the plates (`_sigil`, `_ziggurat`), a pillar of the
+Warpriest's (`_monolith`, `_monolith_core`), Golgoroth's pools (`_ogre_pool`), the plates and floating
+platforms the Daughters and Oryx share (`_platforms`, `_floating_platforms`), what Oryx himself does
+(`_oryx`), the tear his fist leaves (`_portal`) and his other world (`_oryx_pocket`), a chest, a
+Portal, an objective.
 
-## What each encounter does
+Regions: each phase's `@phase` region is the region hash of the slice set it plays in, from the export,
+as a hash literal; BullShcript takes `0x…` for a slice name that never cracked. The start slice is the
+Hall of Souls'.
 
-Every wait is on something the rows can answer (a squad's `alive_count()`, a boss member's
-`is_alive()` and `get_health_fraction()`, a player monitor or trigger, an interactable). Squads are
-placed with their authored defaults.
+## How many players
 
-1. **Hall of Souls.** Hallway squads and barriers stand; six statue locks, each two interactables,
-   open in three rounds of two (each round brings its own defenders); then the portal teleporters
-   appear, the portal defenders come through, and when they are dead the doors open and the chest
-   rows appear. The phase ends at `pm_rob_complete`.
-2. **Hive ship jumps.** Cutter ships appear in stages as the party reaches each (`pm_canal_cutter_*`),
-   with Hive on each side (triggers, spawner archetypes); once the mid Hive is clear the last cutters
-   appear; the canal door opens when all four door plates are held.
-3. **Totems.** Door to the Basilica; the Hive and the two crystals; the light and dark sides each
-   take a Brand (aura monitor) to the sigil plate and step off, ten times a side; each deposit lights
-   the gate runes by its share; then the chest and the exit.
-4. **Warpriest.** Three glyph plates held wake him; four waves (anchors, trash, backfill from the row
-   counts); between waves the Oculus: a monolith is raised and the party must be behind it, then it is
-   spent; then he must die. `@hard_wipe()` is armed; the enrage timer runs.
-5. **Golgoroth's maze.** Thrall, anchors, artifact guards, then the relic knights at the sigil; first
-   lock sequence; the four plates in order; the door sequence; the way out.
-6. **Golgoroth.** Wakes when the party is at the dark artifact; thrall, wizards and the boss pool;
-   six waves each with an exploder squad (one dark-artifact rune per wave); the Taken join below a
-   quarter health; then he must die.
-7. **Transept.** Six platforms along the spine with the ram rods at their points, the notch boss,
-   three lure triggers each followed by a ziggurat plate, the door when the party is on the last one.
-8. **Daughters.** Twins, turrets and snipers; four runs, one per ziggurat (plate held, ring built,
-   a thrall squad); each run ends at the stolen-from Daughter's death or the minute; both twins must
-   be dead after the last ring.
-9. **Oryx.** Five platform cycles (a Light-Eater ogre and its adds, the aura knight, the party on the
-   platform's sigil), the Blight and the Shade of Oryx at half health between the third and fourth,
-   then Oryx must die. Then: the objective completes, `set_activity_complete()`, the chest rows, and
-   the lifetime's `end_game(30)`.
+`raids.json` lets a fireteam of one to six start the raid. Some encounters need more than one:
 
-## Values that are not content rows
+| Encounter | At least | Why |
+|---|---|---|
+| Hall of Souls | 2 | with one Relic in place there are 5 s left for the other |
+| Hive ships | 3 | the gate is open only while a pair of plates on one side is held: two hold, one goes through |
+| Warpriest | 3 | he wakes only with all three plates held at once |
+| Daughters of Oryx, Oryx | 4 | one is torn out of the world while three hold the plates of his way up |
 
-All carry `community (Destinypedia), unverified` in the script:
+For the other encounters no number has been worked out. None of this has been tried with a real party.
 
-- ten Brand deposits per side (Totems); three rounds of two statues (Hall of Souls); three plates
-  (Transept); the one-minute run (Daughters); five Oryx phases and the Blight at half health; the
-  Taken at a quarter health (Golgoroth); a ten-minute Warpriest timer (the sources disagree: "four
-  shooting rounds" or "ten minutes"; both are used, the timer only runs).
-- Counts taken from rows instead: six statue locks, three monoliths, four waves and four backfills,
-  six waves and six runes, four door plates, four ziggurats, three lure triggers.
-- Oryx cycles: five is the community's; four platforms come from the rows, so which platform the fifth
-  cycle uses is our guess (it wraps to the first, whose squads are brought back with `respawn()`, which
-  BullShcript's NATIVES.md describes as bringing a squad back up to the number placed, never placed
-  twice). The aura knight likewise is placed once and respawned.
-- Test budgets (assist 20 s, 3600 s limit) are ours. `end_game(30)` follows the #506 scripts' usage
-  (unverified). Neither is a content or community value.
-- Armed hard wipes (Warpriest, Golgoroth, Daughters, Oryx) are our guess; retail's flags are unknown.
-- The order of squads within a round and which wave answers which round are ours, not data.
+## Waits that end by themselves (ours)
 
-## Open items
+- The Daughters' door shuts nobody out for good: it opens when the whole party is above it, or 20 s after the first of them is.
+- The Daughters' chest goes 300 s after it appears if nobody opens it.
+- A lost report does not hang the fight: every wait for one of Oryx' or the Shade's events and orders ends by itself (30 s;
+  the Shade on the floor 120 s).
+- No limit finishes or skips a fight. The Shade counts as beaten only after the client counted him alive since he was last
+  placed; a kill at any time after that counts. Not counted within 60 s, he is placed again.
+- One named exception: Oryx' last call. A call of which neither report comes within 30 s is made again, and after five in a
+  row he falls, because the raid could otherwise never be finished on a client that does not send them.
 
-- **Region names.** 15 of 19 slice sets have no cracked region name; hashes are used. State hashes of
-  the slice sets match no phase name, so each phase's state in its slice is the compiler's
-  (`fnv1(phase name)`) and has not been checked against the content.
-- **Start slice and pre-raid content.** The block slice (courtyard, catacomb, mezzanine, sentries,
-  taken blights), the deck and hold (Cabal ship rows), the tower gateway and the object bundles are not
-  named by any bundle candidate and are not scripted.
-- **Not written** (no unambiguous rows or no way to see them): statue relic keys and
-  `o_receptacle_start`, the fire floor, Taken blight spawns (all `blight[]`, the Hard-mode and
-  Taken-at-time features: no `taken_blight` archetype is loaded from this folder), `hardmode_pool[]`,
-  light buckets, the lurk and psion turrets, the phylactery, the Warpriest's Brand and Oculus damage
-  rules, Oryx's berserker knights (Hard), skivers, chimeras, lurks, missile barrage, dropship, portals and
-  enrage timer, the Daughters' death squads and Taken Vandal, the knockback pads, the slam dunk and
-  secret platforms, all `ho_*` hop-ons and `of_*` filters, and the doors (type 22 `d_*` rows have no
-  native). Difficulty (Normal/Hard) is not read.
-- **Row shadowing.** The runtime resolves a member in the encounter's own bundle first and then in the
-  others, so `o_lure[]` (Transept) is shadowed by Oryx's scalar `o_lure`, and `sq_visage[]` by the
-  Warpriest's `sq_visage`. Both are left undeclared in the other encounters.
-- **Assist note.** `sleep_until_timeout` is never assisted by the sidecar, so the Daughters'
-  minute is real script time in the replay.
-- **Chest order.** The Oryx phase completes the activity first and creates the chest rows in the
-  same tick (`chest_reward_alt_win` is not used: nothing says what an alternative win is).
-- **Row names.** The scripts use the content's own row identifiers (squad, object,
-  monitor names), which are game identifiers; they carry no values, assets or text.
+## What the client does by itself
+
+Much of the raid is the game's own effects, and the scripts only put them on somebody, wait for what the
+client reports, and take them off: a Brand's time and whom it goes to next, the Warpriest's Brand and
+its kills, what Golgoroth's Gaze needs, the aura that keeps the Darkness off, who is torn out of the
+world and what he can take there, what a Corrupted Light does to Oryx. The host's part for that is
+described in [`PROTOCOL.md`](../../../../tools/script-host/PROTOCOL.md): reports with a player's key, a
+named member's events and second health, filters by player, status and volume.
+
+## Not written, and open
+
+- The rows no script here uses because they stayed empty in the run seen are named at the head of each
+  file: the Hall's Captains, the second canal of the ships, the hard raid's Knights at Oryx, the
+  Transept's secret platforms and the slam dunk behind that door, the second chest at the end.
+- Difficulty (normal, hard, the challenges) is not read. The run was a normal one.
+- Which of the bundles named by no candidate (`block`, `deck`, `hold`, `tower` and others) belong to the
+  way into the raid is not known; they are not scripted.
+- What the end of an `enrage_timer` does was not seen. The Warpriest's and Golgoroth's cost the
+  attempt here, which is ours; Oryx' does nothing.
+- **Row shadowing.** A script looks for a member in its own bundle first and then in the others, and a
+  scalar row there is taken before the elements of an array of that name: `o_lure[]` (Transept) by
+  Oryx' `o_lure`, `sq_visage[]` by the Warpriest's `sq_visage`. The scripts that need the array bind it
+  by its own rows.
+- The first statue has two Relics, the others have four: two of its four clocks stay unbound, which the
+  host says once (`unresolved`).
 
 ## Loading it
 
-`scripts.mjs` takes a folder with `es/<destination>/...` under it; this folder is such a folder
-(destination `raid_epiphany`). The encounter and mission files sit one level below the root
-(`es/raid_epiphany/raid_epiphany/`) on purpose: the root and the shared helper archetypes (`*.esu`)
-are in `es/raid_epiphany/`, the encounters and phases in the activity folder, as the reference notes
-lay out a world and an activity. The folder has no `story_common` binder: when an activity loads from a
-`D1_SCRIPTS_DIR_FOR` folder and `D1_SCRIPTS_DIR` is set, the loader also takes the shared files this
-folder lacks (`bs/activities/common/`, `es/utility_scripts/`) from `D1_SCRIPTS_DIR`, this folder winning
-on a conflict, and logs which came from where. **`D1_SCRIPTS_DIR` is therefore required**, pointing at
-the local shared-scripts folder.
+`scripts.mjs` takes a folder with `es/<destination>/...` under it; this folder is such a folder. The
+binder for the world's own group is not in it: the script host writes it in memory from the content's
+rows. The rows and reports above need the settings of an activity in `D1_AH_SCRIPTS_ROWS_ACTIVITIES`
+(`ps4/profiles/full-game.env`).
 
 ```sh
-D1_SCRIPTS_DIR=<fukugen 56578 folder> \
 D1_SCRIPTS_DIR_FOR='raid_epiphany=<repo>/ps4/scripts/56578/raid_epiphany' \
 D1_BUNDLES_DIR=<content export folder> \
-D1_AH_SCRIPTS_ASSIST=20 \
   <the activity host, as for any other activity>
 ```
 
-`D1_SCRIPTS_DIR_FOR` names the folder for activity `raid_epiphany` only. The activity ids 160, 161,
-621 and 625 name this world; a lab run reaches it by remapping an activity onto 160 (the lab recipe
-uses `164:160`).
-
 ## Tests
 
-`node --test` in `tools/script-host` runs `test/raid_epiphany.test.mjs`: licence headers, the folder
-compiles with no errors and starts `raid_epiphany` with nine phases in order, and, with
-`D1_BUNDLES_DIR` and `D1_SCRIPTS_DIR` set (it skips with a printed reason otherwise), the offline replay with assist 20 seconds from
-phase 0 to `activity_complete` through the nine phases in order, nothing unresolved, no failed
-thread, every assist logged.
+`node --test test/raid_epiphany.test.mjs` in `tools/script-host`: licence headers; the folder compiles
+with no errors and starts `raid_epiphany` with nine phases in order; and, with `D1_BUNDLES_DIR` set (it
+skips and says so otherwise), a made-up client and a party of six (`raid_client.mjs`,
+`raid_epiphany_parties.mjs`) play the whole raid to `activity_complete`, and what goes wrong for a
+party: a song without an aura, a plate left too early, somebody who falls on his way up, a chest not
+hurt enough, a round with no light, a player who never comes to the Daughters' door, their chest left shut, reports
+of Oryx' or the Shade's that never come. Offline: no emulator, no client, no player.
+
+## A party already past the spot (ours)
+
+Ours: phases 1, 2, 5, 7 ended on a spot on the way out. That wait now also ends when the client reports a later area past the spot (the host says which area bundles are active), so a party that ran or fell past the spot is not held. No timer, and no earlier fight or console wait is touched. Only waits in the phase scripts are covered, not those inside the encounter files. Offline results only: nothing here says how it plays in game.

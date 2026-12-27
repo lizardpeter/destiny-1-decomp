@@ -10,12 +10,17 @@
 # objective first; trigger firing is never on the wire). The phase's three triggers (hold, stern
 # door, door approach), its navigation and its stern door point are not written.
 
-
+encounter_handle bundle_4e8d6ed0
+encounter_handle bundle_6c4aec54
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_4e8d6ed0.open_recorded_1()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    # one run of the live capture creates both of these at position 1 as the party arrives
+    bundle_4e8d6ed0.open_landing_zone()
+    bundle_6c4aec54.open_stern_door()

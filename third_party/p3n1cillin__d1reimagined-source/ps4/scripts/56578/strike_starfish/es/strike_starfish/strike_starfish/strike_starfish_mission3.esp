@@ -16,6 +16,7 @@
 
 strike_starfish_objective_nav obj_s1_phase02_m1
 player_objective po_repel_fallen01
+nav_point ap_alarm01
 encounter_handle enc_refinery_starfish
 sequence m02_alarm
 
@@ -39,7 +40,9 @@ script main():
     obj_s1_phase02_m1.finish()
     m02_alarm.start()
     show(po_repel_fallen01)
+    po_repel_fallen01.nav_point_activate(ap_alarm01)  # waypoint: by analogy (ours)
     enc_refinery_starfish.begin_objective()
     sleep_until(enc_refinery_starfish.objective_cleared())
     enc_refinery_starfish.end_scan()
+    po_repel_fallen01.nav_point_clear()  # waypoint: by analogy (ours)
     done(po_repel_fallen01)

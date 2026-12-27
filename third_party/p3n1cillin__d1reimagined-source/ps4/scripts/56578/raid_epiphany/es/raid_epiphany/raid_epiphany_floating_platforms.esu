@@ -3,16 +3,52 @@
 #
 # es\raid_epiphany\raid_epiphany_floating_platforms.esu
 #
-# One ring of floating platforms and the orbs on it (rows
-# <field>.floating_platforms[n].o_platform[0..6] and .o_orb[0..5]). Our name.
+# The floating platforms beside one plate, each a little higher than the one before, and the
+# orbs on them (rows <field>.floating_platforms[n].o_platform[0] to [6], .o_orb[0] to [5]; the
+# highest has none). They stand there from the start and cannot be seen; only who is torn out
+# of the world finds them when they appear. Our name for the class.
 
 static_array<object, 7> o_platform
 static_array<object, 6> o_orb
+static_array<bool, 6> out
+static_array<bool, 6> taken
 
 def build():
-    for platform in o_platform:
-        platform.create()
+    for i in range(0, 7):
+        o_platform[i].create()
+        o_platform[i].set_device_position(0)
+    clear_orbs()
 
-def light_orbs():
-    for orb in o_orb:
-        orb.create()
+def appear(i):
+    o_platform[i].set_device_position(1)
+    if i < 6:
+        o_orb[i].create()
+        out[i] = true
+        taken[i] = false
+
+def fade():
+    for i in range(0, 7):
+        o_platform[i].set_device_position(0)
+    clear_orbs()
+
+def clear_orbs():
+    for i in range(0, 6):
+        o_orb[i].delete_object()
+        out[i] = false
+        taken[i] = false
+
+# Whoever takes an orb takes it out of the world a few seconds later. How many are gone by now.
+def orbs_gone():
+    gone = 0
+    for i in range(0, 6):
+        if out[i] and not taken[i] and not o_orb[i].is_alive():
+            o_orb[i].delete_object()
+            taken[i] = true
+        if taken[i]:
+            gone = gone + 1
+    return gone
+
+def go():
+    for i in range(0, 7):
+        o_platform[i].delete_object()
+    clear_orbs()

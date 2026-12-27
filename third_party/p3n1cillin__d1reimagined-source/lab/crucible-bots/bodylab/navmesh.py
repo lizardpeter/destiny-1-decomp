@@ -130,6 +130,7 @@ class NavMesh:
         if len(self.tiles) > 1:
             self._link_overlaps()
         self.islands = self._islands()
+        self.links_changed()
         if bridge > 0:
             self._bridge(bridge)
 
@@ -336,6 +337,9 @@ class NavMesh:
         height. A polygon counts if it is under (x, y) and within FLOOR_DZ of z (any height if z is None), else
         if it is within `snap` m in xy and no polygon is under the point. Empty if there is none."""
         found = []
+        box = self.__dict__.get('_box')
+        if box is None or len(box) != len(self.polys):                 # (what is further off than `snap` is not looked at edge by edge)
+            box = self._box = [(min(v[0] for v in p), min(v[1] for v in p), max(v[0] for v in p), max(v[1] for v in p)) for p in self.polys]
         reach = int(snap // CELL) + 1
         cx, cy = int(x // CELL), int(y // CELL)
         seen = set()
@@ -348,6 +352,9 @@ class NavMesh:
                         if i in seen:
                             continue
                         seen.add(i)
+                        q = box[i]
+                        if x < q[0] - snap or y < q[1] - snap or x > q[2] + snap or y > q[3] + snap:
+                            continue
                         poly = self.polys[i]
                         if self._inside(poly, x, y):
                             d, pt = 0.0, (x, y)
@@ -378,12 +385,41 @@ class NavMesh:
         return c[0] if c else None
 
     # --- planning ------------------------------------------------------------------------------
+    def reaches(self, i, j):
+        """Is there any way from polygon i to polygon j, over the pieces of floor and the links between them? (Crota's
+        Boomers stand on towers no way leads to, and each bot that shot at one looked for it twenty times a second.) The
+        search walks a whole piece of floor before it gives up, this asks once per piece. Kept until links_changed()."""
+        a, b = self.islands[i], self.islands[j]
+        if a == b:
+            return True
+        got = self._reach.get(a)
+        if got is None:
+            if self._links is None:
+                self._links = {}
+                for k, out in enumerate(self.jump):
+                    for link in out:
+                        self._links.setdefault(self.islands[k], set()).add(self.islands[link[0]])
+            got, todo = {a}, [a]
+            while todo:
+                for n in self._links.get(todo.pop(), ()):
+                    if n not in got:
+                        got.add(n)
+                        todo.append(n)
+            self._reach[a] = got
+        return b in got
+
+    def links_changed(self):
+        self._reach, self._links = {}, None
+
     def corridor(self, start_poly, start_pt, goal_poly, goal_pt, avoid=()):
         """A* over polygons; the cost of a step is the distance between the portal midpoints it passes
         (a link costs the walk to it plus LINK_COST). Returns (polygon ids, the crossing at each hop, cost) or None;
         a crossing is ('portal', a, b), ('link', from, to) or ('bridge', from, to)."""
         if start_poly == goal_poly:
             return [start_poly], [], math.dist(start_pt, goal_pt)
+        mids = self.__dict__.get('_mids')
+        if mids is None or len(mids) != len(self.adj):
+            mids = self._mids = [None] * len(self.adj)
         pos = {start_poly: start_pt}
         g = {start_poly: 0.0}
         prev = {}
@@ -401,9 +437,10 @@ class NavMesh:
                     out.append(p)
                     segs.append(seg)
                 return out[::-1], segs[::-1], gc
-            steps = [(nb, ('portal', a, b), tuple((a[k] + b[k]) / 2 for k in range(3))) for nb, a, b in self.adj[cur]]
-            steps += [(nb, (kind, a, b), b) for nb, a, b, kind in self.jump[cur]]
-            for nb, seg, m in steps:
+            steps = mids[cur]
+            if steps is None:
+                steps = mids[cur] = [(nb, ('portal', a, b), ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2)) for nb, a, b in self.adj[cur]]
+            for nb, seg, m in steps + [(nb, (kind, a, b), b) for nb, a, b, kind in self.jump[cur]] if self.jump[cur] else steps:
                 if nb in done:
                     continue
                 if seg[0] != 'portal':   # walk to the link's start, cross, continue from its end
@@ -460,6 +497,8 @@ class NavMesh:
         best = None             # several floors under a point (no height given): the cheapest pair wins
         for s in starts:
             for d in goals:
+                if not self.reaches(s[0], d[0]):
+                    continue
                 found = self.corridor(s[0], s[1], d[0], d[1], avoid)
                 if found is not None and (best is None or found[2] < best[0][2]):
                     best = (found, s, d)

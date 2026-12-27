@@ -7,33 +7,41 @@
 # Four objectives in the order the rows name them: the beacon (pf_beacon_interact, an
 # interaction with the phase's beacon prefab while the thralls come), the scan (pf_obj_scan),
 # the Cabal (pf_obj_cabal) and the goliath (pf_obj_destroy_goliath). What each asks is our
-# reading of its name; ap_plant_beacon is the phase's one nav point and is not used.
+# reading of its name; ap_plant_beacon is the phase's one nav point.
 
 strike_kingpin_objective pf_beacon_interact
+nav_point ap_plant_beacon
 strike_kingpin_objective pf_obj_scan
 strike_kingpin_objective pf_obj_cabal
 strike_kingpin_objective pf_obj_destroy_goliath
 strike_kingpin_beacon pf_fotc_turret
 encounter_handle strike_kingpin_wormway
+encounter_handle strike_kingpin_lowercitadel
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    strike_kingpin_wormway.open_inner()
     pf_beacon_interact.announce()
+    pf_beacon_interact._player_objective.nav_point_activate(ap_plant_beacon)  # waypoint: by analogy (ours)
     strike_kingpin_wormway.begin_floor()
     pf_fotc_turret.arm()
     sleep_until(pf_fotc_turret.used())
     sleep_until(strike_kingpin_wormway.floor_cleared())
+    pf_beacon_interact._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pf_beacon_interact.finish()
     pf_obj_scan.announce()
+    strike_kingpin_wormway.start_scan()
     strike_kingpin_wormway.begin_scan()
     sleep_until(strike_kingpin_wormway.scan_cleared())
+    strike_kingpin_wormway.open_locks()
     pf_obj_scan.finish()
     pf_obj_cabal.announce()
     strike_kingpin_wormway.begin_cabal()
-    sleep_until(strike_kingpin_wormway.cabal_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(strike_kingpin_wormway.cabal_cleared() or strike_kingpin_lowercitadel.passed())
     pf_obj_cabal.finish()
     pf_obj_destroy_goliath.announce()
     strike_kingpin_wormway.begin_goliath()

@@ -16,6 +16,7 @@ act_mars_m01_valley_objective_nav sp_objective_monitor
 encounter_handle bundle_866b68df
 trigger_volume tv_overlook_near
 player_trigger pt_overlook_near bind(tv_overlook_near)
+encounter_handle bundle_11b7a83e  # recorded sequences
 
 script init(): pass
 
@@ -23,10 +24,27 @@ script complete():
     c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # the #506 scripts' usage (e.g. cosmo_portal_2), unverified
 
 script main():
+    bundle_866b68df.make_recorded_6()
     sp_objective_monitor.announce()
     bundle_866b68df.arm_console()
     sleep_until_timeout(bundle_866b68df.console_used(), 180)  # stand-in, ours: an unreported use never stops the mission
     bundle_866b68df.disarm_console()
     sp_objective_monitor.finish()
+    bundle_866b68df.open_recorded_6()
     sleep(15)  # the reference's 4 s, 1 s and 10 s waits after it
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_monitor.seq_is_up())
+    bundle_11b7a83e.seq_dialog_checkpoint_loot_complete.cue_start()
+    bundle_11b7a83e.seq_dialog_valley_gate_near.cue_start()
+    bundle_11b7a83e.seq_dialog_valley_overlook.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(sp_objective_monitor.seq_is_done())
+    bundle_11b7a83e.seq_dialog_valley_monitor_complete.cue_start()
+    bundle_11b7a83e.seq_dialog_valley_overlook.cue_stop()
+# end of recorded sequences

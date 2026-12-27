@@ -16,6 +16,7 @@
 # teleport checks, sequence and the AI sequence are not written.
 
 quest_paper_objective pf_obj_kill_vekron
+nav_point ap_vekron
 squad _sq_boss
 squad _sq_boss_left_fodder
 squad _sq_boss_center_fodder
@@ -25,6 +26,7 @@ squad _sq_cloud_squad_exploit_minotaur
 squad _sq_cloud_squad_boss_reinforcement
 squad _sq_cloud_squad_boss
 squad_member _sq_boss__boss
+sequence _seq_boss_spawning  # recorded sequences
 
 script init(): pass
 
@@ -73,9 +75,18 @@ def wait_fall(boss):
 
 script main():
     pf_obj_kill_vekron.announce()
+    pf_obj_kill_vekron._player_objective.nav_point_activate(ap_vekron)  # waypoint: the live capture's
     place_group([_sq_boss, _sq_boss_left_fodder, _sq_boss_center_fodder, _sq_boss_right_fodder, _sq_boss_exploit_minotaur, _sq_cloud_squad_exploit_minotaur, _sq_cloud_squad_boss_reinforcement, _sq_cloud_squad_boss])
     wait_fall(_sq_boss__boss)
     sleep_until(squads_dead([_sq_boss_left_fodder, _sq_boss_center_fodder, _sq_boss_right_fodder, _sq_boss_exploit_minotaur], []))
+    pf_obj_kill_vekron._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_obj_kill_vekron.finish()
     sleep(3)  # open value: ours
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(_sq_cloud_squad_boss.was_reported_alive())
+    _seq_boss_spawning.cue_start()
+# end of recorded sequences

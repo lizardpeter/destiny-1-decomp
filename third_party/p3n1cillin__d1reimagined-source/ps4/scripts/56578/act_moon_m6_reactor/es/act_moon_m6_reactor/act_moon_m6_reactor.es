@@ -49,8 +49,24 @@ act_moon_m6_reactor_mission3 phase_wisdom
 act_moon_m6_reactor_mission4 phase_reactor
 act_moon_m6_reactor_mission5 phase_reactor_darkness
 act_moon_m6_reactor_mission6 phase_reactor_final
+encounter_handle bundle_917e8c7e  # recorded sequences
 
 @startup()
 script ss_act_moon_m6_reactor():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_917e8c7e.seq_dialog_hellmouth_uppercitadel_transition.cue_start()
+    bundle_917e8c7e.seq_dialog_uppercitadel_tunnel.cue_start()
+    bundle_917e8c7e.seq_music_intro.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_917e8c7e.seq_dialog_reactor_outro.cue_start()
+    bundle_917e8c7e.seq_music_outro.cue_start()
+# end of recorded sequences

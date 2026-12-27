@@ -78,7 +78,7 @@ ${INVESTIGATE}.finish()`,
       objectives: [KILL],
       decls: [["trigger_volume", "reveal_volume"], ["player_trigger", "reveal_trigger"]],
       encs: [BASE],
-      body: `sleep_until(reveal_trigger.is_triggered())
+      body: `sleep_until_timeout(reveal_trigger.is_triggered(), 20)  # open value: ours; the spot lies close behind the door, and nobody should wait for it for ever
 sleep(1)
 ${BASE}.begin_reveal()
 sleep_until(${BASE}.knight_arrived())
@@ -187,7 +187,8 @@ ${lane(e, "lane_buzzby", [["trig", "buzzby_trigger"], 1.5, ["prop", "buzzby_obje
 def begin_base():
     for sq in ${e.list([...psions, "taken_knight_squad", ...hall])}:
         sq.set_objective(mission_darksnow_base_objective)
-    ${beats(e, [["member", "taken_portal_squad01__centurion"]])}
+    # the original makes this door at 1 and moves it to 0 at the reveal; ordered to 0 alone it stood shut (hosted runs, 27 December 2026)
+    ${beats(e, [["prop", "taken_door_device", 1], ["member", "taken_portal_squad01__centurion"]])}
 
 # the reveal: the door opens, 10 s later the psion squads and the knight come, and the psions fall back in turn
 def begin_reveal():
@@ -245,7 +246,7 @@ ${lane(e, "lane_hall_a", [
 def begin_airfield():
     for sq in ${e.list(ALL)}:
         sq.set_objective(mission_darksnow_airfield_objective)
-    ${beats(e, [["place", ["cabal_playfight_squad", "cabal_playfight"]]])}
+    ${beats(e, [["prop", "airfield_door_device", 1], ["place", ["cabal_playfight_squad", "cabal_playfight"]]])}
 
 def harvester_crash():
     pass

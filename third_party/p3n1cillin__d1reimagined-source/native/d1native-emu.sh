@@ -8,9 +8,6 @@
 # We take the client patch and the game folder from that and start d1native on the update folder,
 # with the base game as D1_BASE. Its output lands in the run folder's emulator.log.
 here="$(cd "$(dirname "$0")" && pwd)"
-# d1-linux.sh exports the shadPS4 profile after the native launcher clears
-# linux.env. Keep its clock patch, but let settings.ini choose the display cap.
-unset D1_FPS
 patch=""; game=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -45,8 +42,7 @@ fi
 # if the emulator source is next to this project
 if [[ ! -x "$here/d1native" ]]; then
     names=""
-    for n in "${D1_NATIVE_NAMES:-}" "$HOME/Projects/project-tiger-shadps4/src/core/aerolib/aerolib.inl" \
-             "$here/../../project-tiger-shadps4/src/core/aerolib/aerolib.inl"; do
+    for n in "${D1_NATIVE_NAMES:-}" "$here/../emulator/src/core/aerolib/aerolib.inl"; do
         [[ -n "$n" && -f "$n" ]] && { names="$n"; break; }
     done
     echo "d1native-emu: d1native is not built in $here; building it now"

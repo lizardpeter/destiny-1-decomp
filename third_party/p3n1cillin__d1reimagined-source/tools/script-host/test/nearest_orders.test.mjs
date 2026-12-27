@@ -118,6 +118,17 @@ const sent = (dt, change) => {
 };
 
 describe("the session hook", () => {
+  it("gives a public area's squad the first task only when neither table names its bundle", () => {
+    const task = (options) => sent(hook({ tasks: true, ...options }), squad(5, { objective: ref(6) })).task;
+    const other = parseOrders("0x0000000A\t5\t7\t1\n");
+    const here = parseOrders("0x00000009\t8\t7\t1\n");
+    assert.equal(task({ orders: other, publicArea: true }), 0);
+    assert.equal(task({ orders: other }), undefined, "a mission");
+    assert.equal(task({ orders: here, publicArea: true }), undefined, "a table names its bundle");
+    assert.equal(task({ known: here, orders: other, publicArea: true }), undefined, "the other one does");
+    assert.equal(task({ publicArea: true }), undefined, "no table on");
+  });
+
   it("is off unless set", () => {
     assert.equal(nearestOrdersEnv({}), undefined);
     assert.equal(nearestOrdersEnv({ D1_SCRIPTS_NEAREST_ORDERS: "0" }), undefined);

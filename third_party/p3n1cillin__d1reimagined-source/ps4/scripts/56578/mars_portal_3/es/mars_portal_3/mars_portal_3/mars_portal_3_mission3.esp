@@ -8,6 +8,7 @@
 mars_portal_3_objective_nav pf_objective_kill
 mars_portal_3_objective pf_objective_cyclops
 encounter_handle enc_uppergarden_portal3
+encounter_handle enc_hypogeum_portal3
 
 script init(): pass
 
@@ -16,7 +17,8 @@ script complete(): pass
 script main():
     pf_objective_kill.announce()
     enc_uppergarden_portal3.begin_waves()
-    sleep_until(enc_uppergarden_portal3.waves_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_uppergarden_portal3.waves_cleared() or enc_hypogeum_portal3.passed())
     pf_objective_kill.finish()
     pf_objective_cyclops.announce()
     enc_uppergarden_portal3.begin_cyclops()

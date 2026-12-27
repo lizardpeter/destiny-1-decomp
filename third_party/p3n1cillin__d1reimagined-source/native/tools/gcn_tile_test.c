@@ -54,6 +54,9 @@ static int check_short(void) {
     return bad;
 }
 int main(void) {
+    // linear aligned pitches: a multiple of 8 elements or 64 bytes, a slice a multiple of 256 bytes and 64 elements
+    if (gcn_linear_pitch(256, 256, 4) != 256 || gcn_linear_pitch(100, 1, 4) != 128 || gcn_linear_pitch(3, 2, 8) != 32 ||
+        gcn_linear_pitch(3, 1, 16) != 64 || gcn_linear_pitch(65, 3, 1) != 256) { printf("linear pitch wrong\n"); return 1; }
     int known = check_known(), shrt = check_short();
     printf("known addresses: %d wrong; short memory: %d wrong\n", known, shrt);
     u32 tiles[] = {0,1,2,3,4,5,9,10,13,14}, bpes[] = {1,2,4,8,16};

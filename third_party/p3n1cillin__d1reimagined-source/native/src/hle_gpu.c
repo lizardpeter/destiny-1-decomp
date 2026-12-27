@@ -170,9 +170,14 @@ static void ftl_present(u64 ps, u64 k) {  // the vblank thread presented frame k
 }
 
 
+static __thread u64 tl_submit_gnm_ns;
+
 static void irq_now(u64 id) {
     atomic_fetch_add(&g_eops, 1);
     d1_eq_trigger(id, FILTER_GRAPHICS, id, 0);
+#ifdef __linux__
+    if (id == 0x40) d1_submit_irq();
+#endif
 }
 
 // Interrupts are raised in order by one thread, each once the GPU has finished the work before it
@@ -280,10 +285,17 @@ static void signal_fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_
     }
     if (n && !(d1_mem_valid(addr, n) && d1_render_label_write(addr, &v, n))) write_mem(addr, v, n);
 }
-typedef struct { u64 addr, data, irq_id; u32 data_sel, int_sel; } Fence;
-static void fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_id) {
-    if (!d1_split) { signal_fence(addr, data_sel, int_sel, data, irq_id); return; }
-    *(Fence*)dq_put(d1_split, DM_FENCE, sizeof(Fence)) = (Fence){addr, data, irq_id, data_sel, int_sel};
+typedef struct { u64 addr, data, irq_id, gnm_ns; u32 data_sel, int_sel, is_eop; } Fence;
+static void fence(u64 addr, u32 data_sel, u32 int_sel, u64 data, u64 irq_id, u32 is_eop) {
+    u64 gnm_ns = tl_submit_gnm_ns;
+    if (!d1_split) {
+#ifdef __linux__
+        if (is_eop && irq_id == 0x40 && data_sel == 1 && gnm_ns) d1_submit_eop(gnm_ns, addr, (u32)data);
+#endif
+        signal_fence(addr, data_sel, int_sel, data, irq_id);
+        return;
+    }
+    *(Fence*)dq_put(d1_split, DM_FENCE, sizeof(Fence)) = (Fence){addr, data, irq_id, gnm_ns, data_sel, int_sel, is_eop};
     if (int_sel) dq_send(d1_split);
 }
 
@@ -373,17 +385,17 @@ static void exec_packet(u32 op, u32 count, const u32* b, u64 irq_id, const u32**
     switch (op) {
     case OP_EOP: {
         u64 addr = b[1] | ((u64)(b[2] & 0xffff) << 32);
-        fence(addr, (b[2] >> 29) & 7, (b[2] >> 24) & 3, b[3] | ((u64)b[4] << 32), irq_id);
+        fence(addr, (b[2] >> 29) & 7, (b[2] >> 24) & 3, b[3] | ((u64)b[4] << 32), irq_id, 1);
         break;
     }
     case OP_RELEASE_MEM: {
         u64 addr = b[2] | ((u64)b[3] << 32);
-        fence(addr, (b[1] >> 29) & 7, (b[1] >> 24) & 7, b[4] | ((u64)b[5] << 32), irq_id);
+        fence(addr, (b[1] >> 29) & 7, (b[1] >> 24) & 7, b[4] | ((u64)b[5] << 32), irq_id, 0);
         break;
     }
     case OP_EOS: {
         u64 addr = b[1] | ((u64)(b[2] & 0xffff) << 32);
-        if (((b[2] >> 29) & 7) == 2) fence(addr, 1, 0, b[3], irq_id); // SignalFence
+        if (((b[2] >> 29) & 7) == 2) fence(addr, 1, 0, b[3], irq_id, 0); // SignalFence
         break;
     }
     case OP_WRITE_DATA: {
@@ -573,7 +585,7 @@ static struct {
     FlipStatus st;
     int prev;
     // pending flips, completed at vblank
-    struct { int idx; s64 arg; u64 tv, ftl; } q[32];  // tv: GPU batch value that finishes the frame; ftl: the timeline frame
+    struct { int idx; s64 arg; u64 tv, ftl, gnm_ns, video_ns; } q[32];  // tv: GPU batch value that finishes the frame; ftl: the timeline frame
     int qh, qt;
     int open;
     // registered display buffers
@@ -610,14 +622,18 @@ static void* vblank_thread(void* a) {
         s64 arg = vo.q[vo.qh].arg;
         u64 tv = vo.q[vo.qh].tv;
         u64 ftl_n = vo.q[vo.qh].ftl;
+        u64 gnm_ns = vo.q[vo.qh].gnm_ns;
+        u64 video_ns = vo.q[vo.qh].video_ns;
         vo.qh = (vo.qh + 1) % 32;
+        int backlog = vo.qh != vo.qt;
         u64 shown = idx >= 0 && idx < NUM_LABELS ? vo.buf[idx] : 0;
         u32 w = vo.w, h = vo.h, pitch = vo.pitch;
         pthread_mutex_unlock(&vo.m);
         // the present goes into the GPU queue behind the frame's work, so it needn't wait
         if (d1_vk_ready()) {
             u64 ftl0 = d1_ftl_now();
-            d1_vk_present(shown, w, h, pitch);
+            D1PresentTiming timing = {gnm_ns, video_ns, backlog};
+            d1_vk_present(shown, w, h, pitch, &timing);
             ftl_present(ftl0, ftl_n);
         }
         // On the PS4 a flip completes after the GPU has finished the frame, and the game takes
@@ -660,20 +676,25 @@ int d1_video_display_index(u64 addr) {
     return -1;
 }
 
-static void queue_flip(int idx, s64 arg) {
+static void queue_flip(int idx, s64 arg, u64 gnm_ns) {
     d1_split_signal();
     // submit what is left of the frame; the vblank thread completes the flip once it has run
     // (D1_FLIP_EARLY=1: complete it at once, as before)
     static int early = -1;
     if (early < 0) { const char* e = getenv("D1_FLIP_EARLY"); early = e && *e == '1'; }
     u64 tv = early ? 0 : d1_render_flush_async();
+    u64 video_ns = now_mono();
     pthread_mutex_lock(&vo.m);
     if (idx >= 0 && idx < NUM_LABELS) vo.labels[idx] = 1; // buffer is in use until replaced
     vo.st.flip_pending_num++;
     vo.st.gc_queue_num++;
     vo.st.submit_tsc = __rdtsc();
     int nt = (vo.qt + 1) % 32;
-    if (nt != vo.qh) { vo.q[vo.qt].idx = idx; vo.q[vo.qt].arg = arg; vo.q[vo.qt].tv = tv; vo.q[vo.qt].ftl = g_ftl_rec_n; vo.qt = nt; }
+    if (nt != vo.qh) {
+        vo.q[vo.qt].idx = idx; vo.q[vo.qt].arg = arg; vo.q[vo.qt].tv = tv;
+        vo.q[vo.qt].ftl = g_ftl_rec_n; vo.q[vo.qt].gnm_ns = gnm_ns; vo.q[vo.qt].video_ns = video_ns;
+        vo.qt = nt;
+    }
     pthread_cond_signal(&vo.cv);
     pthread_mutex_unlock(&vo.m);
 }
@@ -799,6 +820,7 @@ typedef struct {
     u32* marker; u32 mn;      // flips: the command buffer whose tail holds the flip marker
     int q; u32 next;          // W_RING
     u64 seq;  // its number among all submissions queued, from 1
+    u64 gnm_ns;
 } Work;
 #define WQ 4096
 static Work g_wq[WQ];
@@ -836,12 +858,20 @@ static void recorder_run(u32 kind, void* body) {
     case DM_SYNC: d1_draw_note_sync(); break;
     case DM_CORE: recorder_setup(); break;
     case DM_DROP: d1_geo_drop(((u64*)body)[0], ((u64*)body)[1]); break;
-    case DM_FENCE: { const Fence* f = body; signal_fence(f->addr, f->data_sel, f->int_sel, f->data, f->irq_id); break; }
+    case DM_FENCE: {
+        const Fence* f = body;
+#ifdef __linux__
+        if (f->is_eop && f->irq_id == 0x40 && f->data_sel == 1 && f->gnm_ns)
+            d1_submit_eop(f->gnm_ns, f->addr, (u32)f->data);
+#endif
+        signal_fence(f->addr, f->data_sel, f->int_sel, f->data, f->irq_id);
+        break;
+    }
     case DM_DMA: dma_data(body); break;
     case DM_FLUSH: d1_render_flush_why(*(int*)body); break;
     case DM_REGION: d1_draw_region(*(u32*)body); break;
     case DM_WORK: atomic_store_explicit(&g_work_running, *(u64*)body, memory_order_relaxed); break;
-    case DM_FLIP: { const Work* w = body; flip_marker(w); queue_flip(w->idx, w->arg); break; }
+    case DM_FLIP: { const Work* w = body; flip_marker(w); queue_flip(w->idx, w->arg, w->gnm_ns); break; }
     case DM_RECORDED: {
         static u64 t0, idle0;
         u64 t = d1_ftl_now(), idle = g_dq.idle_ns;
@@ -888,6 +918,7 @@ static void work_run(const Work* w) {
     switch (w->kind) {
     case W_GFX: {
         struct timespec a, b;
+        tl_submit_gnm_ns = w->gnm_ns;
         clock_gettime(CLOCK_MONOTONIC, &a);
         process_pair(w->dcb, w->dn, w->ccb, w->cn);
         clock_gettime(CLOCK_MONOTONIC, &b);
@@ -898,12 +929,16 @@ static void work_run(const Work* w) {
     case W_FLIP: case W_RFLIP:
         atomic_fetch_add(&g_subs_hist[g_frame_subs < 15 ? g_frame_subs : 15], 1);
         g_frame_subs = 0;
-        if (w->kind == W_RFLIP && w->dcb) process((u32*)w->dcb, w->dn, 0, 0x40);
+        if (w->kind == W_RFLIP && w->dcb) {
+            tl_submit_gnm_ns = w->gnm_ns;
+            process((u32*)w->dcb, w->dn, 0, 0x40);
+        }
+        tl_submit_gnm_ns = 0;
         if (!d1_split) flip_marker(w);
         d1_capture_frame_boundary(w->idx);
         d1_render_frame();
         if (d1_split) *(Work*)dq_put(d1_split, DM_FLIP, sizeof *w) = *w;
-        else queue_flip(w->idx, w->arg);
+        else queue_flip(w->idx, w->arg, w->gnm_ns);
         break;
     case W_RING: ring_run(w->q, w->next); break;
     }
@@ -1004,11 +1039,12 @@ static void work_push(const Work* from) {
     pthread_mutex_unlock(&g_wm);
 }
 
-static s32 submit(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* csz) {
+static s32 submit(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* csz, u64 gnm_ns) {
     atomic_fetch_add(&g_submits, 1);
     for (u32 i = 0; i < count; i++) {
         const u32* c = ccb && csz && csz[i] ? ccb[i] : NULL;
         Work w = {W_GFX, dcb && dsz ? dcb[i] : NULL, dcb && dsz ? dsz[i] / 4 : 0, c, c ? csz[i] / 4 : 0};
+        w.gnm_ns = gnm_ns;
         work_push(&w);
     }
     return 0;
@@ -1016,15 +1052,18 @@ static s32 submit(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* cs
 
 HLE(libSceGnmDriver)
 s32 sceGnmSubmitCommandBuffers(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* csz) {
-    return submit(count, dcb, dsz, ccb, csz);
+    return submit(count, dcb, dsz, ccb, csz, 0);
 }
 HLE(libSceGnmDriver)
 s32 sceGnmSubmitAndFlipCommandBuffers(u32 count, u32** dcb, const u32* dsz, u32** ccb, const u32* csz,
                                       u32 vo_handle, u32 buf_idx, u32 flip_mode, s64 flip_arg) {
     ftl_guest_flip();
-    submit(count, dcb, dsz, ccb, csz);
+    u64 gnm_ns = now_mono();
+    d1_flip_submitted((u64)dcb, gnm_ns);
+    submit(count, dcb, dsz, ccb, csz, gnm_ns);
     Work w = {W_FLIP};
     w.idx = (int)buf_idx; w.arg = flip_arg;
+    w.gnm_ns = gnm_ns;
     if (count && dcb && dsz) { w.marker = dcb[count - 1]; w.mn = dsz[count - 1] / 4; }
     work_push(&w);
     return 0;
@@ -1034,6 +1073,7 @@ s32 sceGnmRequestFlipAndSubmitDone(u32* cmd, u32 bytes, u32 vo_handle, u32 buf_i
     ftl_guest_flip();
     Work w = {W_RFLIP, cmd, cmd ? bytes / 4 : 0};
     w.idx = (int)buf_idx; w.arg = flip_arg;
+    w.gnm_ns = now_mono();
     work_push(&w);
     return 0;
 }

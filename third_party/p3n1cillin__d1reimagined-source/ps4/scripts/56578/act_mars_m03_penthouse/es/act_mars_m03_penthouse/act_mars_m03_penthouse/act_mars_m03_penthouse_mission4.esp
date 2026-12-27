@@ -9,6 +9,7 @@
 
 act_mars_m03_penthouse_goto_nav pf_objective_atrium_trigger
 encounter_handle enc_atrium_m03
+encounter_handle enc_penthouse_m03
 
 script init(): pass
 
@@ -17,5 +18,6 @@ script complete(): pass
 script main():
     pf_objective_atrium_trigger.announce()
     enc_atrium_m03.begin_atrium()
-    sleep_until(pf_objective_atrium_trigger.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_objective_atrium_trigger.reached() or enc_penthouse_m03.entered())
     pf_objective_atrium_trigger.finish()

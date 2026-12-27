@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_plains_com01\patrol_plains_com01_scan.esu
+#
+# A scan for one of the factions and shops (rows <name>._player_objective, ._nav_point and ._placement._object, what the Ghost
+# scans). Done once a player has used it. Incidents by name hash, read from the list of 56578: the taken ones of the missions stand
+# there in fours, and the done ones one by one, in the same order (kill, VIP, collect, these, survey); never recorded. 50 Vanguard reputation
+# as since the update of April 2016 (Game Informer, 3 April 2016). Ours: 50 Glimmer and 250 XP. Not written: _nav_excl, _object,
+# _placement._object_filter.
+
+player_objective _player_objective
+nav_point _nav_point
+patrol_plains_com01_scan_placement _placement
+bool dropped = false
+
+def drop():
+    dropped = true
+
+def run():
+    dropped = false
+    announce_incident(0xcedbcb38 + random_range(0, 3))
+    _player_objective.set_patrol(5)
+    _player_objective.nav_point_activate(_nav_point)
+    _player_objective.set_incoming()
+    _placement.put_out()
+    sleep(2)
+    _player_objective.set_active()
+    sleep_until(_placement.used() or dropped)
+    if not dropped:
+        pay_patrol_mission(50, 50, 250, 0xff9922d9)
+        _player_objective.show_complete()
+        sleep(5)  # as long as the game keeps it on the screen
+    _placement.take_away()
+    _player_objective.clear()

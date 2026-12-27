@@ -12,9 +12,10 @@
 # arc waves are then placed and not waited on (ours: inferred from the name of the cycle). The
 # objective is done when the phase's cutscene trigger (pm_cutscene_trigger, bound to
 # _tr_cutscene_volume) has fired (inferred; in game this wait would stall if nobody enters the
-# volume). The lightning effect trigger and the nav point are not written.
+# volume). The lightning effect trigger is not written.
 
 mission_marathon_warlock_objective pf_obj_attune_arc
+nav_point _nav_point
 trigger_volume _tr_cutscene_volume
 player_trigger pm_cutscene_trigger bind(_tr_cutscene_volume)
 static_array<object, 8> arc_wave_linear
@@ -29,6 +30,7 @@ script complete(): pass
 
 script main():
     pf_obj_attune_arc.announce()
+    pf_obj_attune_arc._player_objective.nav_point_activate(_nav_point)  # waypoint: the live capture's
     _seq_start_attune.start()
     sleep_until_timeout(_seq_start_attune.is_done(), 15)  # open value: ours (the objective classes' placeholder)
     for o in arc_wave_linear:
@@ -47,4 +49,5 @@ script main():
         o.create()
     pm_cutscene_trigger.reset()
     sleep_until(pm_cutscene_trigger.is_triggered())
+    pf_obj_attune_arc._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_obj_attune_arc.finish()

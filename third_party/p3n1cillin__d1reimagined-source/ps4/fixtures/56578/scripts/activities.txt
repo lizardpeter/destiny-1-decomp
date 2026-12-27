@@ -130,7 +130,7 @@
 # Cerberus Vae III (Strike, world generated)
 76 mars_portal_2_com01 0x4786c0e0 @generated start=112 hash=0x6e03eeee type=0x224e8c03 type2=0x224e8c03 place=0xa776c5b6
 # The Undying Mind (Strike, world generated)
-77 mars_portal_3_com01 0xf29221f5 @generated start=88 hash=0xb2367e7f type=0x224e8c03 type2=0x224e8c03 place=0xa776c5b6
+77 mars_portal_3_com01 0xf29221f5 @generated start=104 hash=0xb2367e7f type=0x224e8c03 type2=0x224e8c03 place=0xa776c5b6
 # The Devils' Lair (Strike, world generated)
 78 cosmo_portal_1 0x4786c0e0 @generated start=160 hash=0xcc01ce00 type=0x224e8c03 type2=0x224e8c03 place=0xdf617463
 # The Will of Crota (Strike, world generated)
@@ -368,9 +368,9 @@
 # Kings of Decay (QUEST, world generated; no script: a start-only stub)
 267 quest_sightline 0x4786c0e0 @generated start=160 hash=0x82fdf349 type=0x6b5d0665 type2=0x6b5d0665 place=0xdf617463
 # Last Rites (ACTIVITY_TYPE_STORY, world cross-checked)
-268 mission_souvenir 0x4786c0e0 @generated start=32 hash=0x953d15fb type=0x648999f4 type2=0x648999f4 place=0xba7b60b2
+268 mission_souvenir 0x4786c0e0 @generated start=0 hash=0x953d15fb type=0x648999f4 type2=0x648999f4 place=0xba7b60b2
 # Last Rites (ACTIVITY_TYPE_STORY, world generated)
-269 mission_souvenir 0x4786c0e0 @generated start=32 hash=0x3ca9164b type=0x648999f4 type2=0x648999f4 place=0xba7b60b2
+269 mission_souvenir 0x4786c0e0 @generated start=0 hash=0x3ca9164b type=0x648999f4 type2=0x648999f4 place=0xba7b60b2
 # Outbound Signal (ACTIVITY_TYPE_STORY, world cross-checked)
 270 mission_toaster 0x4786c0e0 @generated start=8 hash=0xc74679d0 type=0x648999f4 type2=0x648999f4 place=0x23938e94
 # Outbound Signal (ACTIVITY_TYPE_STORY, world generated)
@@ -428,9 +428,9 @@
 # Cerberus Vae III (ACTIVITY_TYPE_STRIKE_PLAYLIST, world generated)
 299 mars_portal_2_com01 0x4786c0e0 @generated start=112 hash=0xdadaa926 type=0xac34f818 type2=0xac34f818 place=0xa776c5b6
 # The Undying Mind (ACTIVITY_TYPE_STRIKE, world generated)
-300 mars_portal_3_com01 0xf29221f5 @generated start=88 hash=0xf9988d64 type=0xf502dd07 type2=0xf502dd07 place=0xa776c5b6
+300 mars_portal_3_com01 0xf29221f5 @generated start=104 hash=0xf9988d64 type=0xf502dd07 type2=0xf502dd07 place=0xa776c5b6
 # The Undying Mind (ACTIVITY_TYPE_STRIKE_PLAYLIST, world generated)
-301 mars_portal_3_com01 0xf29221f5 @generated start=88 hash=0x31b3e49d type=0xac34f818 type2=0xac34f818 place=0xa776c5b6
+301 mars_portal_3_com01 0xf29221f5 @generated start=104 hash=0x31b3e49d type=0xac34f818 type2=0xac34f818 place=0xa776c5b6
 # The Devils' Lair (ACTIVITY_TYPE_STRIKE, world cross-checked)
 302 cosmo_portal_1 0x4786c0e0 @generated start=160 hash=0xfbfdf050 type=0xf502dd07 type2=0xf502dd07 place=0xdf617463
 # The Will of Crota (ACTIVITY_TYPE_STRIKE, world cross-checked)
@@ -482,7 +482,7 @@
 # Cerberus Vae III (ACTIVITY_TYPE_STRIKE_PLAYLIST, world generated)
 327 mars_portal_2_com01 0x4786c0e0 @generated start=112 hash=0x823334e3 type=0xac34f818 type2=0xac34f818 place=0xa776c5b6
 # The Undying Mind (ACTIVITY_TYPE_STRIKE_PLAYLIST, world generated)
-328 mars_portal_3_com01 0xf29221f5 @generated start=88 hash=0x13c299a2 type=0xac34f818 type2=0xac34f818 place=0xa776c5b6
+328 mars_portal_3_com01 0xf29221f5 @generated start=104 hash=0x13c299a2 type=0xac34f818 type2=0xac34f818 place=0xa776c5b6
 # The Shadow Thief (ACTIVITY_TYPE_STRIKE_PLAYLIST, world generated)
 329 strike_vampire 0xf29221f5 @generated start=24 hash=0x8df84c41 type=0xac34f818 type2=0xac34f818 place=0xba7b60b2
 # Blighted Chalice (ACTIVITY_TYPE_STRIKE_PLAYLIST, world generated)
@@ -584,9 +584,9 @@
 # Cerberus Vae III (ACTIVITY_TYPE_STRIKE, world generated)
 450 mars_portal_2_com01 0x4786c0e0 @generated start=112 hash=0xeaf62110 type=0xf502dd07 type2=0xf502dd07 place=0xa776c5b6
 # The Undying Mind (Strike, world generated)
-451 mars_portal_3_com01 0xf29221f5 @generated start=88 hash=0x725eed89 type=0x8d8d4498 type2=0x8d8d4498 place=0xa776c5b6
+451 mars_portal_3_com01 0xf29221f5 @generated start=104 hash=0x725eed89 type=0x8d8d4498 type2=0x8d8d4498 place=0xa776c5b6
 # The Undying Mind (ACTIVITY_TYPE_STRIKE, world generated)
-452 mars_portal_3_com01 0xf29221f5 @generated start=88 hash=0x09e2abb3 type=0xf502dd07 type2=0xf502dd07 place=0xa776c5b6
+452 mars_portal_3_com01 0xf29221f5 @generated start=104 hash=0x09e2abb3 type=0xf502dd07 type2=0xf502dd07 place=0xa776c5b6
 # Blighted Chalice (Strike, world generated)
 453 strike_kingpin 0x4786c0e0 @generated start=112 hash=0xc749d1a8 type=0x8d8d4498 type2=0x8d8d4498 place=0xba7b60b2
 # Blighted Chalice (ACTIVITY_TYPE_STRIKE, world generated)
@@ -614,7 +614,7 @@
 # Cerberus Vae III (Strike, world generated)
 466 mars_portal_2_com01 0x4786c0e0 @generated start=112 hash=0xb544b582 type=0x224e8c03 type2=0x224e8c03 place=0xa776c5b6
 # The Undying Mind (Strike, world generated)
-467 mars_portal_3_com01 0xf29221f5 @generated start=88 hash=0x3d0205c3 type=0x224e8c03 type2=0x224e8c03 place=0xa776c5b6
+467 mars_portal_3_com01 0xf29221f5 @generated start=104 hash=0x3d0205c3 type=0x224e8c03 type2=0x224e8c03 place=0xa776c5b6
 # The Devils' Lair (Strike, world generated)
 468 cosmo_portal_1 0x4786c0e0 @generated start=160 hash=0x894a6b4c type=0x224e8c03 type2=0x224e8c03 place=0xdf617463
 # The Will of Crota (Strike, world generated)
@@ -656,7 +656,7 @@
 # Cerberus Vae III (ACTIVITY_TYPE_NIGHTFALL, world generated)
 488 mars_portal_2_com01 0x4786c0e0 @generated start=112 hash=0x9c750d32 type=0x148adb33 type2=0x148adb33 place=0xa776c5b6
 # The Undying Mind (ACTIVITY_TYPE_NIGHTFALL, world generated)
-489 mars_portal_3_com01 0xf29221f5 @generated start=88 hash=0x91475c73 type=0x148adb33 type2=0x148adb33 place=0xa776c5b6
+489 mars_portal_3_com01 0xf29221f5 @generated start=104 hash=0x91475c73 type=0x148adb33 type2=0x148adb33 place=0xa776c5b6
 # The Devils' Lair (ACTIVITY_TYPE_NIGHTFALL, world generated)
 490 cosmo_portal_1 0x4786c0e0 @generated start=160 hash=0xb7746e3c type=0x148adb33 type2=0x148adb33 place=0xdf617463
 # The Will of Crota (ACTIVITY_TYPE_NIGHTFALL, world generated)
@@ -702,7 +702,7 @@
 # Cerberus Vae III (Strike, world generated)
 512 mars_portal_2_com01 0x4786c0e0 @generated start=112 hash=0x8edb60df type=0x8d8d4498 type2=0x8d8d4498 place=0xa776c5b6
 # The Undying Mind (Strike, world generated)
-513 mars_portal_3_com01 0xf29221f5 @generated start=88 hash=0x3c90b5ce type=0x8d8d4498 type2=0x8d8d4498 place=0xa776c5b6
+513 mars_portal_3_com01 0xf29221f5 @generated start=104 hash=0x3c90b5ce type=0x8d8d4498 type2=0x8d8d4498 place=0xa776c5b6
 # The Shadow Thief (Strike, world generated)
 514 strike_vampire 0xf29221f5 @generated start=24 hash=0xd587e05d type=0x8d8d4498 type2=0x8d8d4498 place=0xba7b60b2
 # Blighted Chalice (Strike, world generated)
@@ -766,7 +766,7 @@
 # Kings of Decay (QUEST, world generated; no script: a start-only stub)
 544 quest_sightline 0x4786c0e0 @generated start=160 hash=0x90695286 type=0x6b5d0665 type2=0x6b5d0665 place=0xdf617463
 # Last Rites (ACTIVITY_TYPE_STORY, world generated)
-545 mission_souvenir 0x4786c0e0 @generated start=32 hash=0xf955e946 type=0x648999f4 type2=0x648999f4 place=0xba7b60b2
+545 mission_souvenir 0x4786c0e0 @generated start=0 hash=0xf955e946 type=0x648999f4 type2=0x648999f4 place=0xba7b60b2
 # Outbound Signal (ACTIVITY_TYPE_STORY, world generated)
 546 mission_toaster 0x4786c0e0 @generated start=8 hash=0x55cc8db9 type=0x648999f4 type2=0x648999f4 place=0x23938e94
 # Regicide (ACTIVITY_TYPE_STORY, world generated)
@@ -844,7 +844,7 @@
 # Enemy of My Enemy (ACTIVITY_TYPE_STORY, world generated)
 596 mission_omen 0x4786c0e0 @generated start=8 hash=0xdacce5d7 type=0x648999f4 type2=0x648999f4 place=0x23938e94
 # Last Rites (ACTIVITY_TYPE_STORY, world generated)
-597 mission_souvenir 0x4786c0e0 @generated start=32 hash=0xad808ddd type=0x648999f4 type2=0x648999f4 place=0xba7b60b2
+597 mission_souvenir 0x4786c0e0 @generated start=0 hash=0xad808ddd type=0x648999f4 type2=0x648999f4 place=0xba7b60b2
 # Regicide (ACTIVITY_TYPE_STORY, world generated)
 598 mission_topknot 0x4786c0e0 @generated start=8 hash=0x42871811 type=0x648999f4 type2=0x648999f4 place=0x23938e94
 # The Dreadnaught (ACTIVITY_TYPE_STORY, world generated)
@@ -914,7 +914,7 @@
 # Cerberus Vae III (ACTIVITY_TYPE_NIGHTFALL, world generated)
 632 mars_portal_2_com01 0x4786c0e0 @generated start=112 hash=0x23ffd531 type=0x148adb33 type2=0x148adb33 place=0xa776c5b6
 # The Undying Mind (ACTIVITY_TYPE_NIGHTFALL, world generated)
-633 mars_portal_3_com01 0xf29221f5 @generated start=88 hash=0xbdff06b0 type=0x148adb33 type2=0x148adb33 place=0xa776c5b6
+633 mars_portal_3_com01 0xf29221f5 @generated start=104 hash=0xbdff06b0 type=0x148adb33 type2=0x148adb33 place=0xa776c5b6
 # The Devils' Lair (ACTIVITY_TYPE_NIGHTFALL, world generated)
 634 cosmo_portal_1 0x4786c0e0 @generated start=160 hash=0x5356fa31 type=0x148adb33 type2=0x148adb33 place=0xdf617463
 # The Will of Crota (ACTIVITY_TYPE_NIGHTFALL, world generated)

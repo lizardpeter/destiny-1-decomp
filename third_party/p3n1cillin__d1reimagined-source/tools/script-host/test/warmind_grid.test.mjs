@@ -30,7 +30,7 @@ describe("The Warmind's vehicle grid, script text", () => {
       "bundle_a2f66e1a.arm_grid()",
       "bundle_51f665ba.place_tank()",
       "bundle_6071a5f0.place_road()",
-      "sleep_until(bundle_a2f66e1a.grid_used() or pm_delta_n.test_any_inside())",
+      "sleep_until(bundle_a2f66e1a.grid_used() or pm_delta_n.test_any_inside() or bundle_96268dc5.passed())",
       "obj_m2_o1.finish()",
     ].map((s) => {
       const i = main.indexOf(s);
@@ -39,7 +39,7 @@ describe("The Warmind's vehicle grid, script text", () => {
     });
     assert.deepEqual(order, [...order].sort((a, b) => a - b));
     assert.ok(main.indexOf("arm_grid()") < main.indexOf("pm_delta_n.test_any_inside()"), "the grid is armed before the wait");
-    assert.match(main, /sleep_until\(\w+\.grid_used\(\) or pm_delta_n\.test_any_inside\(\)\)/, "ends on either the grid's use or the area");
+    assert.match(main, /sleep_until\(\w+\.grid_used\(\) or pm_delta_n\.test_any_inside\(\) or bundle_96268dc5\.passed\(\)\)/, "ends on either the grid's use or the area");
     assert.match(phase, /^player_monitor pm_delta_n$/m, "pm_delta_n stays declared");
     assert.match(phase, /^encounter_handle bundle_a2f66e1a$/m);
   });

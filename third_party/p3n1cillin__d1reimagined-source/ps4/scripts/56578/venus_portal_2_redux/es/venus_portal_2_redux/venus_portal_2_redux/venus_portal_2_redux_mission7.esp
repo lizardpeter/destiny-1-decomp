@@ -11,14 +11,18 @@ venus_portal_2_redux_objective pf_summon_boss
 venus_portal_2_redux_objective pf_kill_archon
 venus_portal_2_redux_objective pf_summon_taken_boss
 venus_portal_2_redux_objective pf_kill_taken_boss
-trigger_group tg_boss_fight_respawn
+trigger_volume sv_boss_fight_respawn
+trigger_group tg_boss_fight_respawn bind(sv_boss_fight_respawn)
 encounter_handle enc_technogod_portal2_redux
+encounter_handle bundle_430a25d3
+encounter_handle bundle_da38da7b  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_430a25d3.make_recorded_7()
     pf_summon_boss.announce()
     enc_technogod_portal2_redux.raise_coffin()
     sleep_until(enc_technogod_portal2_redux.at_coffin())
@@ -33,6 +37,15 @@ script main():
     sleep_until(enc_technogod_portal2_redux.at_coffin())
     pf_summon_taken_boss.finish()
     pf_kill_taken_boss.announce()
+    bundle_430a25d3.open_recorded_7()
     enc_technogod_portal2_redux.begin_taken_boss()
     sleep_until(enc_technogod_portal2_redux.taken_boss_dead())
+    enc_technogod_portal2_redux.zones_end()
     pf_kill_taken_boss.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_kill_taken_boss.seq_is_done())
+    bundle_da38da7b.md_vns02_040_32a.cue_start()
+# end of recorded sequences

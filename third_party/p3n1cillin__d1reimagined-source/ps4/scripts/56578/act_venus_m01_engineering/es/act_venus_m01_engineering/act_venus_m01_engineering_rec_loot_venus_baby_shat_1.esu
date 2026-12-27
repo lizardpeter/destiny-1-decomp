@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\act_venus_m01_engineering\act_venus_m01_engineering_rec_loot_venus_baby_shat_1.esu
+#
+# The rows loot_venus_baby_shat_1.* that are written only to be opened.
+static_array<object, 20> dynamic_object_candy

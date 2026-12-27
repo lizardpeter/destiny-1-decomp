@@ -46,7 +46,7 @@ class Wiring(unittest.TestCase):
     def test_the_hosted_flag_and_the_launcher_knob_name_the_generators_fixtures(self):
         setrun = (REPO / 'ps4' / 'hosting' / 'd1-set-run').read_text(encoding='utf-8')
         launcher = (REPO / 'tools' / 'launcher' / 'Start-D1Session.ps1').read_text(encoding='utf-8')
-        self.assertIn('mission-gear.on', setrun)
+        self.assertIn('mission-gear.off', setrun)
         self.assertIn('D1_LAUNCHER_MISSION_GEAR', launcher)
         for text in (setrun, launcher):
             for name in ('profile-mission-gear-th.bin', 'inventory-mission-gear', 'roster-mission-gear'):

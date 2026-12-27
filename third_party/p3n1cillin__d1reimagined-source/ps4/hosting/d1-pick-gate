@@ -10,6 +10,21 @@ import glob, json, os, sys
 
 SOID = '0xd100000000000101'
 d = sys.argv[1] if len(sys.argv) > 1 else ''
+
+def stamp(f):
+    try:
+        with open(f, encoding='utf-8') as h:
+            return int(h.read())
+    except (OSError, ValueError):
+        return 0
+
+
+# "Reset my Guardian" (the relay's <store root>/.reset/<folder>/<player>) not applied yet: the responder sets the save
+# aside when it loads it, so this set is a new Guardian's.
+s = os.path.normpath(d) if d else ''
+asked = glob.glob(os.path.join(glob.escape(os.path.join(os.path.dirname(s), '.reset', os.path.basename(s))), '*')) if d else []
+if any(stamp(m) > stamp(os.path.join(d, '.reset-applied-' + os.path.basename(m))) for m in asked):
+    print('held: Guardian reset asked for'); sys.exit(1)
 files = sorted(glob.glob(os.path.join(d, 'account-*.json'))) if d and os.path.isdir(d) else []
 if not files:
     print('held: no player store yet'); sys.exit(1)

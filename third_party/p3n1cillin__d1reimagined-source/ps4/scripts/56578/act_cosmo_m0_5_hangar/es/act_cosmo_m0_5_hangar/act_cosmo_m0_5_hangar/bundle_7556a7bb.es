@@ -206,3 +206,7 @@ script log_sq_amb_fallen_south_1():
                 print("restoration: sq_amb_fallen_south_1 was reported alive and has not fallen yet (no credited kills, no raw client count of 0 held for 3 s)")
             else:
                 print("restoration: sq_amb_fallen_south_1 has not been reported alive yet")
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_amb_fallen_north_2.area_passed()

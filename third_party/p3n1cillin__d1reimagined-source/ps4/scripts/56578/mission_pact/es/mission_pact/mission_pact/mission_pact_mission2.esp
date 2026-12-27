@@ -10,10 +10,12 @@
 # strikes, the Hive pod, the Hive runners, the Fallen pod, the Hive guards and the Fallen guards)
 # are placed as the objective starts and it is done once they are dead (ours: what counts is not
 # observed). The phase's monitors (pm_refinery, pm_refinery_transition1 and 2) are declared; the
-# refinery's volumes and action point are not written.
+# refinery's volumes are not written.
 
 mission_pact_objective obj_m7_o2b
+nav_point ap_m7_o2
 encounter_handle bundle_61b048de
+encounter_handle bundle_66c01eb9
 player_monitor pm_refinery
 player_monitor pm_refinery_transition1
 player_monitor pm_refinery_transition2
@@ -24,6 +26,9 @@ script complete(): pass
 
 script main():
     obj_m7_o2b.announce()
+    obj_m7_o2b._player_objective.nav_point_activate(ap_m7_o2)  # waypoint: by analogy (ours)
     bundle_61b048de.begin_fight()
-    sleep_until(bundle_61b048de.fight_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_61b048de.fight_cleared() or bundle_66c01eb9.passed())
+    obj_m7_o2b._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     obj_m7_o2b.finish()

@@ -12,7 +12,7 @@
   pwsh tools/launcher/build.ps1 -Test
 .EXAMPLE
   pwsh tools/launcher/build.ps1 -Version 0.1.8
-  Stamps 0.1.8 into Destiny.exe (its user-agent "D1ReimaginedLauncher/0.1.8", bug reports and log). Without -Version the
+  Stamps 0.1.8 into Destiny.exe (its user-agent "ProjectTigerLauncher/0.1.8", bug reports and log). Without -Version the
   exe reports CMake's project version, a placeholder. tools/release/New-TesterRelease.ps1 refuses an exe stamped otherwise.
 #>
 param(

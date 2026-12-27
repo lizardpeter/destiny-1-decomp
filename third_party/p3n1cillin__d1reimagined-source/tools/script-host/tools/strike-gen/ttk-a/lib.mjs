@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { armScript, isScriptFile } from "../arm.mjs";
 import { strikeRules } from "../goto-ends.mjs";
+import { dropNeverPlaced } from "../never_placed.mjs";
 export const OUT = process.env.D1_STRIKE_GEN_OUT ?? resolve(dirname(fileURLToPath(import.meta.url)), "../../../../../ps4/scripts/56578");
 export const HDR = "# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project\n# SPDX-License-Identifier: GPL-2.0-or-later\n";
 export function loadWorld(w) {
@@ -12,10 +13,11 @@ export function loadWorld(w) {
   const by = new Map(j.bundles.map((b) => [b.bundle >>> 0, b]));
   return { j, by };
 }
-export function write(path, text) {
+// last: applied to a script after the shared rules, which match the text as the specs wrote it
+export function write(path, text, last = (t) => t) {
   mkdirSync(dirname(path), { recursive: true });
   const clean = text.replace(/\n+$/, "\n");
-  writeFileSync(path, isScriptFile(path) ? strikeRules(path, armScript(clean)) : clean);
+  writeFileSync(path, isScriptFile(path) ? dropNeverPlaced(path, last(strikeRules(path, armScript(clean)))) : clean);
 }
 export function wrapComment(text, width = 96) {
   const out = [];
@@ -64,7 +66,7 @@ export class Bundle {
   decls() {
     const lines = [];
     const arrays = new Set();
-    const T = { 1: "squad", 2: "squad_member", 4: "object" };
+    const T = { 1: "squad", 2: "squad_member", 4: "object", 22: "device" };
     for (const r of this.rows) {
       if (!this.used.has(r.name)) continue;
       const m = /^(.*)\[(\d+)\]$/.exec(r.name);

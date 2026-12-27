@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+# SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 # d1-bootstrap.sh <launcher.py> [launcher args]: what Play-Linux.sh and Play-macOS.command run, so Play needs nothing installed first.
 #   1. Python 3.10+ (the system one, else a pinned python-build-standalone build, SHA-256 checked, kept in the launcher data folder)
@@ -29,7 +29,7 @@ die() { say "$*" >&2; exit 1; }
 OS="$(uname -s)"; ARCH="$(uname -m)"; [[ "$ARCH" == arm64 ]] && ARCH=aarch64
 case "$OS" in
     Darwin) DATA="$HOME/Library/Application Support/ProjectTiger"; TRIPLE="$ARCH-apple-darwin" ;;
-    Linux)  DATA="${XDG_DATA_HOME:-$HOME/.local/share}/ProjectTiger"; TRIPLE="$ARCH-unknown-linux-gnu" ;;
+    Linux)  [[ "${XDG_DATA_HOME:-}" == /* ]] || XDG_DATA_HOME="$HOME/.local/share"; DATA="$XDG_DATA_HOME/ProjectTiger"; TRIPLE="$ARCH-unknown-linux-gnu" ;;
     *) die "this starter is for Linux and macOS" ;;
 esac
 VENV="$DATA/venv"; VPY="$VENV/bin/python"; STAMP="$VENV/.tiger-pins"

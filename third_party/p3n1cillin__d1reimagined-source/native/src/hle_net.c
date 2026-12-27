@@ -27,6 +27,8 @@
 #include <unistd.h>
 
 #include "d1.h"
+#include "d1_moved.h"
+#include "guest_time.h"
 
 #ifdef _WIN32
 #define D1_OSFD(f) ((int)d1n_native(f))  // OpenSSL wants the SOCKET
@@ -73,18 +75,42 @@ u32 d1_net_self(void) {
 // the address the game is told it has: D1_NET_SELF in a together session, else the lab address
 static const char* guest_ip(void) { return d1_net_self() ? g_self_text : guest_ip_env(); }
 static u32 self_host(void) { return g_peer_host | (g_self & 0xFFFF); }
-// Where a socket the game binds to "any" lives on this PC; 0 = really any. Together: this game's player address. Contained on Windows
-// (D1_NET_REDIRECT, the relay's loopback address): .1 beside the relay, as the emulator does. Really any would listen on the home
-// network, and Windows would ask about the firewall.
+// Where a socket the game binds to "any" lives on this PC; really any would listen on the home network. Together: this
+// game's player address. Contained (D1_NET_REDIRECT, the relay's loopback address): .1 beside the relay, as the emulator
+// does. Else the lab address the game is told it has (D1_GUEST_IP, on lo with net-up; loopback where it is not).
 static u32 any_host(void) {
     if (d1_net_self()) return self_host();
-#ifdef _WIN32
     const char* rd = getenv("D1_NET_REDIRECT");
     struct in_addr a;
     if (rd && inet_pton(AF_INET, rd, &a) == 1 && ntohl(a.s_addr) >> 24 == 127)
         return (ntohl(a.s_addr) & ~0xFFu) | ((ntohl(a.s_addr) & 0xFF) == 1 ? 3 : 1);
-#endif
-    return 0;
+    return inet_pton(AF_INET, guest_ip_env(), &a) == 1 && a.s_addr ? ntohl(a.s_addr) : INADDR_LOOPBACK;
+}
+// ---- ports another program holds on this PC: the relay (D1_NET_REDIRECT) listens elsewhere ------------------
+static D1Moved g_moved;
+static int g_moved_bad;
+static u32 g_moved_relay, g_moved_lab; // network byte order
+static pthread_once_t moved_once = PTHREAD_ONCE_INIT;
+static void moved_init(void) {
+    const char* rd = getenv("D1_NET_REDIRECT");
+    const char* e = getenv("D1_NET_MOVED_PORTS");
+    struct in_addr a;
+    if (!rd || !e || !e[strspn(e, " \t\r\n")] || inet_pton(AF_INET, rd, &a) != 1) return; // only on the contained network
+    g_moved_relay = a.s_addr;
+    if (inet_pton(AF_INET, guest_ip_env(), &a) == 1) g_moved_lab = a.s_addr;
+    g_moved_bad = d1_moved_parse(e, &g_moved);
+    if (!g_moved_bad) d1_log("[net] ports moved by the relay: %s", e);
+}
+int d1_net_moved_init(void) {
+    pthread_once(&moved_once, moved_init);
+    return g_moved_bad;
+}
+// the relay's loop side (127.0.0.1: WebAPI, shadNet), its contained address, or the lab address the game knows it by
+static int moved_at_relay(u32 addr) { return addr == htonl(INADDR_LOOPBACK) || addr == g_moved_relay || addr == g_moved_lab; }
+// the host port for a connection or datagram to the relay, else unchanged
+u16 d1_net_moved_port(u32 addr, u16 port) {
+    d1_net_moved_init();
+    return g_moved.n && moved_at_relay(addr) ? d1_moved_out(&g_moved, port) : port;
 }
 // sockets bound to "any" (shown back as 0.0.0.0)
 static unsigned char bound_any[4096];
@@ -128,7 +154,11 @@ HLE(libSceNet)
 s32 sceNetPoolDestroy(s32 id) { return 0; }
 HLE(libSceNet)
 s32 sceNetGetMacAddress(u8* mac, s32 flags) {
-    static const u8 m[6] = {0x02, 0xd1, 0x4e, 0x41, 0x54, 0x01};
+    // The game tells the machines of a fireteam apart by this: with equal ones the second player loads for ever.
+    // Together: made from the player's address, as the emulator does.
+    u32 self = d1_net_self();
+    u8 m[6] = {0x02, 0xd1, 0x4e, 0x41, 0x54, 0x01};
+    if (self) { m[1] = 0; m[2] = (u8)(self >> 24); m[3] = (u8)(self >> 16); m[4] = (u8)(self >> 8); m[5] = (u8)self; }
     memcpy(mac, m, 6);
     return 0;
 }
@@ -173,6 +203,11 @@ static socklen_t to_host_addr(const u8* g, struct sockaddr_in* h) {
         h->sin_addr.s_addr = htonl(g_peer_host | (ip & 0xFFFF));
     return sizeof *h;
 }
+// where the game connects or sends to (never what it binds)
+static void to_dest_addr(const u8* g, struct sockaddr_in* h) {
+    to_host_addr(g, h);
+    h->sin_port = htons(d1_net_moved_port(h->sin_addr.s_addr, ntohs(h->sin_port)));
+}
 #ifdef _WIN32
 // Contained (D1_NET_REDIRECT set, the launcher's native option): the game reaches the relay on loopback and nothing else, so a numeric
 // address that is not on this PC is refused as the emulator's contained network does (names already all resolve to the relay).
@@ -186,7 +221,10 @@ static int contained_refuses(const struct sockaddr_in* h) {
 static void to_guest_addr(const struct sockaddr_in* h, u8* g, u32* glen) {
     if (!g) return;
     u8 tmp[16] = {16, 2};
-    memcpy(tmp + 2, &h->sin_port, 2);
+    u16 port = h->sin_port;
+    d1_net_moved_init();
+    if (g_moved.n && moved_at_relay(h->sin_addr.s_addr)) port = htons(d1_moved_in(&g_moved, ntohs(port)));
+    memcpy(tmp + 2, &port, 2);
     u32 ip = ntohl(h->sin_addr.s_addr);
     if (d1_net_self() && (ip & 0xFFFF0000u) == g_peer_host) ip = PEER_GUEST_NET | (ip & 0xFFFF);
     u32 nip = htonl(ip);
@@ -233,16 +271,19 @@ HLE(libSceNet)
 s32 sceNetBind(s32 s, const u8* addr, u32 len) {
     struct sockaddr_in h;
     to_host_addr(addr, &h);
-    u32 any = any_host();
-    if (any) { // any; together also the game's own address or the lab address, which are its player address on this PC
-        u32 ip = ntohl(h.sin_addr.s_addr), lab = 0;
-        inet_pton(AF_INET, guest_ip_env(), &lab);
-        if (ip == 0 || (d1_net_self() && (ip == any || h.sin_addr.s_addr == lab))) {
-            if (s >= 0 && s < (int)sizeof bound_any) bound_any[s] = ip == 0;
-            h.sin_addr.s_addr = htonl(any);
-        }
+    // any; together also the game's own address or the lab address, which are its player address on this PC
+    u32 any = any_host(), ip = ntohl(h.sin_addr.s_addr), lab = 0;
+    inet_pton(AF_INET, guest_ip_env(), &lab);
+    if (ip == 0 || (d1_net_self() && (ip == any || h.sin_addr.s_addr == lab))) {
+        if (s >= 0 && s < (int)sizeof bound_any) bound_any[s] = ip == 0;
+        h.sin_addr.s_addr = htonl(any);
     }
-    if (bind(s, (struct sockaddr*)&h, sizeof h)) {
+    int r = bind(s, (struct sockaddr*)&h, sizeof h);
+    if (r && ip == 0 && errno == EADDRNOTAVAIL) {  // no lab network on this PC: loopback
+        h.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        r = bind(s, (struct sockaddr*)&h, sizeof h);
+    }
+    if (r) {
         int e = errno;
         char ip[32];
         inet_ntop(AF_INET, &h.sin_addr, ip, sizeof ip);
@@ -251,12 +292,23 @@ s32 sceNetBind(s32 s, const u8* addr, u32 len) {
     }
     return 0;
 }
+// listen() on a socket never bound would take every interface: give it the "any" address first
+static void bind_unbound(int s) {
+    struct sockaddr_in h;
+    socklen_t hl = sizeof h;
+    if (getsockname(s, (struct sockaddr*)&h, &hl) || h.sin_family != AF_INET || h.sin_addr.s_addr || h.sin_port) return;
+    static const u8 any[16] = {16, 2};
+    sceNetBind(s, any, sizeof any);
+}
 HLE(libSceNet)
-s32 sceNetListen(s32 s, s32 backlog) { return listen(s, backlog) ? net_fail(errno) : 0; }
+s32 sceNetListen(s32 s, s32 backlog) {
+    bind_unbound(s);
+    return listen(s, backlog) ? net_fail(errno) : 0;
+}
 HLE(libSceNet)
 s32 sceNetConnect(s32 s, const u8* addr, u32 len) {
     struct sockaddr_in h;
-    to_host_addr(addr, &h);
+    to_dest_addr(addr, &h);
     if (contained_refuses(&h)) return net_fail(ECONNREFUSED);
     char ip[32];
     inet_ntop(AF_INET, &h.sin_addr, ip, sizeof ip);
@@ -289,7 +341,7 @@ s32 sceNetSendto(s32 s, const void* buf, u64 n, s32 flags, const u8* addr, u32 a
     struct sockaddr_in h;
     ssize_t r;
     if (addr) {
-        to_host_addr(addr, &h);
+        to_dest_addr(addr, &h);
         if (contained_refuses(&h)) return net_fail(ECONNREFUSED);
         r = sendto(s, buf, n, map_msg_flags(flags), (struct sockaddr*)&h, sizeof h);
     } else {
@@ -312,7 +364,7 @@ HLE(libSceNet)
 s32 sceNetSendmsg(s32 s, const GMsghdr* m, s32 flags) {
     struct sockaddr_in h;
     struct msghdr hm = {0};
-    if (m->name) { to_host_addr(m->name, &h); if (contained_refuses(&h)) return net_fail(ECONNREFUSED); hm.msg_name = &h; hm.msg_namelen = sizeof h; }
+    if (m->name) { to_dest_addr(m->name, &h); if (contained_refuses(&h)) return net_fail(ECONNREFUSED); hm.msg_name = &h; hm.msg_namelen = sizeof h; }
     hm.msg_iov = (struct iovec*)m->iov; // same layout: pointer + 64-bit length
     hm.msg_iovlen = m->iovlen;
     ssize_t r = sendmsg(s, &hm, map_msg_flags(flags));
@@ -627,7 +679,11 @@ s32 sceNpGetParentalControlInfo(s32 id, const void* online_id, s8* age, u8* info
     return 0;
 }
 HLE(libSceNpManager)
-s32 sceNpGetGamePresenceStatus(const void* online_id, s32* st) { *st = 1; return 0; } // online
+s32 sceNpGetGamePresenceStatus(const void* online_id, s32* st) {
+    if (!online_id || !st) return (s32)0x80550003; // SCE_NP_ERROR_INVALID_ARGUMENT
+    *st = !strncmp(online_id, d1_user_name(), 16); // as the emulator: online (1) only for the user here
+    return 0;
+}
 HLE(libSceNpManager)
 s32 sceNpNotifyPlusFeature(const void* p) { return 0; }
 
@@ -961,7 +1017,7 @@ static s32 http_connect(HttpObj* o) {
         return HTTP_ERR_NODNS;
     }
     o->fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(o->port), .sin_addr = a};
+    struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(d1_net_moved_port(a.s_addr, o->port)), .sin_addr = a};
     struct timeval tv = {15, 0};
     if (o->connect_timeout_us) { tv.tv_sec = o->connect_timeout_us / 1000000; tv.tv_usec = o->connect_timeout_us % 1000000; }
     setsockopt(o->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
@@ -1233,7 +1289,7 @@ int px_bind(int s, const u8* a, u32 l) { return px_ret(sceNetBind(s, a, l)); }
 HLE(libScePosix, connect)
 int px_connect(int s, const u8* a, u32 l) { return px_ret(sceNetConnect(s, a, l)); }
 HLE(libScePosix, listen)
-int px_listen(int s, int b) { return listen(s, b) ? px_fail(errno) : 0; }
+int px_listen(int s, int b) { bind_unbound(s); return listen(s, b) ? px_fail(errno) : 0; }
 HLE(libScePosix, accept)
 int px_accept(int s, u8* a, u32* l) { return px_ret(sceNetAccept(s, a, l)); }
 HLE(libScePosix, shutdown)
@@ -1257,7 +1313,7 @@ s64 px_sendto(int s, const void* b, u64 n, int f, const u8* a, u32 l) {
     ssize_t r;
     if (a) {
         struct sockaddr_in h;
-        to_host_addr(a, &h);
+        to_dest_addr(a, &h);
         if (contained_refuses(&h)) return px_fail(ECONNREFUSED);
         r = sendto(s, b, n, map_msg_flags(f), (struct sockaddr*)&h, sizeof h);
     } else {
@@ -1282,17 +1338,32 @@ int px_getpeername(int s, u8* a, u32* l) { return name_common(s, a, l, 1); }
 HLE(libScePosix, setsockopt)
 int px_setsockopt(int s, int level, int opt, const void* v, u32 len) {
     if (level == 0xffff && (opt == 0x1005 || opt == 0x1006)) {
-        if (setsockopt(s, SOL_SOCKET, opt == 0x1005 ? SO_SNDTIMEO : SO_RCVTIMEO, v, sizeof(struct timeval)))
+        if (!v || len < sizeof(GTime)) return px_fail(v ? EINVAL : EFAULT);
+        struct timeval tv = host_tv(v);
+        if (setsockopt(s, SOL_SOCKET, opt == 0x1005 ? SO_SNDTIMEO : SO_RCVTIMEO, &tv, sizeof tv))
             return px_fail(errno);
         return 0;
     }
     return px_ret(sceNetSetsockopt(s, level, opt, v, len));
 }
 HLE(libScePosix, getsockopt)
-int px_getsockopt(int s, int level, int opt, void* v, u32* len) { return px_ret(sceNetGetsockopt(s, level, opt, v, len)); }
-// FreeBSD and glibc agree on fd_set (a bit per descriptor, 1024 of them) and struct timeval
+int px_getsockopt(int s, int level, int opt, void* v, u32* len) {
+    if (level == 0xffff && (opt == 0x1005 || opt == 0x1006)) {
+        struct timeval tv;
+        socklen_t l = sizeof tv;
+        if (!v || !len || *len < sizeof(GTime)) return px_fail(v && len ? EINVAL : EFAULT);
+        if (getsockopt(s, SOL_SOCKET, opt == 0x1005 ? SO_SNDTIMEO : SO_RCVTIMEO, &tv, &l)) return px_fail(errno);
+        guest_tv(v, tv);
+        *len = sizeof(GTime);
+        return 0;
+    }
+    return px_ret(sceNetGetsockopt(s, level, opt, v, len));
+}
+// FreeBSD and glibc agree on fd_set (a bit per descriptor, 1024 of them)
 HLE(libScePosix, select)
-int px_select(int n, fd_set* r, fd_set* w, fd_set* e, struct timeval* tv) {
+int px_select(int n, fd_set* r, fd_set* w, fd_set* e, GTime* wait) {
+    struct timeval t, *tv = NULL;
+    if (wait) { t = host_tv(wait); tv = &t; }
 #ifdef _WIN32
     // the guest fd_set is a bit per descriptor; only sockets can be waited on (anything else counts as not ready)
     u8* gr = (u8*)r; u8* gw = (u8*)w;
@@ -1306,7 +1377,12 @@ int px_select(int n, fd_set* r, fd_set* w, fd_set* e, struct timeval* tv) {
     if (gr) memset(gr, 0, 128);
     if (gw) memset(gw, 0, 128);
     if (e) memset(e, 0, 128);
-    int res = WSAPoll(p, k, tv ? (int)(tv->tv_sec * 1000 + tv->tv_usec / 1000) : -1);
+    if (!k) { // Winsock refuses an empty list; select() with nothing to wait on is a sleep
+        if (!tv) return px_fail(EBADF); // without a limit: a socket that was closed meanwhile
+        nanosleep(&(struct timespec){tv->tv_sec, tv->tv_usec * 1000}, NULL);
+        return 0;
+    }
+    int res = WSAPoll(p, k, tv ? tv_ms(*tv) : -1);
     if (res < 0) return px_fail(EINVAL);
     res = 0;
     for (int i = 0; i < k; i++) {
@@ -1546,6 +1622,7 @@ void d1_invite_decline(const char* id) {
     pthread_mutex_unlock(&invite_lock);
     d1_log("[fireteam] invitation ignored");
 }
+static void join_fireteam(D1Invite inv);
 int d1_invite_accept(const char* id) {
     D1Invite inv;
     int found = 0;
@@ -1560,6 +1637,19 @@ int d1_invite_accept(const char* id) {
         }
     pthread_mutex_unlock(&invite_lock);
     if (!found) return 0;
+    join_fireteam(inv);
+    return 1;
+}
+int d1_invite_join(const char* session, const char* invitation) {
+    if (d1_invite_accept(invitation)) return 1; // its notice arrived: it names who invited
+    D1Invite inv = {0};
+    if (!session || !*session || !invitation) return 0;
+    snprintf(inv.session, sizeof inv.session, "%s", session);
+    snprintf(inv.invitation, sizeof inv.invitation, "%s", invitation);
+    join_fireteam(inv);
+    return 1;
+}
+static void join_fireteam(D1Invite inv) {
     // SceNpSessionInvitationEventParam, 176 bytes: session id (45+1, padding 2), invitation id (60+1, padding 3),
     // s32 flag (1: an invitation) at 112, the accepting user's online id (20) at 120 and user id at 140, the inviter's
     // online id (20) at 144 and account id at 168
@@ -1575,7 +1665,6 @@ int d1_invite_accept(const char* id) {
     memcpy(p + 168, &inv.from_account, 8);
     d1_sysevent_push(0x10000002, p, sizeof p); // SESSION_INVITATION
     d1_log("[fireteam] joining %s's fireteam (session %s)", inv.from[0] ? inv.from : "the", inv.session);
-    return 1;
 }
 
 void d1_webapi_push(const D1Push* ev) {

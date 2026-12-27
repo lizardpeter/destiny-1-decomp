@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,7 +19,10 @@ export function UpdateScreen({ state, releaseLabel, onAction }: UpdateScreenProp
   return (
     <main className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
       <div className="w-full max-w-lg">
-        <div className="mb-5 text-sm font-semibold">Project Tiger</div>
+        <div className="mb-5 flex items-center gap-2 text-sm font-semibold">
+          <img src="/assets/mark.png" alt="" className="h-8 w-8" />
+          Project Tiger
+        </div>
         <Card className="rounded-lg shadow-none">
           <CardHeader>
             <CardTitle className="font-sans text-xl">{state.title}</CardTitle>

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Copyright 2026 D1 Reimagined contributors
+# Copyright 2026 Project Tiger contributors
 """Names the samples of a D1_PROF=2 run (prof.txt in the user folder).
 
     python prof_report.py prof.txt d1native.exe [--last N] [--lines] [--in FUNCTION]

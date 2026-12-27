@@ -17,7 +17,8 @@
 //! Nothing here implements LZH/LZHLW, in any language. We do not have, read, or want a
 //! third-party Oodle implementation; the only decoder involved is the one already inside the media
 //! this project owns. `d1-oracle` already ran the client's code under Unicorn
-//! ([`crate::harness`]), so the port is *this file*, not a codec.
+//! ([`crate::harness`]), so the port is *this file*, not a codec. (The mission sandbox's map and level are the
+//! exception: they use Blam Network's MIT poodle through `tools/script-host/tools/unpack.mjs`.)
 //!
 //! # The three things that make entry extraction non-trivial
 //!
@@ -117,12 +118,24 @@ const IO_SPAN: u64 = 0x10_0000;
 pub const PINNED_PKGDIR: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../../dumps/patch-01.29-CUSA00219/packages");
 
-/// The default package directory: `$D1_PKGDIR`, else the selected build's packages
+/// The default package directories: `$D1_PKGDIR`, else the selected build's packages
 /// (`capture-rig/builds.json`). [`PINNED_PKGDIR`] remains the 01.29 reference estate.
-pub fn default_pkgdir() -> PathBuf {
-    std::env::var_os("D1_PKGDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| d1_build::selected().packages_path())
+pub fn default_pkgdirs() -> Vec<PathBuf> {
+    std::env::var_os("D1_PKGDIR").map_or_else(|| vec![d1_build::selected().packages_path()], |v| pkgdirs_of(&v))
+}
+
+/// `$D1_PKGDIR`'s folders: one, or a split dump's base and update in that order, separated as in `PATH`. Both are
+/// needed: the update's newest package points back at blocks that only the base holds.
+fn pkgdirs_of(value: &std::ffi::OsStr) -> Vec<PathBuf> {
+    if Path::new(value).is_dir() {
+        return vec![value.into()];
+    }
+    std::env::split_paths(value).collect()
+}
+
+/// The folders as one line, for messages.
+pub fn display_dirs(dirs: &[PathBuf]) -> String {
+    dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(" + ")
 }
 
 /// One decode's result. `consumed != stored.len()` is a **failure**, surfaced rather than truncated.
@@ -268,44 +281,44 @@ const BLOCK_CACHE_CAP: usize = 48;
 pub struct Content {
     estate: Estate,
     oodle: Oodle,
-    dir: PathBuf,
+    dirs: Vec<PathBuf>,
     cache: BTreeMap<(usize, u32), Vec<u8>>,
     order: Vec<(usize, u32)>,
 }
 
 impl Content {
-    /// Open [`default_pkgdir`] and the selected build's eboot.
+    /// Open [`default_pkgdirs`] and the selected build's eboot.
     pub fn open_default() -> Result<Self> {
-        Content::open(&default_pkgdir())
+        Content::open(&default_pkgdirs())
     }
 
     /// The 01.29 reference estate and image, for tests and controls that assert its facts.
     pub fn open_reference() -> Result<Self> {
-        Content::open_with(Path::new(PINNED_PKGDIR), Oodle::open_reference_with_memset_allow(true)?)
+        Content::open_with(&[PINNED_PKGDIR.into()], Oodle::open_reference_with_memset_allow(true)?)
     }
 
-    pub fn open(dir: &Path) -> Result<Self> {
-        Content::open_with(dir, Oodle::open_default()?)
+    pub fn open(dirs: &[PathBuf]) -> Result<Self> {
+        Content::open_with(dirs, Oodle::open_default()?)
     }
 
-    fn open_with(dir: &Path, oodle: Oodle) -> Result<Self> {
-        let estate = Estate::load(dir).map_err(|e| {
+    fn open_with(dirs: &[PathBuf], oodle: Oodle) -> Result<Self> {
+        let estate = Estate::load_dirs(dirs).map_err(|e| {
             OracleError::Shape(format!(
                 "{}: {e} (set $D1_PKGDIR, or check the owned-media dump is present)",
-                dir.display()
+                display_dirs(dirs)
             ))
         })?;
         Ok(Content {
             estate,
             oodle,
-            dir: dir.to_path_buf(),
+            dirs: dirs.to_vec(),
             cache: BTreeMap::new(),
             order: Vec::new(),
         })
     }
 
-    pub fn dir(&self) -> &Path {
-        &self.dir
+    pub fn dirs(&self) -> &[PathBuf] {
+        &self.dirs
     }
 
     pub fn estate(&self) -> &Estate {
@@ -326,7 +339,7 @@ impl Content {
             .iter()
             .position(|p| p.name.trim_end_matches(".pkg") == want)
             .ok_or_else(|| {
-                OracleError::Shape(format!("no package named {name:?} in {}", self.dir.display()))
+                OracleError::Shape(format!("no package named {name:?} in {}", display_dirs(&self.dirs)))
             })
     }
 
@@ -621,6 +634,14 @@ pub fn controls() -> Vec<Control> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_split_dump_names_two_package_folders() {
+        let one = std::env::temp_dir();
+        let two = std::env::join_paths([one.join("base"), one.join("update")]).unwrap();
+        assert_eq!(pkgdirs_of(one.as_os_str()), [one.clone()]);
+        assert_eq!(pkgdirs_of(&two), [one.join("base"), one.join("update")]);
+    }
 
     /// ⚠ Skips (does not fail) when the owned-media dump is absent, so a clone without it still runs
     /// the suite. It CAN fail: perturb [`DECODE_SOME_MEMSET_RETURN`] and watch the pipeline control

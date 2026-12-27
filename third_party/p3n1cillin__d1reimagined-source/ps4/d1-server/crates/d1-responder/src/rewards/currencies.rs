@@ -110,6 +110,8 @@ pub fn spend(store: &mut dyn RewardStore, character: CharacterId, item: u32, amo
 /// `inventory_ops::PLACEHOLDER_YIELDS` names (its row comments give each set's tier).
 fn dismantle_set(tier: Tier, weapon: bool) -> Option<i32> {
     Some(match (tier, weapon) {
+        (Tier::Common, false) => 21,
+        (Tier::Common, true) => 22,
         (Tier::Uncommon, false) => 727,
         (Tier::Uncommon, true) => 736,
         (Tier::Rare, false) => 729,
@@ -129,7 +131,8 @@ fn dismantle_set(tier: Tier, weapon: bool) -> Option<i32> {
 /// (`inventory_ops::PLACEHOLDER_YIELDS`, by the item's 56578 reward set, else its tier's): the live
 /// servers' Glimmer, Weapon Parts or Armor Materials and Legendary Marks (PR #328's Tower capture).
 /// Year 1 Legendaries give the row without its Marks (Marks for dismantling came with Year 2,
-/// patch 2.0.0). Basic and exotic rows are still the table's labelled placeholders.
+/// patch 2.0.0). Basic and exotic rows are still the table's labelled placeholders. Gear the client
+/// gives no reward set (the Gunsmith's free test weapons) gives nothing, as the capture's one did.
 pub fn dismantle_yield(item: &ItemDef) -> Vec<(u32, u32, &'static str)> {
     let pools = &tables().engram_pools;
     let in_box = |slug: &str| pools.iter().any(|p| p.slug == slug && p.items.contains(&item.hash));
@@ -143,14 +146,17 @@ pub fn dismantle_yield(item: &ItemDef) -> Vec<(u32, u32, &'static str)> {
         return vec![(SILVER_DUST, 1, "currency.dismantle.silver")];
     }
     let Some(slot) = Slot::from_bucket_hash(item.bucket).filter(|s| s.is_weapon() || s.is_armor()) else { return Vec::new() };
-    let content = crate::content::item_index(item.hash);
-    let set = content
-        .and_then(|ci| crate::tables::tables().items.get(&ci).map(|r| r.reward_set))
+    let own = crate::content::item_index(item.hash).and_then(|ci| crate::tables::tables().items.get(&ci).map(|r| r.reward_set));
+    if own == Some(-1) {
+        return Vec::new();
+    }
+    let set = own
         .filter(|s| !crate::inventory_ops::placeholder_yields(*s).is_empty())
         .or_else(|| dismantle_set(item.tier, slot.is_weapon()));
     let Some(set) = set else { return Vec::new() };
-    // Year 2 and 3 Legendaries reach the Year 3 cap; Year 1 Legendaries stop lower.
-    let marks_era = item.tier != Tier::Legendary || item.primary_max >= super::light::LIGHT_CAP;
+    // The client's own Legendary sets with a row are the Year 2 and 3 gear's. By tier: Year 2 and 3
+    // Legendaries reach the Year 3 cap; Year 1 Legendaries stop lower.
+    let marks_era = item.tier != Tier::Legendary || own == Some(set) || item.primary_max >= super::light::LIGHT_CAP;
     let marks = if slot.is_weapon() { ph::DISMANTLE_MARKS_WEAPON } else { ph::DISMANTLE_MARKS_ARMOR };
     crate::inventory_ops::placeholder_yields(set)
         .iter()

@@ -11,6 +11,7 @@
 # starts. The phase's monitor ghost link is not written.
 
 mission_mutt_objective mutt_tomb_goto_generic_objective
+nav_point mutt_tomb_goto_nav_point
 mission_mutt_objective_nav mutt_tomb_find_elev_interact_objective
 encounter_handle bundle_eff29b22
 
@@ -20,8 +21,10 @@ script complete(): pass
 
 script main():
     mutt_tomb_goto_generic_objective.announce()
+    mutt_tomb_goto_generic_objective._player_objective.nav_point_activate(mutt_tomb_goto_nav_point)  # waypoint: by analogy (ours)
     bundle_eff29b22.begin_hvac()
     sleep_until(bundle_eff29b22.hvac_cleared())
+    mutt_tomb_goto_generic_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     mutt_tomb_goto_generic_objective.finish()
     mutt_tomb_find_elev_interact_objective.announce()
     sleep(10)  # open value: ours, nothing observed says what completes the interaction

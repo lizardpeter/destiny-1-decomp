@@ -50,8 +50,23 @@ act_mars_m01_valley_mission3 phase_plains_base
 act_mars_m01_valley_mission4 phase_checkpoint
 act_mars_m01_valley_mission5 phase_checkpoint_boss
 act_mars_m01_valley_mission6 phase_valley
+encounter_handle bundle_11b7a83e  # recorded sequences
 
 @startup()
 script ss_act_mars_m01_valley():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_11b7a83e.seq_dialog_plains_tunnel.cue_start()
+    bundle_11b7a83e.seq_music_intro.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_11b7a83e.seq_dialog_valley_outro.cue_start()
+    bundle_11b7a83e.seq_music_outro.cue_start()
+# end of recorded sequences

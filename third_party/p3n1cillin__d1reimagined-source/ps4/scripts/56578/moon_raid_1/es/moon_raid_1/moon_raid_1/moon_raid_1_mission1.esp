@@ -4,13 +4,16 @@
 # es\moon_raid_1\moon_raid_1\moon_raid_1_mission1.esp
 #
 # Phase 1, raid1_hellmouth_descent_phase: the Hellmouth. Once the party is
-# ready the activity goes live. The capture reports the phase's start trigger
-# (pt_raid1_hellmouth_descent) about 37 s after the party is in, the bridge
-# complete trigger (pt_bridge_complete) about 49 s after that, and nothing
-# between: so the phase is the walk in, the bridge, and the walk off it. The
-# bridge's segments stand when the descent trigger fires (our reading of the
-# row names; the capture does not say when they appear). The phase's own
-# bundle has no squads.
+# ready the activity goes live, and the sigil's controller and the eight pieces
+# of the bridge are made. At pt_raid1_hellmouth_descent the objective comes, the
+# pieces are hidden and the first cue starts. From the plate
+# (pm_raid1_hellmouth_descent) the controller rises and a piece is powered every
+# 4 s, whether or not anybody stays on it; 4 s after the last all eight rise, the
+# fall's cue begins, and the party walks off (pt_bridge_complete). The order and
+# the seconds are those of one run of the original. The phase's own bundle has no
+# squads. The kill zone in the pit (t_kill_volume, bound to kv_toggleable) is switched
+# on when the party reaches the plate and off when the bridge is built, as that run
+# does; before anybody has ordered it, it kills already.
 
 moon_raid_1_objective raid1_hellmouth_descent_obj
 object invis_device_controller_sigil
@@ -19,20 +22,40 @@ trigger_volume tv_raid1_hellmouth_descent
 player_trigger pt_raid1_hellmouth_descent bind(tv_raid1_hellmouth_descent)
 trigger_volume tv_bridge_complete
 player_trigger pt_bridge_complete bind(tv_bridge_complete)
+player_monitor pm_raid1_hellmouth_descent
+trigger_volume kv_toggleable
+trigger_group t_kill_volume bind(kv_toggleable)
+encounter_handle moon_raid_1_audio
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    # Armed at the start, never right before its wait: a report made while the
+    # phase is still busy (the bridge's 32 s of growing) must not be lost.
+    pt_bridge_complete.reset()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
-    raid1_hellmouth_descent_obj.announce()
-    pt_raid1_hellmouth_descent.reset()
-    sleep_until(pt_raid1_hellmouth_descent.is_triggered())
     invis_device_controller_sigil.create()
+    hellmouth_bridge.make()
+    pt_raid1_hellmouth_descent.reset()
+    # or the Abyss, here and below: somebody got there another way (ours)
+    sleep_until(pt_raid1_hellmouth_descent.is_triggered() or raid1_abyss_maze.entered())
+    hellmouth_bridge.hide()
+    moon_raid_1_audio.arrive()
+    raid1_hellmouth_descent_obj.announce()
+    sleep_until(pm_raid1_hellmouth_descent.was_entered() or raid1_abyss_maze.entered())
+    t_kill_volume.activate()
+    invis_device_controller_sigil.set_device_position(1)
+    for i in range(0, 8):
+        hellmouth_bridge.power(i)
+        # somebody in the Abyss already: the rest come at once (ours)
+        if not raid1_abyss_maze.entered():
+            sleep_until_timeout(raid1_abyss_maze.entered(), 4)
     hellmouth_bridge.build()
-    pt_bridge_complete.reset()
+    t_kill_volume.deactivate()
+    moon_raid_1_audio.fall()
     # or the Abyss: a tester's party that fell reached it without passing the bridge's end
     sleep_until(pt_bridge_complete.is_triggered() or raid1_abyss_maze.entered())
     raid1_hellmouth_descent_obj.finish()

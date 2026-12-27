@@ -6,15 +6,22 @@
 # Phase 2, goto_bridge_phase: the walk to the bridge. The phase row holds no objective: it ends
 # when its destination trigger (destination_trigger, with its volume destination_volume) has
 # fired, which one run of the live capture shows around the entry to slice 128 (trigger firing is
-# never on the wire; inferred from that and the name). The phase's nav point is not written.
+# never on the wire; inferred from that and the name). The bridge door (in the bridge's bundle) is
+# created already open during this walk, one run of the live capture, in slice 16 (capture;
+# ordered as the phase starts, the moment inside the phase is inferred). The phase's nav point is
+# not written.
 
 trigger_volume destination_volume
 player_trigger destination_trigger bind(destination_volume)
+encounter_handle bundle_f93d2241
+encounter_handle bundle_f9440ab9
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_f93d2241.open_bridge_door()
     destination_trigger.reset()
-    sleep_until(destination_trigger.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(destination_trigger.is_triggered() or bundle_f9440ab9.entered())

@@ -10,6 +10,10 @@ const PIGEONS = "bundle_ecf574b5"; // slice 112 (highway)
 const BREACH = "bundle_fc0e45a3"; // slice 24 (breach)
 const GRAVEYARD = "bundle_9243dffb"; // slice 96 (graveyard)
 const HANGAR = "bundle_062dd95d"; // slice 104 (hangar)
+const LINES = "bundle_3c2f5ed5"; // the dialogue bundle
+// The Ghost's lines inside the Wall, each with the seconds after the one before it. The gaps 10, 15 and 5 s (o2_40 to o2_80) follow
+// the order tried on 01.24 (missions/a_guardian_rises.json); the others are open values, ours.
+const GHOST_LINES = [["10", 0], ["20", 6], ["40", 8], ["50", 10], ["70", 15], ["80", 5], ["90", 8]];
 
 const PIGEON_NAMES = Array.from({ length: 22 }, (_, i) => `pigeon_${i + 1}`);
 
@@ -32,8 +36,8 @@ export const spec = {
   start: ["highway", "cosmo_m0_phase00_highway_intro"],
   pad: 32,
   extraClasses: [[`${W}_cutscene`, CUTSCENE_CLASS(W)], [`${W}_placement`, PLACEMENT]],
-  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture (Xbox 360, build 51539) serves it, and in which order, is from that run of the live capture (Xbox 360, build 51539) (see the README). The dialogue and music bundle (0x3c2f5ed5) and the other slice bundles (public or shared with other worlds) are not written.`,
-  rootComment: `A Guardian Rises (world ${W}; activity 164 and the activities that name the same world). The root starts nothing of its own: it declares the seven phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the place of the intro and the outro phase is inferred; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its cinematics (but the outro's) and checkpoints are not written.`,
+  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture (Xbox 360, build 51539) serves it, and in which order, is from that run of the live capture (Xbox 360, build 51539) (see the README). Of the dialogue and music bundle (0x3c2f5ed5) only the Ghost's lines inside the Wall are played; the other slice bundles (public or shared with other worlds) are not written.`,
+  rootComment: `A Guardian Rises (world ${W}; activity 164 and the activities that name the same world). The root starts nothing of its own: it declares the seven phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the place of the intro and the outro phase is inferred; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. Of the mission's dialogue and music sequences only the Ghost's lines inside the Wall are played; its cinematics (but the outro's) and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: highway is slice sets 112 and 113, which share one hash, breach is slice set 24, graveyard 96 and hangar 104 and 105, which share one hash). One run of the live capture (Xbox 360, build 51539; label capture) shows the party enter slice 113 first and then move 112, 24, 96, 104, 105 (the completion). A phase's region here is the slice its first objective is served in: the first two phases in highway, the walk to the graveyard in breach (24), the graveyard phase in graveyard (96) and the hangar phases in hangar (104). The live capture (Xbox 360, build 51539) is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
   sliceNote: "# slices: one run of the live capture (Xbox 360, build 51539); test targets, not constants",
   phases: [
@@ -62,12 +66,14 @@ obj_m0_phase00_m1.finish()`,
       name: "cosmo_m0_phase01_breach",
       region: "highway",
       short: "investigate the wall, the weapon",
-      comment: `the wall and the weapon. Two objectives in the order one run of the live capture (Xbox 360, build 51539) shows them: obj_investigate_wall (a volume with its own trigger; active in slice 112 and still active as the party enters slice 24) and obj_get_weapon (announced in that run and never shown active: scripted as announced and then done, ours; whether it went active is open). The first is done when its trigger has fired (inferred; in game this wait would stall if the trigger never fires). The weapon object (o_weapon) is created with the second (that run shows it change as the objective is announced). The phase's weapon-cinematic trigger, its gating trigger and volume and the cinematic itself are not written.`,
+      comment: `the wall and the weapon. Two objectives in the order one run of the live capture (Xbox 360, build 51539) shows them: obj_investigate_wall (a volume with its own trigger; active in slice 112 and still active as the party enters slice 24) and obj_get_weapon (announced in that run and never shown active: scripted as announced and then done, ours; whether it went active is open). The first is done when its trigger has fired (inferred; in game this wait would stall if the trigger never fires). The weapon object (o_weapon) is created with the second (that run shows it change as the objective is announced). When the first is done the Ghost's lines inside the Wall start (bundle 0x3c2f5ed5), one after the other in their own script, not waited on (ours). The gating trigger group is switched as a recording does it; the phase's weapon-cinematic trigger, its gating trigger and the cinematic itself are not written.`,
       objectives: ["obj_investigate_wall", "obj_get_weapon"],
       decls: [["object", "o_weapon"]],
+      encs: [LINES],
       body: `obj_investigate_wall.announce()
 sleep_until(obj_investigate_wall.reached())
 obj_investigate_wall.finish()
+${LINES}.ghost_lines()
 obj_get_weapon.announce()
 o_weapon.create()
 sleep(3)  # open value: ours, nothing observed says what completes the weapon objective
@@ -81,6 +87,7 @@ obj_get_weapon.finish()`,
       objectives: ["obj_goto_graveyard"],
       encs: [BREACH],
       body: `obj_goto_graveyard.announce()
+${BREACH}.arm_chest()
 ${BREACH}.begin_breach()
 sleep_until(obj_goto_graveyard.reached())
 obj_goto_graveyard.finish()`,
@@ -107,7 +114,7 @@ obj_m0_m04.finish()`,
       encs: [HANGAR],
       body: `obj_m0_m04a.announce()
 ${HANGAR}.begin_gating()
-sleep_until(obj_m0_m04a.reached())
+sleep_until_timeout(obj_m0_m04a.reached(), 180)  # ours: the waypoint is outside this volume
 obj_m0_m04a.finish()
 obj_m0_m04b.announce()
 ${HANGAR}.begin_fallen()
@@ -131,6 +138,18 @@ sleep_until(pf_105_cto.done())`,
   ],
   encounters: [
     {
+      bundle: LINES,
+      id: 0x3c2f5ed5,
+      header: `The dialogue and music bundle 0x3c2f5ed5 (no name found for it). Written: the Ghost's lines inside the Wall, seq_d_o2_10 to o2_90 (not o2_30, o2_35, o2_36, o2_60 or o2_95). No run of the live capture (Xbox 360, build 51539) is behind the moment they start or the gaps between them: both are ours.`,
+      body(e) {
+        const play = GHOST_LINES.map(([n, gap]) => {
+          const seq = e.decl("sequence", `seq_d_o2_${n}`);
+          return `${gap ? `    sleep(${gap})\n` : ""}    ${seq}.start()`;
+        });
+        return `def ghost_lines():\n    sc_ghost_lines.wake()\n\nscript sc_ghost_lines():\n${play.join("\n")}`;
+      },
+    },
+    {
       bundle: PIGEONS,
       id: 0xecf574b5,
       header: `The highway: the bundle 0xecf574b5 (slice set 112; no name found for it). Written: the 22 pigeon objects, which one run of the live capture (Xbox 360, build 51539) shows change on the entry to slice 112. Not written: the ghost objects and performance, the ghost squad, the four triggers (the bubble and a-b triggers) and the rest: that run does not show them change.`,
@@ -142,14 +161,16 @@ sleep_until(pf_105_cto.done())`,
     {
       bundle: BREACH,
       id: 0xfc0e45a3,
-      header: `The breach: the bundle 0xfc0e45a3 (slice set 24; no name found for it). Written: the 16 squads one run of the live capture (Xbox 360, build 51539) shows change after the party enters slice 24, in that order: the first Vandal, the third bounce-down, the third left-wall, the fifth drop-down, the first and second Fallen squads, the sixth drop-down, floor and right-wall squads, the seventh drop-down and left-wall squads, the eighth Fallen squad, the second and third garage Vandal squads, the garage melee squad and the garage exit. They are placed one after the other, not waited on (ours). Not written: the 14 squads that never change in that run, the objects (the breach controls, lights, cables, tripwires, grates and chest), the 21 triggers, the sequences and the performances: that run does not show them change or nothing says what places them.`,
+      header: `The breach: the bundle 0xfc0e45a3 (slice set 24; no name found for it). Written: the 16 squads one run of the live capture (Xbox 360, build 51539) shows change after the party enters slice 24, in that order: the first Vandal, the third bounce-down, the third left-wall, the fifth drop-down, the first and second Fallen squads, the sixth drop-down, floor and right-wall squads, the seventh drop-down and left-wall squads, the eighth Fallen squad, the second and third garage Vandal squads, the garage melee squad and the garage exit. They are placed one after the other, not waited on (ours). Not written: the 14 squads that never change in that run, the other objects but one (the cables among them; the tripwires and floor grates; the breach controls and lights are only opened, see below), the 21 triggers, the sequences and the performances: that run does not show them change or nothing says what places them. The class's weapon chest (o_chest_primary_weapon) is created as the breach begins (ours: that run does not show it change).`,
       body(e) {
-        return sections(e, {
+        e.obj("o_chest_primary_weapon");
+        const squads = sections(e, {
           breach: [
             "sq_fallen_first_vandal", "sq_fallen_bouncedown_c", "sq_fallen_wall_l_c", "sq_fallen_dropdown_e", "sq_fallen_1c", "sq_fallen_2", "sq_fallen_dropdown_f", "sq_fallen_floor_f",
             "sq_fallen_wall_r_f", "sq_fallen_dropdown_g", "sq_fallen_wall_l_g", "sq_fallen_h", "sq_fallen_garage_vandals_2", "sq_fallen_garage_vandals_3", "sq_fallen_garage_melee", "sq_fallen_garage_exit",
           ].map((n) => ({ p: [n] })),
         });
+        return `def arm_chest():\n    o_chest_primary_weapon.create()\n\n${squads}`;
       },
     },
     {
@@ -174,12 +195,15 @@ def graveyard_cleared():
     {
       bundle: HANGAR,
       id: 0x062dd95d,
-      header: `The hangar: the bundle 0x062dd95d (slice set 104; no name found for it). Written: the eight squads one run of the live capture (Xbox 360, build 51539) shows change, in that order: the gating squad and the three playership squads (slice 104, while the first hangar objective is active), the first and second hangar Fallen squads (slice 104), and the two initial squads (the entry to slice 105); and the mission's placement (obj_placement_m0_m05), which that run shows change as the first hangar objective starts. Not written: the placement's filter, the hangar objective, the gating, exit, ship and wire objects, the four triggers: that run does not show them change or nothing says what places them.`,
+      header: `The hangar: the bundle 0x062dd95d (slice set 104; no name found for it). Written: the eight squads one run of the live capture (Xbox 360, build 51539) shows change, in that order: the gating squad and the three playership squads (slice 104, while the first hangar objective is active), the first and second hangar Fallen squads (slice 104), and the two initial squads (the entry to slice 105); and the mission's placement (obj_placement_m0_m05), which that run shows change as the first hangar objective starts. Not written: the placement's filter, the hangar objective, the gating and exit objects, the four triggers: that run does not show them change or nothing says what places them. The ship over the arena and its wires (o_ship, o_ship_wires) are created with the gating squad (ours: that run does not show them change).`,
       extraDecls: [`${W}_placement obj_placement_m0_m05`],
       body(e) {
         e.bools.push("fallen_done = false");
+        e.obj("o_ship", "o_ship_wires");
         return `def begin_gating():
     obj_placement_m0_m05.place()
+    o_ship.create()
+    o_ship_wires.create()
     sc_gating.wake()
 
 script sc_gating():

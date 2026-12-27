@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_shat_com01\patrol_shat_com01_patrol.esu
+#
+# The patrol itself: it does not end by itself.
+
+def main():
+    sleep_until(false)

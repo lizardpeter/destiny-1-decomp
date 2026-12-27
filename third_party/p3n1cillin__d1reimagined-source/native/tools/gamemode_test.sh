@@ -18,7 +18,7 @@ cat > "$tmp/client dir/d1native" <<'EOF'
 set -eu
 [[ $$ == "$expected_pid" && $# == 1 && $1 == "game dir-UPDATE" ]]
 [[ $D1_BASE == "game dir" && $D1_PATCHES == "patch file" ]]
-[[ ! -v D1_FPS && $D1_FPS60 == 1 ]]
+[[ $D1_FPS == 60 && $D1_FPS60 == 1 ]]  # the profile's frame rate is passed on
 [[ ${wrapped:-0} == "$expected_wrap" && $LD_PRELOAD == "$expected_preload" ]]
 exit 42
 EOF

@@ -12,6 +12,9 @@
 
 mission_topknot_goto_nav goto_volume_tower
 encounter_handle bundle_9e35e180
+encounter_handle bundle_9caeadd0
+encounter_handle bundle_d07a6888
+encounter_handle bundle_a8d24bcb  # recorded sequences
 
 script init(): pass
 
@@ -19,6 +22,23 @@ script complete(): pass
 
 script main():
     goto_volume_tower.announce()
+    # one run of the live capture raises it during this walk, at the door anchor squad; this script places that squad later, so the order comes here (inferred)
+    bundle_9caeadd0.open_entrance_lure()
     bundle_9e35e180.place_courtyard()
-    sleep_until(goto_volume_tower.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(goto_volume_tower.reached() or bundle_d07a6888.entered())
     goto_volume_tower.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(goto_volume_tower.seq_is_done())
+    sleep(2.9)
+    bundle_a8d24bcb.top0040_dialogue.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(bundle_a8d24bcb.top0040_dialogue.is_done())
+    sleep(0.4)
+    bundle_a8d24bcb.top0045_dialogue.cue_start()
+# end of recorded sequences

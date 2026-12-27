@@ -7,14 +7,21 @@
 # capture shows them: obj_m2_o2a (a volume with its own trigger, active in 48 and then 88) and
 # obj_m2_o2b (no trigger of its own, active in 48 and then 88). The two antenna cages of the dry
 # sea bundle (o_m02_antenna1_cage, o_m02_antenna2_cage) are created as obj_m2_o2b starts (ours);
-# what completes it is not observed: it ends 70 s after it starts, the 56578 reference notes'
-# timing. The phase's monitor pm_dry_sea is declared; its volume tv_obj_m2_o2b and its placement
-# objects (obj_m2_o2b._objects) are not written.
+# one run of the live capture ends it 2 s after the second of the two arrays is used
+# (obj_m2_o2b_placement), so the script waits for both uses, in either order (a net of ours of 180
+# s when one is not reported). Each use ends its own prompt and runs its scan (the positions one
+# run of the live capture orders). The objective shows one nav point only (the host sends one per
+# objective), at the first amplifier: it is cleared once that one is scanned. The Ghost's lines:
+# one as the objective starts, four at the first scan, two at the second, one after the objective
+# (which lines go together is read from the recording's cues and the 56578 reference notes; ours).
+# The phase's monitor pm_dry_sea is declared; its volume tv_obj_m2_o2b is not written.
 
 act_cosmo_m2_dome_c_goto_nav obj_m2_o2a
 act_cosmo_m2_dome_c_objective_nav obj_m2_o2b
 location dry_sea
 encounter_handle bundle_96268dc5
+encounter_handle bundle_82945a01
+encounter_handle enc_dome_c_m2
 player_monitor pm_dry_sea
 
 script init(): pass
@@ -23,10 +30,22 @@ script complete(): pass
 
 script main():
     obj_m2_o2a.announce()
-    sleep_until(obj_m2_o2a.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(obj_m2_o2a.reached() or enc_dome_c_m2.entered())
     obj_m2_o2a.finish()
     obj_m2_o2b.announce()
     bundle_96268dc5.place_cages()
-    sleep(69.6)  # the 56578 reference notes' timing: the objective ends 70 s after it starts
-    sleep(0.4)  # the 56578 reference notes' timing
+    bundle_96268dc5.arm_arrays()
+    bundle_82945a01.shore_reached()
+    sleep_until_timeout(bundle_96268dc5.one_array_used(), 180)  # stand-in, ours: an unreported use never stops the mission
+    if bundle_96268dc5.one_array_used():
+        if bundle_96268dc5.marked_array_used():
+            obj_m2_o2b._player_objective.nav_point_clear()
+        bundle_82945a01.first_scanned()
+        sleep_until_timeout(bundle_96268dc5.arrays_used(), 180)  # stand-in, ours
+        if bundle_96268dc5.arrays_used():
+            bundle_82945a01.second_scanned()
+    bundle_96268dc5.disarm_arrays()
+    sleep(2)  # one run of the live capture: the objective ends 2 s after the second use
     obj_m2_o2b.finish()
+    bundle_82945a01.shore_done()

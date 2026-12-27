@@ -47,8 +47,19 @@ act_moon_m3_lowercitadel_mission2 phase_lowercitadel
 act_moon_m3_lowercitadel_mission3 phase_strength
 act_moon_m3_lowercitadel_mission4 phase_strength_b
 act_moon_m3_lowercitadel_mission5 phase_strength_complete
+encounter_handle bundle_e2388efa  # recorded sequences
 
 @startup()
 script ss_act_moon_m3_lowercitadel():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_e2388efa.seq_d_o1_s03.cue_start()
+    bundle_e2388efa.seq_d_o1_s031.cue_start()
+    bundle_e2388efa.seq_d_o1_s05.cue_start()
+    bundle_e2388efa.seq_music_intro.cue_start()
+# end of recorded sequences

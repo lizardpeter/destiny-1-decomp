@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_elevator\mission_elevator_elevator.esu
+#
+# The ball elevator the party rides (rows <name>.d_door_bottom, .d_elevator, .d_door_top and the
+# monitors .pm_bottom and .pm_top), ordered after one run of the live capture: the car goes up
+# about 3 seconds after a player stands in the lower monitor (if somebody still does), the upper
+# door opens a few seconds after an arrival, and the car comes back once the upper monitor is
+# empty, ready for the next player. So that the car is never lost, it also comes back when nobody
+# arrives within 90 seconds, or when the upper monitor has not emptied within 60 seconds of the
+# door opening, and after it is sent down it is left 60 seconds before it is ordered up again.
+# Those three limits are ours, not recorded (in that run the ride up takes about a minute). A hard
+# wipe puts the car down and is not armed in this mission; every later phase asks for the ride
+# again, which does nothing while it already runs. That run shuts both doors behind the party (and
+# waits for all of it); the shutting is not written, so that nobody is shut out. Which report each
+# order waits for is inferred from that order. The waits are in a thread of their own and hold no
+# phase up. Our name for the class.
+
+device d_door_bottom
+device d_elevator
+device d_door_top
+player_monitor pm_bottom
+player_monitor pm_top
+object o_elevator
+
+def open_bottom():
+    d_door_bottom.set_device_position(1)
+
+def ride():
+    if not sc_ride.is_running():
+        sc_ride.wake()  # waking a running thread would cut its wait short
+
+script sc_ride():
+    while true:
+        sleep_until(pm_bottom.get_count() > 0)
+        sleep(3)  # the recorded wait
+        if pm_bottom.get_count() > 0:
+            d_elevator.set_device_position(1)
+            sleep_until_timeout(pm_top.get_count() > 0, 90)  # limit: ours
+            if pm_top.get_count() > 0:
+                sleep(5)  # the recorded wait
+                d_door_top.set_device_position(1)
+                sleep_until_timeout(pm_top.get_count() == 0, 60)  # limit: ours
+                sleep(3)  # the recorded wait
+            d_elevator.set_device_position(0)
+            sleep(60)  # travel time down: ours

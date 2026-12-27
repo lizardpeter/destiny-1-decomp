@@ -267,7 +267,7 @@ const HELIUM = {
   openList: "Open: everything about the order and the groups (the way to confirm it is a lab run); what the floor triggers do; what completes the objective in the real mission.",
   notWritten: [
     "The dialogue bundle and the music, the objective's own incoming and completion lines beyond waiting on them.",
-    "The gantry arm object, the marked-void hop-on, the bundle's chest and spawn objects, the Taken effect device, the Hive announce sequence, the floor triggers and volumes, the boss cell member, the seven wizard prefabs, the four thrall squad groups, the AI objective, the ball location, the action point and the kill volume.",
+    "The gantry arm object, the marked-void hop-on, the bundle's chest and spawn objects, the Hive announce sequence, the floor triggers and volumes, the boss cell member, the seven wizard prefabs, the four thrall squad groups, the AI objective, the ball location, the action point and the kill volume.",
     "The public events the world's other slice sets serve, the firing areas and influencer sets and the globals.",
     COMMON_NOT_WRITTEN,
   ],

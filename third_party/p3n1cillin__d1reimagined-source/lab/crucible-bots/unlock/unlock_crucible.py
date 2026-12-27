@@ -18,17 +18,17 @@ this does the same:
 It changes only the running game's memory; closing the game undoes it. Expect the event popups
 (Eververse, Festival of the Lost, ...) to show again once: they are unlock flags too.
 """
-import ctypes
-import ctypes.wintypes as wt
+import ast
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOD = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(MOD, 'bodylab'))
+import guest  # noqa: E402
 N = 0x2000
 KEEP_CLEAR = {306, 3872, 3874, 3876, 3877}
 NEEDLE = re.compile(rb'\x02[\x00-\x02]{320}\x02[\x00-\x02]{20}\x02', re.S)   # flags 98, 419, 440
@@ -39,54 +39,55 @@ def log(m):
 
 
 def running_emulator():
-    ps = "Get-CimInstance Win32_Process -Filter \"name='shadPS4.exe'\" | ForEach-Object { $_.ExecutablePath }"
-    out = subprocess.run(['powershell', '-NoProfile', '-Command', ps], capture_output=True, text=True,
-                         creationflags=0x08000000).stdout.strip().splitlines()
-    return os.path.dirname(out[0]) if out else None
+    """The folder of the running client's program, or None."""
+    c = guest.find()
+    return os.path.dirname(c.exe) if c else None
+
+
+def open_client():
+    """(memory, base) of the running game (guest.py), or an exit that says why not, as d1-winguest.py's own."""
+    try:
+        p, base = guest.attach()
+    except guest.GuestError as exc:
+        sys.exit(str(exc))
+    print(f'the game: process {p.pid}, its program at {base:#x}')
+    return p, base
 
 
 def load_winguest():
+    """What d1-winguest.py of the release knows about the client (its constants and functions), with guest.py's way into the game in the place of its own. Its
+    lines that load Windows' libraries are left out: they are the only ones that need Windows."""
     cfg = json.load(open(os.path.join(MOD, 'mod.json'), encoding='utf-8'))
     app = os.path.normpath(os.path.join(MOD, cfg.get('d1reimagined_app', '../../d1reimagined/app')))
     setup = os.path.join(app, 'tools', 'ps4_setup')
     sys.path.insert(0, setup)
-    src = open(os.path.join(setup, 'd1-winguest.py'), encoding='utf-8').read()
-    g = {'__name__': 'd1_winguest_lib', '__file__': os.path.join(setup, 'd1-winguest.py')}
-    exec(compile(src, 'd1-winguest.py', 'exec'), g)
+    path = os.path.join(setup, 'd1-winguest.py')
+    with open(path, encoding='utf-8') as f:
+        tree = ast.parse(f.read(), path)
+    windows = {'k32', 'ntdll'}
+    tree.body = [n for n in tree.body if not (isinstance(n, (ast.Assign, ast.Expr)) and any(isinstance(q, ast.Name) and q.id in windows for q in ast.walk(n)))]
+    g = {'__name__': 'd1_winguest_lib', '__file__': path}
+    exec(compile(tree, path, 'exec'), g)
+    g.update(Proc=guest.Proc, open_client=open_client, patch_code=lambda p, addr, data: p.patch(addr, data))
     return g
 
 
-class MBI(ctypes.Structure):
-    _fields_ = [('BaseAddress', ctypes.c_void_p), ('AllocationBase', ctypes.c_void_p), ('AllocationProtect', wt.DWORD),
-                ('PartitionId', wt.WORD), ('RegionSize', ctypes.c_size_t), ('State', wt.DWORD),
-                ('Protect', wt.DWORD), ('Type', wt.DWORD)]
-
-
 def find_planes(p):
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.VirtualQueryEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.POINTER(MBI), ctypes.c_size_t]
-    found, addr, mbi = set(), 0x100000000, MBI()
-    chunk = 1 << 24
-    while addr < 0x1000000000 and k32.VirtualQueryEx(p.h, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)):
-        b0, sz = mbi.BaseAddress or 0, mbi.RegionSize
-        if mbi.State == 0x1000 and mbi.Protect in (0x04, 0x08, 0x40):   # committed, writable
-            for c in range(0, sz, chunk):
+    found, chunk = set(), 1 << 24
+    for b0, sz, _ in list(p.regions(0x100000000, 0x1000000000, writable=True)):
+        for c in range(0, sz, chunk):
+            buf = p.some(b0 + c, min(chunk + 400, sz - c))
+            for m in NEEDLE.finditer(buf):
+                flags = b0 + c + m.start() - 98
+                if flags in found:
+                    continue
                 try:
-                    buf = p.read(b0 + c, min(chunk + 400, sz - c))
+                    plane = p.read(flags - 4, 4 + N)
                 except OSError:
                     continue
-                for m in NEEDLE.finditer(buf):
-                    flags = b0 + c + m.start() - 98
-                    if flags in found:
-                        continue
-                    try:
-                        plane = p.read(flags - 4, 4 + N)
-                    except OSError:
-                        continue
-                    body = plane[4:]
-                    if plane[0] == 1 and max(body) <= 2 and body[98] == 2 and body[419] == 2 and body[440] == 2:
-                        found.add(flags)
-        addr = b0 + sz
+                body = plane[4:]
+                if plane[0] == 1 and max(body) <= 2 and body[98] == 2 and body[419] == 2 and body[440] == 2:
+                    found.add(flags)
     return sorted(found)
 
 

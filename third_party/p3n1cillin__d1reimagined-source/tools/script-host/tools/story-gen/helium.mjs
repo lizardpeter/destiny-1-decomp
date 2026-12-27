@@ -11,6 +11,7 @@ const BALL = "bundle_45b25feb";
 const REGION = "0x69f9e3f6";
 
 export const spec = {
+  generic: true, // the device orders below must not count as hand-tuned squads (build.mjs)
   world: W,
   phaseBundle: W,
   start: [REGION, "helium_ball_main_phase"],
@@ -26,11 +27,12 @@ export const spec = {
       region: REGION,
       short: "the Taken and the Hive on the way up, the boss (the whole mission)",
       outro: true,
-      comment: `the whole mission (the export has one phase row), so once the party is ready the activity goes live here. One objective, helium_main_ball_objective (an incoming and a completion line, no trigger of its own). The ball bundle (${BALL}, slice set 8) places the Taken and Hive squads in six groups in the order of their names (ours: which squad belongs to which floor, and the order, is not in our data), each group after the one before is dead; the last holds the two bosses (sq_taken_thrall_boss and sq_hive_major_wizard_boss, ours: inferred from the names). The objective is done when the last group is dead. None of the bundle's floor triggers (pt_floor*) is waited on, so no wait here depends on a trigger that may never fire; the squads are all that is waited on. The phase's object o_gantry_arm, its hop-on ho_marked_void and the bundle's chest are not written. The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
+      comment: `the whole mission (the export has one phase row), so once the party is ready the activity goes live here. One objective, helium_main_ball_objective (an incoming and a completion line, no trigger of its own). The ball bundle (${BALL}, slice set 8) places the Taken and Hive squads in six groups in the order of their names (ours: which squad belongs to which floor, and the order, is not in our data), each group after the one before is dead; the last holds the two bosses (sq_taken_thrall_boss and sq_hive_major_wizard_boss, ours: inferred from the names). The objective is done when the last group is dead. None of the bundle's floor triggers (pt_floor*) is waited on, so no wait here depends on a trigger that may never fire; the squads are all that is waited on. The phase's object o_gantry_arm is only opened; its hop-on ho_marked_void and the bundle's chest are not written. The activity is completed after it: the phase waits a short time and completes the activity, and the lifetime then ends the game after the results (30 follows the #506 scripts' usage, unverified).`,
       objectives: ["helium_main_ball_objective"],
       encs: [BALL],
       body: `${READY}
 helium_main_ball_objective.announce()
+${BALL}.show_taken()
 ${BALL}.begin_ball()
 sleep_until(${BALL}.ball_cleared())
 helium_main_ball_objective.finish()
@@ -42,9 +44,10 @@ set_activity_complete()`,
     {
       bundle: BALL,
       id: 0x45b25feb,
-      header: `The ball: the bundle 0x45b25feb (slice set 8; no name found for it). Written: 19 squads (the Taken thrall, Taken and Hive wizard squads and the two bosses). The six groups and their order are ours (inferred from the names; the floors' triggers are not waited on). Not written: the bundle's chest and spawn objects, the Taken effect device, the Hive announce sequence, the floor triggers and their volumes, the boss cell member, the seven wizard prefabs, the four thrall squad groups, the firing areas, the action point, the kill volume, the ball location and the AI objective: nothing says what places them.`,
+      header: `The ball: the bundle 0x45b25feb (slice set 8; no name found for it). Written: 19 squads (the Taken thrall, Taken and Hive wizard squads and the two bosses). The six groups and their order are ours (inferred from the names; the floors' triggers are not waited on). Not written: the bundle's chest and spawn objects, the Hive announce sequence, the floor triggers and their volumes, the boss cell member, the seven wizard prefabs, the four thrall squad groups, the firing areas, the action point, the kill volume, the ball location and the AI objective: nothing says what places them. The Taken effect (device_taken_fx): one run of the live capture takes it to 0.9 as the objective is announced and back to 0 about a second after a report of sq_taken_thrall05 (capture); here it goes to 0 as that squad's group is placed (inferred).`,
       body(e) {
-        return sections(e, {
+        e.decl("device", "device_taken_fx");
+        const text = sections(e, {
           ball: [
             { pw: ["sq_taken_thrall00", "sq_taken00"] },
             { pw: ["sq_taken01", "sq_taken01a", "sq_taken_thrall01", "sq_taken_thrall02"] },
@@ -54,6 +57,12 @@ set_activity_complete()`,
             { pw: ["sq_taken_thrall_boss", "sq_hive_major_wizard_boss"] },
           ],
         });
+        const fifth = /^( *)place_squads\(\[sq_taken_thrall05.*$/m;
+        if (!fifth.test(text)) throw new Error("helium: no group of sq_taken_thrall05");
+        return `def show_taken():
+    device_taken_fx.set_device_position(0.9)
+
+${text.replace(fifth, (line, ind) => `${line}\n${ind}device_taken_fx.set_device_position(0)`)}`;
       },
     },
   ],

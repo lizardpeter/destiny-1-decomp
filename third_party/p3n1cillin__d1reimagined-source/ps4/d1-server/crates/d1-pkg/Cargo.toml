@@ -10,6 +10,10 @@ publish.workspace = true
 name = "d1-pkg"
 path = "src/bin/d1-pkg.rs"
 
+[[bin]]
+name = "d1-world-geometry"
+path = "src/bin/d1-world-geometry.rs"
+
 [dependencies]
 d1-build = { path = "../d1-build" } # GPL-2.0-or-later, this workspace (build registry)
 anyhow.workspace = true

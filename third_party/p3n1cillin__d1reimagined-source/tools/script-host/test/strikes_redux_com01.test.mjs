@@ -79,12 +79,12 @@ const STRIKES = [
     worldGroup: 0xf29221f5, // this world's own group (not story_common's 0x4786c0e0)
     title: "The Undying Mind (the Taken King rework)",
     phaseBundle: "mars_portal3_activity_com01",
-    start: ["hypogeum", "phase_hypogeum"],
+    start: ["lowergarden", "phase_lowergarden"],
     phases: [
-      ["phase_hypogeum", "hypogeum"],
       ["phase_lowergarden", "lowergarden"],
       ["phase_uppergarden", "uppergarden"],
       ["phase_upper_uppergarden", "uppergarden"],
+      ["phase_hypogeum", "hypogeum"],
       ["phase_boss", "hypogeum"],
       ["phase_end", "hypogeum"],
     ],

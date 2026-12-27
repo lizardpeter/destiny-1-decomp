@@ -6,9 +6,8 @@
 # Phase 4, phase02: the dome. Three objectives in the capture's order: analyze (the dome's
 # trigger, then the analyze interaction, an object with an interactable bound to it; that the
 # objective is done by using it is inferred from the rows), defend (the encounter's four waves,
-# ours) and return (a volume with its own trigger). The terminal cage object
-# (o_m02_terminal_cage), the objectives' phase-side objects (row type 61) and the nav points are
-# not written.
+# ours) and return (a volume with its own trigger). The terminal cage object (o_m02_terminal_cage)
+# is only opened; the objectives' phase-side objects (row type 61) are not written.
 
 act_venus_m02_southern_tides_objective_nav pf_po_analyze
 act_venus_m02_southern_tides_objective pf_po_defend
@@ -17,6 +16,8 @@ act_venus_m02_southern_tides_interact pf_ia_analyze
 encounter_handle enc_southern_tides_m02
 trigger_volume tv_dome
 player_trigger pt_dome bind(tv_dome)
+object o_m02_terminal_cage
+encounter_handle bundle_7e8804eb  # recorded sequences
 
 script init(): pass
 
@@ -25,18 +26,54 @@ script complete(): pass
 def user_import():
     pf_ia_analyze.bind_listener("0x6F75442B")
 
+script sc_analyzed():
+    sleep(5)
+    pf_ia_analyze._object.set_device_position(1)
+
 script main():
+    o_m02_terminal_cage.create()
     pf_po_analyze.announce()
     pt_dome.reset()
     sleep_until(pt_dome.is_triggered())
     pf_ia_analyze.arm()
     sleep_until(pf_ia_analyze.used())
     pf_ia_analyze.disarm()
+    pf_ia_analyze._object.set_device_position(0.5)  # 1 once the party is told to return
     pf_po_analyze.finish()
     pf_po_defend.announce()
+    pf_po_defend._player_objective.nav_point_activate(pf_po_analyze._nav_point)  # waypoint: the live capture's
     enc_southern_tides_m02.begin_defend()
     sleep_until(enc_southern_tides_m02.defended())
+    pf_po_defend._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_po_defend.finish()
+    # recorded opening orders: the rows and that the original opens them are recorded; the moment (this step) is ours
+    o_m02_terminal_cage.set_device_position(1)
     pf_po_return.announce()
+    sc_analyzed.wake()
     sleep_until(pf_po_return.reached())
     pf_po_return.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_po_analyze.seq_is_up())
+    bundle_7e8804eb.seq_vn02_020_s030.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_ia_analyze.used())
+    sleep(1.2)
+    bundle_7e8804eb.seq_vn02_020_s040.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(pf_po_defend.seq_is_done())
+    sleep(0.4)
+    bundle_7e8804eb.seq_vn02_020_s070.cue_start()
+
+@startup()
+script seq_cue_4():
+    sleep_until(pf_po_return.seq_is_done())
+    sleep(2.3)
+    bundle_7e8804eb.seq_vn02_020_s080.cue_start()
+# end of recorded sequences

@@ -69,20 +69,21 @@ sleep_until(sp_cinematic_bookend.done())`,
       name: "phase_plains_intro",
       region: "plains",
       short: "the vent, the control",
-      comment: `the plains. Two objectives in the order one run of the live capture shows them, both served in slice 144: the vent and the control (neither has a trigger of its own; each has a placement, sp_placement_vent and sp_placement_control, an object with its filter in the plains bundle). The phase's triggers (pt_dunes, pt_control, pt_control_near, each with its volume) are read from the names (ours): the party reaching the dunes is what starts the plains' squads, and the party near the control is what places the control's object; pt_control is declared and not waited on. Each placement is placed as its objective starts and the objective is done once a player has used it (ours). What using them does in the world is not written.`,
+      comment: `the plains. Two objectives in the order one run of the live capture shows them, both served in slice 144: the vent and the control (neither has a trigger of its own; each has a placement, sp_placement_vent and sp_placement_control, an object with its filter in the plains bundle). The phase's triggers (pt_dunes, pt_control, pt_control_near, each with its volume) are read from the names (ours): the party reaching the dunes is what starts the plains' squads. The vent objective is done and the control's announced when the vent's scan ends (3 s after the use), and the control's object is placed 1.8 s later (ours); pt_control_near is declared and not waited on. A recording of the original has the vent used and, about 25 s later, the control's object and the holo control move (the cage, the door and the lights follow 3 s after), which with our 6 + 14 s puts the start about 5 s after the vent; pt_control is declared and not waited on. Each placement is placed as its objective starts and the objective is done once a player has used it (ours). What using them does in the world is not written.`,
       objectives: ["sp_objective_vent", "sp_objective_control"],
       trigs: ["pt_dunes", "pt_control", "pt_control_near"],
       encs: [PL],
       body: `sp_objective_vent.announce()
-sleep_until(pt_dunes.is_triggered())
+sleep_until_timeout(pt_dunes.is_triggered(), 180)  # ours: the waypoint is outside this volume
 ${PL}.begin_plains()
 ${PL}.place_garage()
 ${PL}.arm_vent()
 sleep_until(${PL}.vent_used())
 ${PL}.vent_disarm()
+sleep(3)  # the Ghost's scan of the vent, as vent_disarm starts it
 sp_objective_vent.finish()
 sp_objective_control.announce()
-sleep_until(pt_control_near.is_triggered())
+sleep(1.8)  # ours; the vent's object is deleted within this wait
 ${PL}.arm_control()
 ${PL}.begin_garage_control()
 sleep_until(${PL}.garage_opened())
@@ -109,6 +110,7 @@ sleep(6)  # the 56578 reference notes' wait after the kill`,
       objectives: ["sp_objective_goto", "sp_objective_console"],
       encs: [CP],
       body: `sp_objective_goto.announce()
+${PL}.order_garage_door()  # the live capture's second order, as this objective comes up
 sleep_until(sp_objective_goto.reached())
 sp_objective_goto.finish()
 sp_objective_console.announce()
@@ -201,12 +203,16 @@ def begin_garage_control():
 ${lane(e, "lane_garage", [
   6, ["prop", "o_garage_holo_control", "create"], 14, ["prop", "o_sparrow_terminal_cage", "create"], ["prop", "o_garage_holo_control", 1], 3,
   ["prop", "o_sparrow_terminal_cage", 1],
-  ["raw", "sleep_until(sp_placement_control.used())"], ["raw", "sp_placement_control.disarm()"],
+  ["raw", "sleep_until(sp_placement_control.used())"], ["raw", "sp_placement_control.disarm()"], ["raw", "sp_placement_control.scan(0.1, 4)"],
   ["prop", "o_door", 1], ["prop", "o_lights", 1], ["flag", "garage_done"],
 ])}
 
 def garage_opened():
     return garage_done
+
+# the live capture orders the door to 1 twice: with the control, and again as the way to the checkpoint opens
+def order_garage_door():
+    o_door.set_device_position(1)
 
 def arm_vent():
     sp_placement_vent.arm()
@@ -216,6 +222,7 @@ def vent_used():
 
 def vent_disarm():
     sp_placement_vent.disarm()
+    sp_placement_vent.scan(0.1, 3)
 
 def arm_control():
     sp_placement_control.arm()
@@ -261,6 +268,7 @@ def console_used():
 
 def console_disarm():
     sp_placement_console.disarm()
+    sp_placement_console.scan(0.45, 4.5)
 
 def begin_boss():
     ${beats(e, [["wake", "lane_cage"], ["wake", "lane_boss"]])}
@@ -302,7 +310,7 @@ script sc_valley_rest():
     scp_specops_gate.stand()
     scp_specops_overload.stand()
 
-${consoleDefs("scp_placement_monitor")}`;
+${consoleDefs("scp_placement_monitor", [0.1, 14.5], true)}`;
       },
     },
   ],

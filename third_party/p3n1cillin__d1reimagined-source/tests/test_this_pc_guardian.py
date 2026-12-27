@@ -7,7 +7,6 @@ real subcommands of linux/d1-linux.sh with a throw-away home and data folder. No
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -24,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 REPO = Path(__file__).resolve().parents[1]
 LINUX_SH = REPO / "linux" / "d1-linux.sh"
+FOLDERS = LINUX_SH.with_name("d1-folders.sh")   # d1_folder, which those lines call
 MAC_SH = REPO / "macos" / "d1-mac.sh"
 BASH = find_bash()
 
@@ -103,7 +103,7 @@ class StoreDirAndRunningTests(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("D1_")}
         self.env.update(PATH=f"{shim.as_posix()}{os.pathsep}{os.environ['PATH']}", HOME=self.home.as_posix(), D1_SRC=REPO.as_posix(),
                         D1_DATA=self.data.as_posix(), XDG_CONFIG_HOME=(t / "cfg").as_posix())
-        self.default = f"{self.home.as_posix()}/.d1reimagined/player-store"
+        self.default = f"{self.home.as_posix()}/.project-tiger/player-store"
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -115,9 +115,9 @@ class StoreDirAndRunningTests(unittest.TestCase):
         for session in ("orbit", "mission1"):
             r = self.sh("store-dir", session)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertTrue(r.stdout.strip().endswith("/.d1reimagined/player-store"), r.stdout)
+            self.assertTrue(r.stdout.strip().endswith("/.project-tiger/player-store"), r.stdout)
         # a session's profile that unsets the folder (the Orbit tile's does) is not overridden by the environment of the launcher
-        self.assertTrue(self.sh("store-dir", "orbit", D1_STORE_DIR="/x/env-store").stdout.strip().endswith("/.d1reimagined/player-store"))
+        self.assertTrue(self.sh("store-dir", "orbit", D1_STORE_DIR="/x/env-store").stdout.strip().endswith("/.project-tiger/player-store"))
         self.assertEqual(self.sh("store-dir", "mission1", D1_STORE_DIR="/x/env-store").stdout.strip(), "/x/env-store")
 
     def test_a_profile_that_sets_its_own_folder_wins_over_the_environment(self):
@@ -127,18 +127,25 @@ class StoreDirAndRunningTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), f"{self.data.as_posix()}/staging/player-store-own")
 
-    def test_running_sees_the_servers_ports(self):
-        self.assertEqual(self.sh("running").returncode, 1)
-        s = socket.socket()
-        try:
-            try:
-                s.bind(("127.0.0.1", 4110))
-            except OSError:
-                self.skipTest("port 4110 is in use here")
-            s.listen(1)
-            self.assertEqual(self.sh("running").returncode, 0)
-        finally:
-            s.close()
+    def test_the_item_manager_is_left_to_find_the_guardian_of_the_session_that_runs(self):
+        # Naming a folder at its start tied it to This PC's Guardian; a Test server session on This PC started later has its own.
+        (self.home / ".project-tiger" / "player-store").mkdir(parents=True)
+        for script in (LINUX_SH, MAC_SH):
+            r = subprocess.run([BASH, str(script), "items-env"], capture_output=True, text=True, env=self.env, stdin=subprocess.DEVNULL, timeout=60)
+            self.assertEqual(r.returncode, 0, (script.name, r.stderr))
+            self.assertIn(f"D1_STAGING={self.data.as_posix()}/runs\n", r.stdout)
+            self.assertNotIn("D1_STORE_DIR", r.stdout, script.name)
+
+    def test_running_counts_our_servers_not_whoever_holds_a_port(self):
+        text = LINUX_SH.read_text(encoding="utf-8")
+        start = text.index("cmd_running() {")
+        fn = text[start:text.index("\n}\n", start) + 3]
+        proc = Path(self.tmp.name) / "proc"
+        (proc / "41").mkdir(parents=True)
+        script = "set -euo pipefail\nPIDFILE=/nonexistent\n" + fn.replace("/proc/", proc.as_posix() + "/") + "cmd_running\n"
+        for name, code in (("some-proxy", 1), ("d1-responder", 0), ("shadnet-server", 0), ("d1-activity-hos", 0)):
+            (proc / "41" / "comm").write_text(name + "\n", encoding="ascii", newline="\n")
+            self.assertEqual(subprocess.run([BASH, "-c", script], timeout=30).returncode, code, name)
 
 
 class StartOverTests(unittest.TestCase):
@@ -227,10 +234,10 @@ class StartOverTests(unittest.TestCase):
         self.assertIn(f'"{said}"', (ROOT / "tools" / "launcher" / "src" / "destiny_main.cpp").read_text(encoding="utf-8"))
 
     def test_the_kept_folder_is_named_from_the_home_folder_on_every_system(self):
-        for kind, home, inside, outside in ((PurePosixPath, "/h/player", "/h/player/.d1reimagined/player-store.1", "/mnt/x/player-store.1"),
-                                            (PureWindowsPath, r"C:\h\player", r"C:\h\player\.d1reimagined\player-store.1", r"D:\x\player-store.1")):
+        for kind, home, inside, outside in ((PurePosixPath, "/h/player", "/h/player/.project-tiger/player-store.1", "/mnt/x/player-store.1"),
+                                            (PureWindowsPath, r"C:\h\player", r"C:\h\player\.project-tiger\player-store.1", r"D:\x\player-store.1")):
             with mock.patch.object(L.Path, "home", return_value=kind(home)):
-                self.assertIn(" ~/.d1reimagined/player-store.1. ", L.start_over_done(kind(inside)))
+                self.assertIn(" ~/.project-tiger/player-store.1. ", L.start_over_done(kind(inside)))
                 self.assertIn(f" {outside}. ", L.start_over_done(kind(outside)))
                 self.assertIn(f" {home}2", L.start_over_done(kind(home + "2") / "s"))          # a name that only begins like it is not inside
 
@@ -249,9 +256,9 @@ class StoreDirTests(unittest.TestCase):
             env = {"PATH": os.environ["PATH"], "HOME": tmp, "D1_SRC": str(ROOT), "D1_GAME": tmp}
             for script in ("linux/d1-linux.sh", "macos/d1-mac.sh"):
                 r = subprocess.run([find_bash(), str(ROOT / script), "store-dir", "orbit"], capture_output=True, text=True, timeout=60, env=env)
-                self.assertEqual((r.returncode, r.stdout.strip()), (0, f"{tmp}/.d1reimagined/player-store"), (script, r.stderr))
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, f"{tmp}/.project-tiger/player-store"), (script, r.stderr))
                 r = subprocess.run([find_bash(), str(ROOT / script), "store-dir", "orbit"], capture_output=True, text=True, timeout=60, env={**env, "D1_STORE_SUFFIX": "-test"})
-                self.assertEqual(r.stdout.strip(), f"{tmp}/.d1reimagined/player-store-test", script)
+                self.assertEqual(r.stdout.strip(), f"{tmp}/.project-tiger/player-store-test", script)
             out = Path(tmp) / "profile"
             subprocess.run([sys.executable, "-I", str(ROOT / "macos" / "d1-profile.py"), str(ROOT / "tools/launcher/session-base.env"), str(out), f"REPO={ROOT}", "FIXTURES=/f",
                             f"PROFILES={ROOT}/ps4/profiles", "RUN=/r", "BIN=/b", "STAGING=/s", "ROOT=/x", "TOOLS=/t", "WORKSPACE=/w"], check=True, capture_output=True, timeout=60)
@@ -288,9 +295,9 @@ class TestServerStoreTests(unittest.TestCase):
             run = text[text.index("\ncmd_run() {"):]
             self.assertLess(run.index('done < "$out/profile/server.env"'), run.index(line), script.name)      # after the profile, which unsets D1_STORE_DIR
             self.assertLess(run.index(line), run.index("/d1-responder\" --bind"), script.name)               # before the servers start
-            for before, want in (("", "/h/.d1reimagined/player-store"), ("D1_STORE_DIR=/other/store", "/other/store")):
+            for before, want in (("", "/h/.project-tiger/player-store"), ("D1_STORE_DIR=/other/store", "/other/store")):
                 for suffix in ("", "-test"):
-                    code = f'set -euo pipefail\nHOME=/h\n{before}\nD1_STORE_SUFFIX="{suffix}"\n{line}\nprintf "%s" "${{D1_STORE_DIR:-unset}}"\n'
+                    code = f'set -euo pipefail\n. "{FOLDERS.as_posix()}"\nHOME=/h\n{before}\nD1_STORE_SUFFIX="{suffix}"\n{line}\nprintf "%s" "${{D1_STORE_DIR:-unset}}"\n'
                     r = subprocess.run([find_bash(), "-c", code], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
                     self.assertEqual((r.returncode, r.stdout), (0, want + suffix if suffix else (want if before else "unset")), (script.name, r.stderr))
 

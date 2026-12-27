@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { READY, build } from "../strike-gen/build.mjs";
+import { spent } from "../strike-gen/carry.mjs";
 
 export const W = "act_cosmo_m6_rasputin";
 const HALL = "enc_rasputin_m6_hall";
@@ -8,8 +9,26 @@ const BOSS = "enc_rasputin_m6";
 // No name was found for the two road bundles: each is a file named for its group id (ours).
 const TANK = "bundle_51f665ba";
 const ROAD = "bundle_6071a5f0";
+const BUNKER = "bundle_bc9a36c7"; // the bunker door's own bundle (slice set 144), no name found either
 const S48 = "0x6AA103C6"; // the region hash of slice set 48, a public slice whose name was not found
 const S144 = "0xB909C7B2"; // the region hash of slice set 144, a public slice whose name was not found
+
+// The boss fight's squads, in the order one recording of the original places them.
+const THRALL = ["sq_minions_init_thrall", "sq_minions_init_thrall_1", "sq_minions_init_thrall_2", "sq_minions_init_thrall_4"];
+const minions = (names) => names.split(" ").map((n) => `sq_minions_${n}`);
+const WAVE1 = minions("wizard3 a3 b3 c3 d3 a3_1 c3_1");
+const WAVE2 = minions("wizard2 wizard4 a2 a4 b2 b4 c2 c4 d2 d4 a2_1 a4_1 c2_1 c4_1");
+const OGRE_ADDS = [0, 1, 2, 3, 4, 5, 6].map((n) => `sq_ogre_minions_r${n}`);
+// Each squad's task in the bundle's two AI objectives: the FNV-1 of the task's name is omnigul, omnigul_watch, minions, ogre and
+// right (name match, ours).
+const orders = (n) => {
+  if (n === "sq_omnigul") return ["obj_rasputin_m6", "0x12D2AD5E"];
+  if (n === "sq_omnigul_watch") return ["obj_rasputin_m6", "0x43AB5FF2"];
+  if (n.startsWith("sq_minions_")) return ["obj_rasputin_m6", "0xDC2B158A"];
+  if (n === "sq_boss") return ["obj_rasputin_ogre", "0xCE573CC0"];
+  if (n.startsWith("sq_ogre_minions_")) return ["obj_rasputin_ogre", "0xE816F049"];
+  return null;
+};
 
 export const spec = {
   world: W,
@@ -41,7 +60,7 @@ sp_objective_goto.finish()`,
       comment: `the way to the hall. One objective (goto the terminal: a volume with its own trigger, active in slice 144 and then 136, capture). The two hall troopers (the hall bundle's sq_hall_trooper_a and sq_hall_trooper_b) are the squads one run of the live capture serves; they are placed as the objective starts (ours; whether they must die is not observed). The phase's own hive volume and trigger (pt_hive) are declared; the nav point and the rest of the hall bundle (knights, thralls, the control room squads, the core door) are not written.`,
       objectives: ["sp_objective_goto_terminal"],
       trigs: ["pt_hive"],
-      encs: [HALL],
+      encs: [HALL, BUNKER],
       body: `sp_objective_goto_terminal.announce()
 ${HALL}.place_hall()
 sleep_until(sp_objective_goto_terminal.reached())
@@ -51,7 +70,7 @@ sp_objective_goto_terminal.finish()`,
       name: "phase_rasputin_boss",
       region: "rasputin",
       short: "kill the boss",
-      comment: `the boss. One objective, kill (no trigger rows; sparse frames in the capture, which shows slice 136 for it). The boss is the two wizards one run of the live capture serves (squads sq_omnigul and sq_omnigul_watch of the boss bundle): the objective is done once both are dead (ours; what else counts is not observed). The invulnerability hop-on and filter (ho_invulnerable, of_omnigul_invulnerable), the minion waves and the enforcers are not written.`,
+      comment: `the boss. One objective, kill (no trigger rows; sparse frames in the capture, which shows slice 136 for it). The fight is in the boss bundle, as one recording of the original has it: Omnigul shows herself and leaves, watches from above where she cannot be hurt, two waves of Hive come, then the Ultra Ogre (sq_boss) is the boss and the objective is done once he is dead. Neither of her squads is waited on.`,
       objectives: ["sp_objective_kill"],
       decls: [["location", "rasputin"]],
       encs: [BOSS],
@@ -82,19 +101,54 @@ set_activity_complete()`,
     },
     {
       bundle: BOSS,
-      header: `The boss: the bundle ${BOSS} (slice set 136). Written: the boss, which is the two wizards one run of the live capture serves (sq_omnigul, member __wizard, and sq_omnigul_watch). Not written: the minion waves (sq_minions_*, sq_ogre_minions_*), the enforcers (sq_rasputin_enforcer01 and 02), the spawn objects, the invulnerability hop-on and filter (ho_invulnerable, of_omnigul_invulnerable), the laugh and announce sequences and the vestige prefab: one run of the live capture does not serve them, and when the boss is hurt or the minions come is not in the rows.`,
+      orders,
+      header: `The boss: the bundle ${BOSS} (slice set 136). Written, in the order one recording of the original has it: Omnigul (sq_omnigul) with the first thrall; she leaves; she comes back higher up (sq_omnigul_watch) in the filter of_omnigul_invulnerable with the hop-on ho_invulnerable on; two waves of minions; the Ultra Ogre (sq_boss) with sq_ogre_minions_r0 to r6; his death ends the fight, and she and what is left go. Ours: she leaves at half health (0.5) or 12 s after her placement, the pauses between the steps (rounded from that one recording), the filter being set before she is placed (the recording has it about 5 s after), the next wave coming after 180 s at most if one cannot be finished, the tasks (name match) and what is killed at the end. No clock ends the fight. Not written: the squads the recording does not place (sq_minions_init_thrall_3 and _5, the waves' wizard0, 1 and 5 and their a0, a1, a5 sets, sq_ogre_minions_l0 to l6, the enforcers sq_rasputin_enforcer01 and 02), the spawn objects, the laugh and announce sequences and the vestige prefab.`,
       body(e) {
         e.bools.push("boss_done = false");
         e.member("sq_omnigul__wizard");
+        e.decl("object_filter", "of_omnigul_invulnerable");
+        e.decl("hop_on", "ho_invulnerable");
+        const leave = "sq_omnigul__wizard.get_health_fraction() <= 0.5";
+        const adds = [...THRALL, ...WAVE1, ...WAVE2, ...OGRE_ADDS];
         return `def begin_boss():
     sc_boss.wake()
 
 script sc_boss():
-    ${e.F("sq_omnigul", "sq_omnigul_watch")}
+    ${e.P("sq_omnigul")}
+    # she leaves at half health or 12 s after her placement, whichever comes first (ours); killed first, the fight goes on the same
+    sleep_until_timeout(${leave}, 7)
+    ${e.P(...THRALL)}
+    sleep_until_timeout(${leave}, 5)
+    sq_omnigul.remove()
+    sleep(6)  # ours
+    of_omnigul_invulnerable.clear()
+    of_omnigul_invulnerable.add(sq_omnigul_watch)
+    ho_invulnerable.set_filter(of_omnigul_invulnerable)
+    ${e.P("sq_omnigul_watch")}
+    sleep(13)  # ours
+    ${e.P(...WAVE1)}
+    sleep_until(${spent(e.D(...WAVE1))})  # ours: the next wave comes once this one is down, or idle
+    ${e.P(...WAVE2)}
+    sleep_until(${spent(e.D(...WAVE2))})  # ours: the same
+    ${e.P("sq_boss")}
+${OGRE_ADDS.map((n, i) => `    sleep(${i ? 3 : 9})  # ours\n    ${e.P(n)}`).join("\n")}
+    sleep_until(${e.D("sq_boss")})
+    ho_invulnerable.clear_filter()
+    sq_omnigul_watch.remove()
+    for sq in ${e.list(adds)}:
+        sq.kill()
     boss_done = true
 
 def boss_cleared():
     return boss_done`;
+      },
+    },
+    {
+      bundle: BUNKER,
+      id: 0xbc9a36c7,
+      header: `The bunker door: the bundle 0xbc9a36c7 (slice set 144; no name found for it). Written: the door (o_door), shut until phase_rasputin_intro and opened as that phase's objective starts. One run of the live capture moves it to 1 as the phase begins. Not written: the bundle's door placement (sp_placement_door).`,
+      body() {
+        return "";
       },
     },
     {

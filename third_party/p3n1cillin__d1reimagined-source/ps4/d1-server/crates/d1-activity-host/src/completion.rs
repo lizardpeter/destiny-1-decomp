@@ -106,6 +106,36 @@ impl CompletionBody {
     }
 }
 
+/// The body of a public event's and a bounty's or patrol mission's incidents (body selector 14): 80 bytes, 399 bits on 56578.
+///
+/// How it was found: the client asks two tables what reads an incident's body, by selector. The shared one (56578 `0x190aaf0`)
+/// has only its default at 14; the game's own (`0x1939000`, asked first, by `0x5398d0`) has `0x26b9190` there, the object
+/// `0x53a6ad` makes a `c_public_event_incident_metadata_interface`. Its schema cell (`0x191b028`) is the one paired with the name
+/// hash `0xfcadd66d` (`0x1932040`), which descriptor `0x8080048C` carries. It reads a name at `+0x18`, two whole numbers at
+/// `+0x1C` and `+0x20` and a player at `+0x28` (`0x253d80`).
+pub const EVENT_BODY_TAG: u32 = 0x8080_048C;
+pub const EVENT_BODY_SIZE: usize = 0x50;
+
+/// `bounty_complete`, and beside it the incident of the kind of mission done: capture (one recorded patrol, build 51539) by the
+/// name-hash join. Seen: enemies killed 2840, a survey 842, a VIP 2351, the things
+/// enemies drop 67, a race 2288, the Taken 3409, the hidden one 858. A scan's, 3894, is read from its place among those in the client's list of lines.
+pub const PATROL_DONE_CHAINS: [[u32; 2]; 8] = [[462, 2840], [462, 842], [462, 2351], [462, 67], [462, 3894], [462, 2288], [462, 3409], [462, 858]];
+
+/// An event body about `player`, said by the activity host `host`. The name and the two numbers are what an event or a bounty
+/// fills in, open for a patrol mission: none, 0 and 0 (stand-ins). The player's record is filled as [`CompletionBody`]'s is.
+pub fn event_body(word: u32, host: u64, player: u64) -> Vec<u8> {
+    let mut b = vec![0u8; EVENT_BODY_SIZE];
+    b[..4].copy_from_slice(&word.to_le_bytes());
+    b[8] = 2; // id kind 2: an activity host
+    b[0x10..0x18].copy_from_slice(&host.to_le_bytes());
+    b[0x18..0x1C].copy_from_slice(&0x811C_9DC5u32.to_le_bytes());
+    b[0x28..0x30].copy_from_slice(&player.to_le_bytes());
+    b[0x38..0x40].copy_from_slice(&host.to_le_bytes());
+    b[0x49] = 3;
+    b[0x4A] = 1;
+    b
+}
+
 /// The udt 18 struct image: the chain and one encoded body (`bits` long).
 pub fn envelope(incidents: &[u32], body: &[u8], bits: u32) -> Result<Vec<u8>, String> {
     let len = (bits as usize).div_ceil(8);
@@ -166,6 +196,24 @@ mod tests {
         assert_eq!(chain(EndKind::Gameplay), [965, 3235, 2937, 2009, 614]);
         assert!(envelope(&[], &[], 0).is_err());
         assert!(envelope(&[965], &[0; 600], 4800).is_err());
+    }
+
+    /// The event body is the head the host's other incidents have, a name, two numbers and the player: 399 bits (needs the eboot).
+    #[test]
+    fn an_event_body_is_399_bits_through_the_clients_codec() {
+        let image = event_body(7, 0xD1A0_0000_0000_0002, 0x0102_0304_0506_0708);
+        assert_eq!((image.len(), image[8], image[0x10..0x18] == image[0x38..0x40]), (EVENT_BODY_SIZE, 2, true));
+        assert!(PATROL_DONE_CHAINS.iter().all(|c| c[0] == 462));
+        if std::env::var("D1_EBOOT").map_or(true, |p| !std::path::Path::new(&p).is_file()) {
+            eprintln!("SKIP: set D1_EBOOT to the owned 56578 executable");
+            return;
+        }
+        let (bits, body) = crate::codec::oracle_object(EVENT_BODY_TAG, &image).expect("encode");
+        assert_eq!((bits, body.len()), (399, 50));
+        let head = crate::script_bridge::host_incident_head(7, 0xD1A0_0000_0000_0002);
+        assert_eq!((&body[..12], body[12] >> 5), (&head[..12], head[12] >> 5));
+        let img = crate::state::incident_image(462, &body);
+        assert_eq!(crate::state::incident_sender(&img), Some(0xD1A0_0000_0000_0002u64.to_be_bytes()));
     }
 
     /// The body round-trips through the client's own codec in 725 bits (needs the eboot).

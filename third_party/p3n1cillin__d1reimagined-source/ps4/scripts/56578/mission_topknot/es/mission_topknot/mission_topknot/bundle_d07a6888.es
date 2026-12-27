@@ -10,12 +10,13 @@
 # stage's first minion). Which turret squads the first stage's turrets are is read from the names
 # (the first two minions'): open. Not written: the other minions, anchors and nodes, the blight
 # spawners, the veil, the Dead King's camouflage and teleport destinations, the intro prefab, the
-# hop-ons and filters, the inner door device, the monitor, the kickoff trigger and the objectives:
-# one run of the live capture does not show them change and what places them is not in the rows.
+# hop-ons and filters, the monitor, the kickoff trigger and the objectives: one run of the live
+# capture does not show them change and what places them is not in the rows.
 
 @activity_bundle(0xd07a6888)
 bool opening_done = false
 bool closing_done = false
+device orb_inner_door_device
 squad stage1_minion1_squad
 squad stage1_minion2_squad
 squad stage1_minion1_turret_squad
@@ -136,6 +137,123 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_topknot: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending():
+            if idle_after([stage1_minion1_squad, stage1_minion2_squad, stage1_minion1_turret_squad, stage1_minion2_turret_squad, stage1_anchor1_squad, stage2_minion1_squad, stage2_anchor1_squad, stage3_minion1_squad, stage3_minion2_squad, stage3_anchor1_squad, stage4_minion1_node5_squad, stage4_minion1_node3_squad, stage4_minion1_node2_squad, deadking_squad], []) > 0:
+                cw_0.give_up("stage1_minion1_squad", stage1_minion1_squad, true)
+                cw_1.give_up("stage1_minion2_squad", stage1_minion2_squad, true)
+                cw_2.give_up("stage1_minion1_turret_squad", stage1_minion1_turret_squad, true)
+                cw_3.give_up("stage1_minion2_turret_squad", stage1_minion2_turret_squad, true)
+                cw_4.give_up("stage1_anchor1_squad", stage1_anchor1_squad, true)
+                cw_5.give_up("stage2_minion1_squad", stage2_minion1_squad, true)
+                cw_6.give_up("stage2_anchor1_squad", stage2_anchor1_squad, true)
+                cw_7.give_up("stage3_minion1_squad", stage3_minion1_squad, true)
+                cw_8.give_up("stage3_minion2_squad", stage3_minion2_squad, true)
+                cw_9.give_up("stage3_anchor1_squad", stage3_anchor1_squad, true)
+                cw_10.give_up("stage4_minion1_node5_squad", stage4_minion1_node5_squad, true)
+                cw_11.give_up("stage4_minion1_node3_squad", stage4_minion1_node3_squad, true)
+                cw_12.give_up("stage4_minion1_node2_squad", stage4_minion1_node2_squad, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == stage1_minion1_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage1_minion2_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage1_minion1_turret_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage1_minion2_turret_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage1_anchor1_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage2_minion1_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage2_anchor1_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage3_minion1_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage3_minion2_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage3_anchor1_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage4_minion1_node5_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage4_minion1_node3_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == stage4_minion1_node2_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == deadking_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == stage1_minion1_squad:
+        return cw_0.still_for()
+    if sq == stage1_minion2_squad:
+        return cw_1.still_for()
+    if sq == stage1_minion1_turret_squad:
+        return cw_2.still_for()
+    if sq == stage1_minion2_turret_squad:
+        return cw_3.still_for()
+    if sq == stage1_anchor1_squad:
+        return cw_4.still_for()
+    if sq == stage2_minion1_squad:
+        return cw_5.still_for()
+    if sq == stage2_anchor1_squad:
+        return cw_6.still_for()
+    if sq == stage3_minion1_squad:
+        return cw_7.still_for()
+    if sq == stage3_minion2_squad:
+        return cw_8.still_for()
+    if sq == stage3_anchor1_squad:
+        return cw_9.still_for()
+    if sq == stage4_minion1_node5_squad:
+        return cw_10.still_for()
+    if sq == stage4_minion1_node3_squad:
+        return cw_11.still_for()
+    if sq == stage4_minion1_node2_squad:
+        return cw_12.still_for()
+    if sq == deadking_squad:
+        return cw_13.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -185,6 +303,9 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+def open_inner_door():
+    orb_inner_door_device.set_device_position(1)
+
 def begin_opening():
     sc_opening.wake()
 
@@ -222,3 +343,11 @@ script sc_closing():
 
 def closing_cleared():
     return closing_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return stage1_minion1_squad.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return stage1_minion1_squad.area_passed()

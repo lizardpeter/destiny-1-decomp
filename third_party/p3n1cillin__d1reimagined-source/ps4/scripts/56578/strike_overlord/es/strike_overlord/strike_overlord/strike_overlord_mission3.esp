@@ -8,7 +8,9 @@
 # is down. sv_spawn_override_hold_tank is a volume with no use here.
 
 strike_overlord_objective pf_destroy_tank
+nav_point _nav_point
 encounter_handle enc_hold_overlord
+encounter_handle enc_doors_overlord
 trigger_volume tv_tank
 player_trigger pt_tank bind(tv_tank)
 
@@ -17,9 +19,13 @@ script init(): pass
 script complete(): pass
 
 script main():
+    enc_doors_overlord.open_bay()
     pf_destroy_tank.announce()
+    pf_destroy_tank._player_objective.nav_point_activate(_nav_point)  # waypoint: the live capture's
     pt_tank.reset()
     sleep_until(pt_tank.is_triggered())
     enc_hold_overlord.begin_tank()
     sleep_until(enc_hold_overlord.tank_dead())
+    enc_hold_overlord.close_vents()
+    pf_destroy_tank._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_destroy_tank.finish()

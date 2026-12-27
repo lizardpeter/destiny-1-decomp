@@ -16,6 +16,9 @@
 act_moon_m3_lowercitadel_goto_area_nav pf_objective_goto
 location lowercitadel
 encounter_handle enc_wisdom_amb1
+encounter_handle enc_strength_m3
+encounter_handle bundle_43f9e8c3
+encounter_handle bundle_e2388efa  # recorded sequences
 
 script init(): pass
 
@@ -25,10 +28,20 @@ def user_import():
     pf_objective_goto.bind_area(lowercitadel)
 
 script main():
+    bundle_43f9e8c3.open_recorded_1()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     enc_wisdom_amb1.begin_hall()
     sleep(2)
     pf_objective_goto.announce()
-    sleep_until(pf_objective_goto.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_objective_goto.reached() or enc_strength_m3.entered())
     pf_objective_goto.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_goto.seq_is_up())
+    sleep(1)
+    bundle_e2388efa.seq_d_o1_s01.cue_start()
+# end of recorded sequences

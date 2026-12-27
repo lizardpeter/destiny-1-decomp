@@ -21,13 +21,13 @@
 # for it), so nothing is lowered and every squad is placed and appears at its own spawn points.
 # The auto door (o_auto_door02) is created open (device position 1) and the two satellite objects
 # at 0 as the mission starts (the values are the reference's, the place of the door ours); the
-# satellites go to 1 (3 s apart) once the terminal is made and the o2 console to 0.28 once used;
-# the console's and terminal's flicker is not written. Not written, since neither the rows nor the
-# reference notes say what places them: the other thrall elements (thrall[2] to [4]),
-# sq_hive_assault_thrall_first3, the other troopers and heavies (02c, 03d, heavy01b, 02b, 03b),
-# the sq_t2_* squads, the sniper squad (sq_fallen_sniper01), corridor01c2, the other spawn and
-# pressure monitors (pm_spawn_guards01, pm_hive_anchors_*), the action points, the kill volume and
-# the squad groups (trigger firing is never on the wire).
+# satellites go to 1 (3 s apart) once the terminal is made and the o2 console to 0.28 once used
+# and to 1 once the assault is down; the console's and terminal's flicker is not written. Not
+# written, since neither the rows nor the reference notes say what places them: the other thrall
+# elements (thrall[2] to [4]), sq_hive_assault_thrall_first3, the other troopers and heavies (02c,
+# 03d, heavy01b, 02b, 03b), the sq_t2_* squads, the sniper squad (sq_fallen_sniper01),
+# corridor01c2, the other spawn and pressure monitors (pm_spawn_guards01, pm_hive_anchors_*), the
+# action points, the kill volume and the squad groups (trigger firing is never on the wire).
 
 @activity_bundle("enc_dome_c_m4")
 object o_auto_door02
@@ -164,6 +164,92 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_cosmo_m4_dome_c: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending():
+            if idle_after([sq_fallen_flank01, sq_hive_assault_thrall_first2, sq_hive_assault_trooper02a, sq_hive_assault_trooper02b, sq_hive_assault_trooper03a, sq_hive_assault_trooper03b, sq_hive_assault_trooper03c, sq_hive_assault_heavy03a], []) > 0:
+                cw_0.give_up("sq_fallen_flank01", sq_fallen_flank01, false)
+                cw_1.give_up("sq_hive_assault_thrall_first2", sq_hive_assault_thrall_first2, true)
+                cw_2.give_up("sq_hive_assault_trooper02a", sq_hive_assault_trooper02a, true)
+                cw_3.give_up("sq_hive_assault_trooper02b", sq_hive_assault_trooper02b, true)
+                cw_4.give_up("sq_hive_assault_trooper03a", sq_hive_assault_trooper03a, true)
+                cw_5.give_up("sq_hive_assault_trooper03b", sq_hive_assault_trooper03b, true)
+                cw_6.give_up("sq_hive_assault_trooper03c", sq_hive_assault_trooper03c, true)
+                cw_7.give_up("sq_hive_assault_heavy03a", sq_hive_assault_heavy03a, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_hive_assault_thrall_first2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_assault_trooper02a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_assault_trooper02b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_assault_trooper03a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_assault_trooper03b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_assault_trooper03c:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_assault_heavy03a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_fallen_flank01:
+        return cw_0.still_for()
+    if sq == sq_hive_assault_thrall_first2:
+        return cw_1.still_for()
+    if sq == sq_hive_assault_trooper02a:
+        return cw_2.still_for()
+    if sq == sq_hive_assault_trooper02b:
+        return cw_3.still_for()
+    if sq == sq_hive_assault_trooper03a:
+        return cw_4.still_for()
+    if sq == sq_hive_assault_trooper03b:
+        return cw_5.still_for()
+    if sq == sq_hive_assault_trooper03c:
+        return cw_6.still_for()
+    if sq == sq_hive_assault_heavy03a:
+        return cw_7.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -222,9 +308,9 @@ def open_auto_door():
     for satellite in [o_hei_satellite_event_a01, o_hei_satellite_event_a02]:
         satellite.create()
         satellite.set_device_position(0)
-    for sq in [sq_fallen_corridor01a, sq_fallen_corridor01b, sq_fallen_corridor01c1, sq_fallen_corridor01c2, sq_fallen_corridor01d, sq_fallen_corridor02a, sq_fallen_corridor02b, sq_fallen_landing01, sq_fallen_flank01, sq_fallen_raised01, sq_fallen_controlentrance01, sq_fallen_controlentrance_shanks, sq_fallen_controlentrance_guards, sq_fallen_ctrlambush01, sq_fallen_ctrlambush02, sq_fallen_ctrlambush03]:
+    for sq in [sq_fallen_corridor01a, sq_fallen_corridor01b, sq_fallen_corridor01c1, sq_fallen_corridor01d, sq_fallen_corridor02a, sq_fallen_corridor02b, sq_fallen_landing01, sq_fallen_flank01, sq_fallen_raised01, sq_fallen_controlentrance01, sq_fallen_controlentrance_shanks, sq_fallen_controlentrance_guards, sq_fallen_ctrlambush01, sq_fallen_ctrlambush02, sq_fallen_ctrlambush03]:
         sq.set_objective(obj_dome_c_m4_fallen)
-    for sq in [sq_hive_assault_thrall[0], sq_hive_assault_thrall[1], sq_hive_assault_thrall_first1, sq_hive_assault_thrall_first2, sq_hive_assault_thrall_first3, sq_hive_assault_trooper02a, sq_hive_assault_trooper02b, sq_hive_assault_trooper02c, sq_hive_assault_trooper03a, sq_hive_assault_trooper03b, sq_hive_assault_trooper03c, sq_hive_assault_trooper03d, sq_hive_assault_heavy01a, sq_hive_assault_heavy01b, sq_hive_assault_heavy02a, sq_hive_assault_heavy02b, sq_hive_assault_heavy03a, sq_hive_assault_heavy03b]:
+    for sq in [sq_hive_assault_thrall[0], sq_hive_assault_thrall[1], sq_hive_assault_thrall_first1, sq_hive_assault_thrall_first2, sq_hive_assault_trooper02a, sq_hive_assault_trooper02b, sq_hive_assault_trooper03a, sq_hive_assault_trooper03b, sq_hive_assault_trooper03c, sq_hive_assault_heavy01a, sq_hive_assault_heavy02a, sq_hive_assault_heavy03a]:
         sq.set_objective(obj_dome_c_m4_hive)
     sq_fallen_corridor01a.set_task("0x3063824D")
     sq_fallen_corridor01b.set_task("0x2B7C851A")
@@ -345,6 +431,10 @@ def begin_console():
 script sc_o2_console_state():
     sleep_until(obj_placement_m4_o2.used())  # ours: the console shows its state once a player has used it
     obj_placement_m4_o2._object.set_device_position(0.28)
+
+# the Ghost's scan ends once the assault is down: recordings of the original hold the part position through it
+def end_console():
+    obj_placement_m4_o2._object.set_device_position(1)
 
 def begin_assault():
     o_terminal_invis_device.create()

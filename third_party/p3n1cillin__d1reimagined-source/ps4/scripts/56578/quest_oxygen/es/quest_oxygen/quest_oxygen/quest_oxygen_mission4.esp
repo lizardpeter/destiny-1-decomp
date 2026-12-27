@@ -8,6 +8,7 @@
 # not scripted.
 
 quest_oxygen_objective oxygen_main_gatehouse_objective
+nav_point ap
 encounter_handle bundle_844f6b71
 
 script init(): pass
@@ -17,8 +18,10 @@ script complete():
 
 script main():
     oxygen_main_gatehouse_objective.announce()
+    oxygen_main_gatehouse_objective._player_objective.nav_point_activate(ap)  # waypoint: the live capture's
     bundle_844f6b71.begin_attack()
     sleep_until(bundle_844f6b71.attack_cleared())
+    oxygen_main_gatehouse_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     oxygen_main_gatehouse_objective.finish()
     sleep(3)  # ours, as in other quests
     set_activity_complete()

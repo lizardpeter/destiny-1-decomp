@@ -19,7 +19,10 @@
 //!   Strange Coins and the other stackables at the values the list states, through the wallet and
 //!   weekly caps; Experience as character XP (to the store's character-level progression) and to
 //!   the equipped grids; the rest (reputation and display-only lines) returned in
-//!   [`RewardGrant::for_progression`] for stream C;
+//!   [`RewardGrant::for_progression`] ([`super::remote::execute`] adds the reputations
+//!   [`reputation_of`] names);
+//! - the items the list names as themselves (Armor Core, Etheric Light, ...), once a week per
+//!   character and activity (`loot.weekly_items`);
 //! - a `(Weekly Bonus Remaining: N)` marker in the list limits those rewards to N a week
 //!   (`loot.weekly_bonus`), and with it a Treasure of Ages line is paid as the item itself;
 //! - with [`ActivityOutcome::community_page`], the community guide's Legendary Mark grants and
@@ -48,6 +51,16 @@ pub const LOW_LEVEL_MAX: u32 = 15;
 pub const EXPERIENCE: u32 = 3_006_793_116;
 /// Treasure of Ages: a reward line that names the stackable item itself, not a display stand-in.
 pub const TREASURE_OF_AGES: u32 = 2_807_593_482;
+/// The reward display item "House of Judgment" and its progression (`r1_s3_factions_fallen`, the
+/// vendor's in the manifest).
+const HOUSE_OF_JUDGMENT: (u32, u32) = (2_759_745_988, 3_641_985_238);
+
+/// The progression a reputation line of a reward list adds to, by its identifier.
+pub fn reputation_of(display: u32) -> Option<&'static str> {
+    let (shown, progression) = HOUSE_OF_JUDGMENT;
+    (display == shown).then(|| tables().progressions.get(&progression).map(|p| p.identifier.as_str()))?
+}
+
 /// The `character_level` progression.
 pub const CHARACTER_LEVEL: u32 = 1_716_568_313;
 
@@ -163,6 +176,15 @@ pub fn grant_activity_rewards(store: &mut dyn RewardStore, character: CharacterI
         .map(|p| t.mark_limits.iter().filter(|m| m.activity == p).collect())
         .unwrap_or_default();
 
+    // #1887: a list that names the item itself has no weekly marker, and paid on every clear it
+    // would over-pay.
+    // Once a week is our choice, not the game's data: most of its other repeat limits are
+    // weekly (the '(Weekly Bonus Remaining: N)' markers, the raid loot lockouts); some Mark limits are daily.
+    // The week is used by any item placed: one that found its stack full then is not paid later that week.
+    let items_key = format!("activity.{activity_hash}.items");
+    let items_open = store.counter(Owner::Character(character), &items_key, Period::Weekly) == 0;
+    let mut items_paid = false;
+
     for (display, value) in &activity.rewards {
         if t.weekly_bonus.contains_key(display) {
             continue;
@@ -196,8 +218,25 @@ pub fn grant_activity_rewards(store: &mut dyn RewardStore, character: CharacterI
                 }
                 g.currencies.push(r);
             }
+            // Treasure of Ages is #1285's, above.
+            _ if *value > 0 && *display != TREASURE_OF_AGES && t.items.get(display).is_some_and(|d| !d.instanced) => {
+                note(&mut g.rules, "loot.weekly_items");
+                if !items_open {
+                    continue;
+                }
+                let r = currencies::grant(store, character, *display, *value, &Source::Activity);
+                for x in &r.rules {
+                    note(&mut g.rules, x);
+                }
+                items_paid |= r.granted > 0;
+                g.currencies.push(r);
+            }
             _ => g.for_progression.push((*display, *value)),
         }
+    }
+
+    if items_paid {
+        store.add_counter(Owner::Character(character), &items_key, Period::Weekly, 1);
     }
 
     for m in community {
@@ -318,6 +357,36 @@ mod tests {
         let g = grant_activity_rewards(&mut s, CHARACTER, a, &done).unwrap();
         assert_eq!(s.quantity(Owner::Account(ACCOUNT), LEGENDARY_MARKS), want.min(ph::MARKS_WEEKLY_CAP));
         assert!(g.rules.contains(&"loot.display_map"));
+    }
+
+    #[test]
+    fn listed_items_are_paid_again_after_the_weekly_reset() {
+        let mut s = store();
+        let core = 1_904_384_474; // Armor Core
+        let a = activity_with(core);
+        let done = ActivityOutcome { completed: true, seed: Some(1), ..Default::default() };
+        let mut have = Vec::new();
+        for wait in [0, 0, 7 * 86_400] {
+            s.now += wait;
+            grant_activity_rewards(&mut s, CHARACTER, a, &done).unwrap();
+            have.push(s.quantity(Owner::Character(CHARACTER), core));
+        }
+        assert_eq!(have, [1, 1, 2]);
+    }
+
+    #[test]
+    fn a_full_stack_does_not_use_up_the_week() {
+        let mut s = store();
+        let key = 614_056_762; // Skeleton Key
+        let a = activity_with(key);
+        let me = Owner::Character(CHARACTER);
+        let full = tables().items[&key].max_stack;
+        s.set_quantity(me, key, full);
+        let done = ActivityOutcome { completed: true, seed: Some(1), ..Default::default() };
+        grant_activity_rewards(&mut s, CHARACTER, a, &done).unwrap();
+        s.set_quantity(me, key, full - 1);
+        grant_activity_rewards(&mut s, CHARACTER, a, &done).unwrap();
+        assert_eq!(s.quantity(me, key), full);
     }
 
     #[test]

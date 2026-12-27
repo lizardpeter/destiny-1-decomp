@@ -54,7 +54,7 @@ const STRIKES = [
       "base_entrance_phase.kill_taken_objective",
       "base_boss_phase.kill_shade_objective",
     ],
-    bare: ["track_shade_objective", "kill_taken_objective", "kill_shade_objective"],
+    bare: ["track_shade_objective", "kill_taken_objective", "kill_shade_objective", "track_shade_objective_nav_point"],
     encounters: { bundle_d46e0aaa: 0xd46e0aaa, bundle_6bb0c6e1: 0x6bb0c6e1 },
     regions: { airfield: [0], base: [8] },
     minMembers: 10,

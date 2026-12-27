@@ -20,6 +20,7 @@ quest_bonzo_dlc01_goto_area_nav pf_goto_grotto
 location hive_shore
 encounter_handle bundle_b94fb2d7
 encounter_handle bundle_478ee338
+encounter_handle bundle_da7309d3  # recorded sequences
 
 script init(): pass
 
@@ -36,3 +37,13 @@ script main():
     bundle_478ee338.begin_ritual()
     sleep_until(pf_goto_grotto.reached())
     pf_goto_grotto.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_goto_grotto.seq_is_up())
+    bundle_da7309d3.seq_bonzo_dialog_init.cue_start()
+    bundle_da7309d3.seq_bonzo_dialog_trans_blast_refinery.cue_start()
+    bundle_da7309d3.seq_bonzo_dialog_trans_refinery_grotto.cue_start()
+    bundle_da7309d3.seq_music_intro.cue_start()
+# end of recorded sequences

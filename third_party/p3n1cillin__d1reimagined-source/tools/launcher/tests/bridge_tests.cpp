@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Unit tests for the typed WebView2 JSON bridge (d1l/ui_bridge.h).
@@ -6,6 +6,7 @@
 #include <string>
 
 #include "d1l/json.h"
+#include "d1l/bindings.h"
 #include "d1l/ui_bridge.h"
 
 namespace {
@@ -126,6 +127,7 @@ int main() {
         a = parseClientAction(R"({"type":"tools/teleport","payload":{"enabled":true}})");
         EXPECT(a.type == ActionType::TestTool && a.target == "teleport" && a.enabled);
         EXPECT(parseClientAction(R"({"type":"tools/open-items"})").target == "items");
+        EXPECT(parseClientAction(R"({"type":"tools/open-sandbox"})").target == "sandbox");
         EXPECT(parseClientAction(R"({"type":"tools/teleport"})").type == ActionType::Invalid);
         EXPECT(has(encodeInfoMessage({"", "", "", "", true}), R"("teleport":true)"));
         a = parseClientAction(R"({"type":"settings/set-language","payload":{"id":5}})");
@@ -199,7 +201,10 @@ int main() {
         for (const char* bad : {R"({"name":"ab"})", R"({"name":"Ada Two"})", R"({"name":"d1t_ABCDEFGHJKMNPQRSTVWXYZ0123456789"})", R"({"name":5})", "{}"}) {
             EXPECT(parseClientAction(std::string(R"({"type":"settings/rename-guardian","payload":)") + bad + "}").type == ActionType::Invalid);
         }
-        EXPECT(parseClientAction(R"({"type":"settings/start-over","payload":{"confirmed":true}})").type == ActionType::StartOver);
+        EXPECT(parseClientAction(R"({"type":"settings/start-over","payload":{"confirmed":true,"server":"test"}})").type == ActionType::StartOver);
+        for (const char* bad : {R"({"confirmed":true})", R"({"confirmed":true,"server":"elsewhere"})", R"({"confirmed":true,"server":1})"}) {
+            EXPECT(parseClientAction(std::string(R"({"type":"settings/start-over","payload":)") + bad + "}").type == ActionType::Invalid);
+        }
         for (const char* bad : {R"({"confirmed":false})", R"({"confirmed":1})", "{}"}) {
             EXPECT(parseClientAction(std::string(R"({"type":"settings/start-over","payload":)") + bad + "}").type == ActionType::Invalid);
         }
@@ -209,6 +214,25 @@ int main() {
         for (const char* bad : {R"({"key":5})", R"({"key":null})", "{}"}) {
             EXPECT(parseClientAction(std::string(R"({"type":"settings/save-key","payload":)") + bad + "}").type == ActionType::Invalid);
         }
+        // The Keys page: every action needs a key that can be bound.
+        std::map<std::string, std::string> binds = parseBindings("");
+        const auto saveKeys = [&] {
+            std::string list;
+            for (const auto& [id, key] : binds) list += (list.empty() ? "\"" : ",\"") + id + "\":\"" + key + "\"";
+            return parseClientAction("{\"type\":\"settings/save-keys\",\"payload\":{\"keys\":{" + list + "}}}");
+        };
+        EXPECT(parseClientAction(R"({"type":"settings/get-keys"})").type == ActionType::GetKeys);
+        binds["jump"] = "sidebuttonback";
+        EXPECT(saveKeys().type == ActionType::SaveKeys && saveKeys().keys == binds);
+        EXPECT(has(encodeKeysMessage(binds, true, false, true, ""), R"("type":"state/keys")") && has(encodeKeysMessage(binds, true, false, true, ""), R"("key":"sidebuttonback")"));
+        for (const char* bad : {"f4", "delete", "", "leftbutton"}) {
+            binds["jump"] = bad;
+            EXPECT(saveKeys().type == ActionType::Invalid && saveKeys().keys.empty());
+        }
+        EXPECT(!has(encodeKeysMessage(binds, true, false, false, ""), "leftbutton"));  // a file edited by hand: the default is shown
+        binds.erase("jump");
+        EXPECT(saveKeys().type == ActionType::Invalid);
+        EXPECT(parseClientAction(R"({"type":"settings/save-keys","payload":{"keys":"q"}})").type == ActionType::Invalid);
         ServersSnapshot sv;
         sv.servers = Servers::Local;
         sv.guardian = "Ada_1";

@@ -243,5 +243,5 @@ say "starting the relay (Ctrl-C stops it and every set)"
 export RUST_LOG=${RUST_LOG:-info}
 items_args=(); [[ -e $flags/items.on ]] && items_args=(--items-port "$items_port")
 exec "$TARGET/d1-relay" server --listen "$listen" --keys "$keys" --launch-cmd "$launch" --stop-cmd "$stop" \
-  --max-sets "$max_sets" --ready-timeout 300 --idle-stop 120 --store-root "$relaydir/store" --log-root "$relaydir/logs" \
+  --max-sets "$max_sets" --ready-timeout 300 --idle-stop 120 --store-root "$relaydir/store" --log-root "$relaydir/logs" --seat-dir "$relaydir/set-env" \
   --session-map "$relaydir/sessions" --activities "$HERE/activities.allow" "${items_args[@]}"

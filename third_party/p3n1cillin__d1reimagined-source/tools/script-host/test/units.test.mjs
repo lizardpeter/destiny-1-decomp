@@ -5,7 +5,10 @@
 // catalogue, the unanswered-native log parser.
 
 import assert from "node:assert/strict";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { IncidentTable, KNOWN_56578 } from "../src/incidents.mjs";
 import { missingNativeOf } from "../src/natives56578.mjs";
 import { scriptsDirFromEnv } from "../src/scripts.mjs";
@@ -80,5 +83,13 @@ describe("script folder per activity", () => {
     assert.equal(scriptsDirFromEnv(env, "act_b"), "base");
     assert.equal(scriptsDirFromEnv(env), "base");
     assert.equal(scriptsDirFromEnv({}, "act_a"), undefined);
+  });
+
+  it("takes a world's own folder out of the main one, for every world we have a script for", () => {
+    const main = fileURLToPath(new URL("../../../ps4/scripts/56578", import.meta.url));
+    const worlds = readdirSync(main).filter((w) => existsSync(join(main, w, "es")));
+    assert.ok(worlds.length > 90);
+    for (const w of worlds) assert.equal(scriptsDirFromEnv({ D1_SCRIPTS_DIR: main }, w), join(main, w));
+    assert.equal(scriptsDirFromEnv({ D1_SCRIPTS_DIR: main }, "no_such_world"), main);
   });
 });

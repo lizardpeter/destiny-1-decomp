@@ -12,7 +12,9 @@
 
 cosmo_portal_1_goto_nav obj_s1_phase01_m1
 cosmo_portal_1_objective obj_s1_phase01_m2
+nav_point ap_refinery_central01
 encounter_handle enc_refinery_portal1
+encounter_handle enc_blast_portal1
 trigger_volume tv_wake_trash01
 player_trigger pt_wake_trash01 bind(tv_wake_trash01)
 trigger_volume tv_wake_playfight01
@@ -29,13 +31,16 @@ script main():
     enc_refinery_portal1.raise_grid()
     obj_s1_phase01_m1.announce()
     pt_wake_trash01.reset()
-    sleep_until(pt_wake_trash01.is_triggered() or obj_s1_phase01_m1.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_wake_trash01.is_triggered() or obj_s1_phase01_m1.reached() or enc_blast_portal1.entered())
     enc_refinery_portal1.place_trash()
     pt_wake_playfight01.reset()
-    sleep_until(pt_wake_playfight01.is_triggered() or obj_s1_phase01_m1.reached())
+    sleep_until(pt_wake_playfight01.is_triggered() or obj_s1_phase01_m1.reached() or enc_blast_portal1.entered())
     enc_refinery_portal1.place_playfight()
-    sleep_until(obj_s1_phase01_m1.reached())
+    sleep_until(obj_s1_phase01_m1.reached() or enc_blast_portal1.entered())
     obj_s1_phase01_m1.finish()
     obj_s1_phase01_m2.announce()
-    sleep_until(pt_refinery_central01.is_triggered())
+    obj_s1_phase01_m2._player_objective.nav_point_activate(ap_refinery_central01)  # waypoint: the live capture's
+    sleep_until(pt_refinery_central01.is_triggered() or enc_blast_portal1.entered())
+    obj_s1_phase01_m2._player_objective.nav_point_clear()  # waypoint: the live capture's
     obj_s1_phase01_m2.finish()

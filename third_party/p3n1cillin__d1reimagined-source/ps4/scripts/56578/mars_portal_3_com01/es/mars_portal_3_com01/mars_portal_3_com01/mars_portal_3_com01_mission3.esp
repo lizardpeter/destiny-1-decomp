@@ -1,23 +1,37 @@
 # SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Phase 3, phase_uppergarden: the way to the upper garden's gate. The phase's one
-# objective (pf_objective_gate) ends in its own volume; the upper garden's first
-# squads (the Taken and Vex at the entry, the ledge, the pit, the annex and the
-# stairs) ride with the walk, as in phase 1 (ours).
-mars_portal_3_com01_goto_nav pf_objective_gate
+# Phase 3, phase_upper_uppergarden: four objectives. The kill (pf_objective_kill, with
+# an encounter binding row, _squad) is the exterior's Taken, Vex and blight; the
+# cyclops (pf_objective_cyclops) is the turret's cyclops; the Taken interior
+# (pf_objective_taken_int) is a walk to its own volume; the necromancer
+# (pf_objective_taken_necro, with a _squad) is the interior's Taken fight. The order
+# is that of the names and the flow of the upper garden's squads (ext before int).
+mars_portal_3_com01_objective_nav pf_objective_kill
+mars_portal_3_com01_objective pf_objective_cyclops
+mars_portal_3_com01_goto_nav pf_objective_taken_int
+mars_portal_3_com01_objective_nav pf_objective_taken_necro
 encounter_handle enc_uppergarden_portal3_com01
+encounter_handle enc_hypogeum_portal3_com01
 
 script init(): pass
 
 script complete(): pass
 
-# Ends at its place (ours: inferred from the objective ending in a trigger row and from a tester's
-# run, where the fight beside it was never reported cleared and the phase never ended): the place
-# trigger is armed first and the phase ends on it alone; the encounter keeps running on its own thread.
 script main():
-    pf_objective_gate.announce()
-    enc_uppergarden_portal3_com01.begin_climb()
-    # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
-    sleep_until(pf_objective_gate.reached() or enc_uppergarden_portal3_com01.climb_cleared())
-    pf_objective_gate.finish()
+    pf_objective_kill.announce()
+    enc_uppergarden_portal3_com01.begin_exterior()
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_uppergarden_portal3_com01.exterior_cleared() or enc_hypogeum_portal3_com01.passed())
+    pf_objective_kill.finish()
+    pf_objective_cyclops.announce()
+    enc_uppergarden_portal3_com01.begin_cyclops()
+    sleep_until(enc_uppergarden_portal3_com01.cyclops_dead())
+    pf_objective_cyclops.finish()
+    pf_objective_taken_int.announce()
+    sleep_until_timeout(pf_objective_taken_int.reached(), 180)  # ours: the waypoint is outside this volume
+    pf_objective_taken_int.finish()
+    pf_objective_taken_necro.announce()
+    enc_uppergarden_portal3_com01.begin_interior()
+    sleep_until(enc_uppergarden_portal3_com01.interior_cleared())
+    pf_objective_taken_necro.finish()

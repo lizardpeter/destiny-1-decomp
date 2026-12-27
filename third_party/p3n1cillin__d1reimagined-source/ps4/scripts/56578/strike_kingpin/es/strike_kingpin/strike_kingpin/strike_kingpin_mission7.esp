@@ -17,10 +17,12 @@ script complete(): pass
 
 script main():
     pf_destroy_blight.announce()
+    strike_kingpin_reactor.open_darkness()
     strike_kingpin_reactor.begin_blight()
     sleep_until(strike_kingpin_reactor.blight_cleared())
     pf_destroy_blight.finish()
     pf_kill_boss.announce()
     strike_kingpin_reactor.begin_boss()
     sleep_until(strike_kingpin_reactor.boss_dead())
+    strike_kingpin_reactor.raise_centerpiece()
     pf_kill_boss.finish()

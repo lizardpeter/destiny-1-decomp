@@ -17,19 +17,34 @@
 
 act_mars_m07_lowergarden_goto_nav sp_objective_pit
 act_mars_m07_lowergarden_objective sp_objective_kill
+nav_point np_pit
+activity_flag catacombs_activity_flag
 encounter_handle enc_catacombs_m07
 encounter_handle enc_uppergarden_m07
+encounter_handle bundle_e44359c7  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    # recorded from the arrival here on: what the valley's second transporter asks a player for (no name found for it)
+    catacombs_activity_flag.import_only_bind("0xE80A9810")
+    catacombs_activity_flag.activate()
     sp_objective_pit.announce()
     enc_catacombs_m07.begin_catacombs()
-    sleep_until(sp_objective_pit.reached())
+    sleep_until_timeout(sp_objective_pit.reached(), 180)  # ours: the waypoint is outside this volume
     sp_objective_pit.finish()
     sp_objective_kill.announce()
+    sp_objective_kill._player_objective.nav_point_activate(np_pit)  # waypoint: the live capture's
     enc_uppergarden_m07.begin_upper()
     sleep_until(enc_uppergarden_m07.upper_cleared())
+    sp_objective_kill._player_objective.nav_point_clear()  # waypoint: the live capture's
     sp_objective_kill.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_pit.seq_is_up())
+    bundle_e44359c7.seq_dialog_uppergarden_kill.cue_start()
+# end of recorded sequences

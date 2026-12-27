@@ -22,27 +22,42 @@ there) they lead along it; without one they follow you. While such an activity r
 Which activity was launched comes from session.launched(): the run folder's launched-activity.txt, else the activity
 host's own log line - an update that drops one still leaves the other."""
 import struct
-import json, os, shutil, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); MOD = os.path.dirname(HERE)
 APP = os.path.normpath(os.path.join(MOD, json.load(open(os.path.join(MOD, 'mod.json')))['d1reimagined_app']))
-SHAD = os.environ.get('D1_SHAD_LOG') or os.path.join(APP, 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt')   # the emulator log
+SHAD = os.path.join(APP, 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt')   # where a Windows release has it; guest.log_path() knows the others
 CRUCIBLE = os.path.join(APP, 'ps4', 'fixtures', '56578', 'activities', 'crucible.json')
 OUT = os.path.join(HERE, 'matchbots.txt')
 sys.path.insert(0, os.path.join(MOD, 'lab'))
 sys.path.insert(0, os.path.join(MOD, 'director'))
+import guest  # noqa: E402
+from guest import NO_WINDOW  # noqa: E402
 
 
 def say(m):
     line = time.strftime('%H:%M:%S ') + m
-    print(line, flush=True)
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError, AttributeError):         # (its window is gone, or it never had one: no reason to stop)
+        pass
     with open(OUT, 'a', encoding='utf-8') as f:
         f.write(line + '\n')
+
+
+GAME = {'at': 0.0, 'client': None}
+
+
+def shad_log():
+    """The log the game's own lines go to, in whatever it runs. The list of programs is read again every ten seconds."""
+    if time.time() - GAME['at'] > 10:
+        GAME.update(at=time.time(), client=guest.find())
+    return guest.log_path(GAME['client'], SHAD)
 
 
 def client():
     """(last state, last world) from the emulator log's tail."""
     try:
-        with open(SHAD, 'rb') as f:
+        with open(shad_log(), 'rb') as f:
             f.seek(0, 2); n = f.tell(); f.seek(max(0, n - 12_000_000)); d = f.read().replace(b'\0', b'')
     except OSError:
         return None, None
@@ -58,7 +73,7 @@ def team_pick_refused():
     """The game's team pick refused the players it has (56578 team_picker 0x418360: "Team picker: %i players is
     outside the %i to %i range"), in the newest part of the emulator log."""
     try:
-        with open(SHAD, 'rb') as f:
+        with open(shad_log(), 'rb') as f:
             f.seek(0, 2); n = f.tell(); f.seek(max(0, n - 400_000)); d = f.read()
     except OSError:
         return False
@@ -66,8 +81,7 @@ def team_pick_refused():
     return i >= 0 and i > j
 
 def running():
-    r = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq shadPS4.exe', '/NH'], capture_output=True, text=True)
-    return 'shadPS4.exe' in r.stdout
+    return guest.find() is not None
 
 
 def launched():
@@ -117,11 +131,11 @@ def map_follow(state):
     try:
         g = state.get('game') or lab.Game()
         if pmmap.LAST_REGIONS:
-            v_ = pmmap.lobby(g.p.h, [mode], maps, regions=list(pmmap.LAST_REGIONS)).get(mode)
+            v_ = pmmap.lobby(g.p, [mode], maps, regions=list(pmmap.LAST_REGIONS)).get(mode)
             if v_:
                 m, votes = pmmap.clear(v_), v_
         if m is None:
-            m, votes = pmmap.chosen_map(g.p.h, mode, maps)
+            m, votes = pmmap.chosen_map(g.p, mode, maps)
     except BaseException as e:  # noqa: BLE001
         say(f'map follow: could not read the lobby ({e})')
     seen = state.get('lobby', {}).get(mode)
@@ -160,11 +174,11 @@ def lobby_watch(state):
         state['game'] = g
         if full:
             state['lobby_at'] = time.time()
-            votes = pmmap.lobby(g.p.h, modes, maps)
+            votes = pmmap.lobby(g.p, modes, maps)
         else:
             state['quick_at'] = time.time()
             # 20:30: re-scan the regions the copies live in (new copies land there), not only the old addresses
-            votes = pmmap.lobby(g.p.h, modes, maps, regions=list(pmmap.LAST_REGIONS)) if pmmap.LAST_REGIONS else pmmap.reread(g.p.h, modes, maps)
+            votes = pmmap.lobby(g.p, modes, maps, regions=list(pmmap.LAST_REGIONS)) if pmmap.LAST_REGIONS else pmmap.reread(g.p, modes, maps)
             lob0 = state.get('lobby', {})
             if not any(pmmap.clear(v) is not None and lob0.get(md, (None,))[0] != pmmap.clear(v) for md, v in votes.items()):
                 for md, v in votes.items():            # nothing changed: keep the choices fresh for the host's 10-min age
@@ -182,7 +196,7 @@ def lobby_watch(state):
             pairs = pmmap.LAST_OPTIONS.get((md, m))
             if pairs:
                 if 'options' not in state:
-                    state['options'] = pmmap.option_table(g.p.h)       # content: read once per session
+                    state['options'] = pmmap.option_table(g.p)       # content: read once per session
                 lim = pmmap.limits(pairs, state['options'])
             if lob.get(md, (None,))[0] != m or lob.get(md, (None,) * 4)[3] != lim:
                 say(f'lobby: {t[md][1]} on {t[m][1]} ({t[m][2]}); score limit {lim[0]}, time limit {lim[1]} s')
@@ -211,7 +225,7 @@ def mode_for(hash_):
 
 def py(*a, env=None, timeout=None):
     r = subprocess.run([sys.executable, os.path.join(HERE, a[0]), *a[1:]], cwd=MOD, env=env, capture_output=True, text=True,
-                       timeout=timeout)
+                       timeout=timeout, **NO_WINDOW)
     return r.returncode, (r.stdout + r.stderr)
 
 
@@ -312,7 +326,8 @@ def crucible_join_and_run(world, key, n, ffa, env, mode):
     # for the activity host's "play started" (up to 45 s) and build the bodies after it.
     try:
         import lab
-        ah_ = os.path.join(lab.run_folder()[0], 'boot', 'activity-host.log')
+        run_ = lab.run_folder()[0]
+        ah_ = next((f for f in (os.path.join(run_, 'boot', 'activity-host.log'), os.path.join(run_, 'activity-host.log')) if os.path.isfile(f)), '')
         n0_ = os.path.getsize(ah_)
         t0_ = time.time()
         while time.time() - t0_ < 45:
@@ -331,18 +346,20 @@ def crucible_join_and_run(world, key, n, ffa, env, mode):
     say(f'bots placed: {out.strip().splitlines()[-1][:200] if out.strip() else rc}')
     secs = int(mode.get('time_limit_s') or 900) + 600       # the brains stop by themselves when the world goes
     rc, out = py('brainsrun.py', str(secs), 'localallies', f'map={key}', env=env)   # 17:40: lock-on (godaim) on; CB_GOD=0 turns it off
-    say(f'brains ended ({rc})')
+    say(ended(rc, out))
+
+
+def ended(rc, out, lines=8):
+    """What is said of a brain run that is over: with an error, the last lines it wrote as well."""
+    if not rc:
+        return 'brains ended (0)'
+    last = [ln.rstrip() for ln in (out or '').splitlines() if ln.strip()][-lines:]
+    return f'brains ended with an error ({rc})' + ''.join(f'\n    {ln[:300]}' for ln in last)
 
 
 def py_cmdlines():
-    """The command lines of the running Python programs (PowerShell's process list; tasklist shows no command lines)."""
-    try:
-        r = subprocess.run(['powershell', '-NoProfile', '-Command',
-                            "Get-CimInstance Win32_Process -Filter \"Name like 'py%'\" | ForEach-Object { $_.CommandLine }"],
-                           capture_output=True, text=True, timeout=20)
-        return r.stdout.splitlines()
-    except (OSError, subprocess.SubprocessError):
-        return []
+    """The command lines of the running Python programs."""
+    return [line for _, line, _ in guest.processes()]
 
 
 def solo_launch(say_=None, team0_hold=None):
@@ -427,6 +444,50 @@ def brains_running():
     return any('brainsrun.py' in l for l in py_cmdlines())
 
 
+def older_runs(game=None):
+    """The process ids of this folder's own brain runs that are older than the running game, or all of them when none runs.
+    Only the full path py() starts them by counts: a test run, an editor or another copy that names brainsrun.py is not ours."""
+    game = game or guest.find()
+    since = (game and guest.started(game.pid)) or time.time()
+    mine = os.path.join(HERE, 'brainsrun.py').lower()
+    return [pid for pid, line, at in guest.processes() if mine in line.lower() and at is not None and at < since]
+
+
+def end_leftovers(wait_s=12.0):
+    """A game that is closed in the middle of an activity leaves its brain run behind (the last state it read stays "in the world"), and the next
+    game would have no bots: "another brain run is already going". One that is older than the game that runs now is told to end
+    (brain-control.txt); one that has not after wait_s is ended."""
+    pids = older_runs()
+    if not pids:
+        return
+    say(f'a brain run of an earlier game is still going ({pids}): it is told to end')
+    try:
+        with open(os.path.join(HERE, 'brain-control.txt'), 'w', encoding='utf-8') as f:
+            f.write('stop')
+    except OSError:
+        pass
+    till = time.time() + wait_s
+    while time.time() < till and older_runs():
+        time.sleep(1.0)
+    for pid in older_runs():
+        guest.end(pid)
+        say(f'the brain run {pid} did not end by itself: ended')
+
+
+def people(otherwise, tries=5):
+    """With "shared_bots" (mod.json; together.py): (the people in the fireteam's session, does this PC hold it). The game is made to
+    let several players of one console in either way."""
+    py('together.py', 'join')
+    for _ in range(tries):
+        rc, out = py('together.py', 'people')
+        got = re.search(r'people (\d+) held ([01])', out or '')
+        if got:
+            return max(1, int(got[1])), got[2] == '1'
+        time.sleep(3)
+    say(f'the session could not be read ({(out or "").strip()[-120:]}): as if you were {otherwise}')
+    return otherwise, True
+
+
 def one_pve(world, kind, h):
     """A strike / nightfall / raid: fill the fireteam with bots that play alongside you."""
     cfg = mod_cfg()
@@ -434,11 +495,20 @@ def one_pve(world, kind, h):
     fill = cfg.get('pve_fill', 'fireteam')
     size = session.FIRETEAM.get(kind, 3) if fill == 'fireteam' else int(fill)
     humans = int(os.environ.get('CB_HUMANS', '1'))
+    shared = bool(cfg.get('shared_bots'))
+    if shared:
+        humans, here = people(humans)
+        if not here:
+            say(f'{kind} on {world}: another PC holds the session and plays the bots; this game lets them in')
+            return
     n = max(0, min(size - humans, int(os.environ.get('CB_MAX_BOTS', '11'))))
     name = session.activity_name(world, h)
     if n == 0:
         say(f'{kind} {name} on {world}: the fireteam is full ({humans} of {size}); no bots')
+        if shared:
+            py('together.py', '0')
         return
+    end_leftovers()
     if brains_running():
         say(f'{kind} {name} on {world}: another brain run is already going (a lab job?): no bots added')
         return
@@ -455,7 +525,7 @@ def one_pve(world, kind, h):
         route, why = None, 'a raid: no route, they stay with you and hold what the script needs held'
     say(f'{kind} {name} on {world}: fireteam of {size}, {n} bot(s); '
         + (f'they lead along your route {route} ({why})' if route else f'they follow you ({why})'))
-    env = dict(os.environ, CB_MAP_KEY=world)
+    env = dict(os.environ, CB_MAP_KEY=world, **({'CB_SHARED_BOTS': '1'} if shared else {}))
     ensure_mesh(world, world)
     rec = None
     if cfg.get('record_pve', True) and not cfg.get('record') and not recorder_running():
@@ -464,7 +534,7 @@ def one_pve(world, kind, h):
             if os.path.exists(stop_):
                 os.replace(stop_, stop_ + '.old')
             rec = subprocess.Popen([sys.executable, os.path.join(MOD, 'recorder', 'recorder.py')], cwd=MOD,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NO_WINDOW)
             say('recorder on for this activity (your walk becomes your own route for it)')
         except OSError as e:
             say(f'recorder not started ({e})')
@@ -478,8 +548,10 @@ def one_pve(world, kind, h):
         elif kind == 'raid':
             args.append(f"leash={cfg.get('raid_leash_m', 40)}")
         rc, out = py('brainsrun.py', *args, env=env)
-        say(f'brains ended ({rc})')
+        say(ended(rc, out))
     finally:
+        if shared:
+            py('together.py', '0')           # nobody waits for them in the next activity
         if rec is not None:
             try:
                 open(os.path.join(MOD, 'training', 'stop'), 'w').close()
@@ -511,9 +583,29 @@ def newest_watcher(claim=False):
         return True
 
 
+def keep_going(wait_s=5.0):
+    """Whatever goes wrong in a round is written to matchbots.txt, and it starts over: a watcher that ends without a word leaves the next game without
+    bots. Unless a newer watcher runs by then: main() would claim the bots back from it."""
+    import traceback
+    while True:
+        try:
+            return main()
+        except KeyboardInterrupt:
+            say('matchbots: stopped (Ctrl+C)')
+            raise
+        except BaseException:  # noqa: BLE001 (SystemExit as well: lab.py exits when it does not find its files)
+            say(f'matchbots: this went wrong, and it starts over in {wait_s:.0f} seconds:\n' + traceback.format_exc())
+            time.sleep(wait_s)
+            if not newest_watcher():
+                say('matchbots: a newer watcher is running: this one quits')
+                return None
+
+
 def main():
     newest_watcher(claim=True)
     once = 'once' in sys.argv[1:]
+    if not once:
+        end_leftovers()
     cfg = mod_cfg()
     pve_on = cfg.get('pve_bots', False) and os.environ.get('CB_NO_PVE_BOTS') != '1'
     pve_kinds = set(cfg.get('pve_kinds', ['strike', 'raid', 'arena', 'story', 'patrol']))
@@ -604,4 +696,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main() if 'once' in sys.argv[1:] else keep_going()

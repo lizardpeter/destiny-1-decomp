@@ -102,12 +102,15 @@ def process_alive(pid):
 
 
 class Watcher:
-    def __init__(self, run, logs, fx, ah_pid, store=None, control=None, sleep=time.sleep, clock=time.time,
+    def __init__(self, run, logs, fx, ah_pid, store=None, control=None, sleep=time.sleep, clock=time.monotonic,
                  alive=None, start_wait=900, taken_wait=120, poll=2, settle=3, mp=None):
         self.run, self.logs, self.fx, self.ah_pid = run, logs, fx, ah_pid
         self.fixed = None if store is None else (True, bool(store), control or '')  # tests pin the mode
         self.mp_fixed = mp
         self.pending_store = deque()
+        self.published = {}
+        self.next_store = 0
+        self.queued = self.taken = 0  # store batches, counted in their one order
         self.accounts = {}  # connection -> account, from the activity host's `connection N is account` lines
         self.sleep, self.clock = sleep, clock
         self.alive = alive or (lambda: process_alive(ah_pid))
@@ -232,19 +235,37 @@ class Watcher:
             self.note(f'no store control file: {what} not sent'); return
         # Freeze the character and command order at the cue, including across later sign-ons.
         self.pending_store.append((control, what, lines))
+        self.queued += 1
+
+    def mailbox_ready(self, channel):
+        """Observe a published batch without blocking the other reader or any new cues."""
+        if channel not in self.published:
+            return True
+        path, what, deadline = self.published[channel]
+        if os.path.exists(path):
+            if deadline is not None and self.clock() >= deadline:
+                self.note(f'{what} NOT taken after {self.taken_wait} s')
+                self.published[channel] = (path, what, None)
+            return False
+        del self.published[channel]
+        self.note(f'{what} taken')
+        if channel == 'store':
+            self.taken += 1
+            # Give the responder time to push its profile before the next batch.
+            self.next_store = self.clock() + self.settle
+        return True
 
     def flush_store(self):
-        while self.pending_store:
-            control, what, lines = self.pending_store[0]
-            if not self.publish_control(control, '\n'.join(lines) + '\n'):
-                return  # a previous batch or the kill forwarder owns the file, retry next poll
-            # The store owns this batch now. A slow take must never repeat a grant.
-            self.pending_store.popleft()
-            self.note(f'store control ({what}): ' + '; '.join(lines))
-            self.wait_taken(control, self.taken_wait, f'store commands ({what})')
-            self.sleep(self.settle)  # the store applies the batch, then pushes its own profile
+        if not self.mailbox_ready('store') or not self.pending_store or self.clock() < self.next_store:
+            return
+        control, what, lines = self.pending_store[0]
+        if not self.publish_control(control, '\n'.join(lines) + '\n'):
+            return  # another writer owns the file, retry next poll
+        self.pending_store.popleft()
+        self.published['store'] = (control, f'store commands ({what})', self.clock() + self.taken_wait)
+        self.note(f'store control ({what}): ' + '; '.join(lines))
 
-    def state(self, name, character=None, mp=False):
+    def state(self, name, character=None, mp=False, stage=None):
         """One profile state. In a multi-player set (`mp`) the store lines go to `character` alone, or are not sent."""
         known, store, control = self.mode()
         what = {'xp0': 'activity 164, XP 0', 'xp900': 'activity 164, XP 900',
@@ -262,6 +283,8 @@ class Watcher:
                     self.note(f'no character known for this connection: {what} not sent'); return
                 lines = [f'as {character} {l}' for l in lines]
             self.store_state(lines, what, control)
+            if stage is not None and control:
+                stage['batch'] = self.queued  # its lists wait for the store to take up to here
             return
         fx = self.fixture_paths()
         for k in ('item', 'owned') if name == 'owned' else (name,):
@@ -282,6 +305,17 @@ class Watcher:
         self.push_profile(fx['rifleProf'], 'the Breach rifle (skipped by the schedule)', fx['rifle'], 'd100000000000401')
         self.sleep(5)
 
+    def lists_due(self, conn, stage):
+        """The store pays before the screens show it: once this connection's batches are taken (and settled), or
+        after `taken_wait`, so a store that never takes them does not strand the player."""
+        if not stage['batch'] or (self.taken >= stage['batch'] and self.clock() >= self.next_store):
+            return True
+        if self.clock() < stage['since'] + self.taken_wait:
+            return False
+        self.note('post-game lists go without the rewards: not taken' + ('' if conn is None else f' (connection {conn})'))
+        stage['batch'] = 0  # said once, even if the host's mailbox is busy
+        return True
+
     def publish_results(self, conn):
         # Send both paths atomically. Only the host knows when a frame has
         # actually been sent. Taking the command file only starts the encoder.
@@ -292,7 +326,7 @@ class Watcher:
             return False
         # Once linked, the host owns this command. A slow take must never
         # cause a second publication after the first file disappears.
-        self.wait_taken(control, self.taken_wait, 'postgame lists')
+        self.published['host'] = (control, 'postgame lists', self.clock() + self.taken_wait)
         return True
 
     def run_loop(self):
@@ -307,7 +341,8 @@ class Watcher:
         mp = self.mp()
         if mp:
             self.note('D1_MP=1: each connection runs its own stages, with its own store lines and lists')
-        fresh = lambda: dict(divide=False, dock=False, zero=False, after=0, quick=False, pending=False, done=False, away=False)
+        fresh = lambda: dict(divide=False, dock=False, zero=False, after=0, quick=False, pending=False, done=False, away=False,
+                             batch=0, since=0)
         insts = {}  # connection (None without D1_MP) -> that instance's stages
         seen = False
         pos, carry = 0, ''
@@ -348,10 +383,10 @@ class Watcher:
                 who = lambda: self.character_of(conn) if mp else None
                 if not st['divide'] and re.search(r'client is now in slice set 96\b', line):
                     st['divide'] = True; self.note(f'the Divide{f" (connection {conn})" if mp else ""}')
-                    self.state('xp0', who(), mp)
+                    self.state('xp0', who(), mp, st)
                 if not st['dock'] and re.search(r'client is now in slice set 104\b', line):
                     st['dock'] = True; self.note(f'Dock 13{f" (connection {conn})" if mp else ""}')
-                    self.state('xp900', who(), mp)
+                    self.state('xp900', who(), mp, st)
                 if 'is exactly zero' in line:
                     if not st['zero']:
                         self.note('the last cohort reads zero' + (f' (connection {conn})' if mp else ''))
@@ -361,23 +396,34 @@ class Watcher:
                 if 'activity 0x6e0dae89 complete' in line:
                     self.note('the schedule completed the mission'); st['quick'] = True
                 if ((st['zero'] and st['after'] >= 4) or st['quick']) and not (st['pending'] or st['done']):
-                    st['pending'] = True
+                    st.update(pending=True, since=self.clock())
                     if st['quick']:
                         self.rifle()
-                    self.state('owned', who(), mp)
+                    self.state('owned', who(), mp, st)
             # Retry each mailbox independently, even without new log lines.
             self.flush_store()
-            for conn, st in insts.items():
-                if st['pending'] and self.publish_results(conn):
-                    st.update(pending=False, done=True)
-                    self.note('post-game lists requested' + (f' for connection {conn}' if mp else '')
-                              + '; CONTINUE (triangle held about 3 s) leaves for the Tower')
+            if self.mailbox_ready('host'):
+                for conn, st in insts.items():
+                    if st['pending'] and self.lists_due(conn, st) and self.publish_results(conn):
+                        st.update(pending=False, done=True)
+                        self.note('post-game lists requested' + (f' for connection {conn}' if mp else '')
+                                  + '; CONTINUE (triangle held about 3 s) leaves for the Tower')
+                        break
             if is_alive:
                 seen = True
             elif seen:
                 self.note('the activity host has stopped'); break
             elif self.clock() > self.start_timeout:
                 self.note('the activity host never started'); break
+            self.sleep(self.poll)
+        # A player who leaves right after the end stops the host with batches still queued: they still go to the
+        # store, until none is left or `taken_wait` passes without the store taking the next one.
+        deadline = self.clock() + self.taken_wait
+        while self.pending_store or 'store' in self.published:
+            self.flush_store()
+            deadline = max(deadline, self.next_store + self.taken_wait)  # moved on by each batch the store takes
+            if self.clock() >= deadline:
+                break
             self.sleep(self.poll)
         if self.pending_store:
             self.note(f'watcher stopped with {len(self.pending_store)} unsent store batches')

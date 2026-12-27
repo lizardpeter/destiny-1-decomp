@@ -9,6 +9,15 @@ const DH = "enc_dolphin_dome_hive_dlc03";
 const AR = "enc_dolphin_array_dlc03";
 const P = (n) => `obj_r1_s2_strike2_phase0${n}`;
 
+// Armed when the scene starts, and only what has not fired: reset() forgets an earlier fire, and a party that has passed is not
+// reported again.
+const lateArms = (...triggers) => [
+  "    # Armed when the scene starts, not after the fights before it: a trigger the party passed during an",
+  "    # earlier fight stays fired, so a group that waits on it is placed. reset() forgets an earlier fire and",
+  "    # the party that has passed is not reported again: arm only what has not fired.",
+  ...triggers.flatMap((t) => [`    if not ${t}.is_triggered():`, `        ${t}.reset()`]),
+].join("\n");
+
 const spec = {
   world: W,
   extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the Ghost's two scan consoles.", { disarm: true })]],
@@ -55,9 +64,9 @@ ${P(1)}_m1.finish()`,
       decls: [["object", "o_auto_door02"]],
       trigs: ["pt_temp_scan_codes01", "pt_dialog_70"],
       encs: [DC],
-      body: `# stand-in (ours): opens after 60 s anyway; created first, or the position does not open it
+      body: `o_auto_door02.create()  # stands shut until the step that opens it
+# stand-in (ours): opens after 60 s anyway
 sleep_until_timeout(pt_temp_scan_codes01.is_triggered(), 60)
-o_auto_door02.create()
 o_auto_door02.set_device_position(1)
 sleep_until(pt_dialog_70.is_triggered())
 ${P(2)}_m1.announce()
@@ -99,18 +108,19 @@ sleep_until(${AR}.array_cleared())`,
       name: "phase04",
       region: "dome_c",
       short: "the last Fallen squad, the Hive trash, the way to the dome",
-      comment: `dome C, the end of its fights. The first objective is the last Fallen squad, with the Hive and Fallen trash that comes at the two trash volumes (pt_hivetrash01, pt_hivetrash02) and the Hive of the basement (ours: the rows hold the basement's Hive, base and ogre squads and no phase for them); the second sends the party on to the Hive dome (pt_strike2_phase04), where it ends with the Ghost's scan of pf_strike_ghost02 (45 s at most after the place is reached, ours). The dialogue prefab (pf_md_020_30) is not used; the dialogue volume pt_dialog_30 releases the first objective. Whether this phase plays in dome C or already in the Hive dome is not in the rows.`,
+      comment: `dome C, the end of its fights. The first objective is the last Fallen squad, with the Hive and Fallen trash that comes at the two trash volumes (pt_hivetrash01, pt_hivetrash02) and the Hive of the basement (ours: the rows hold the basement's Hive, base and ogre squads and no phase for them); the second sends the party on to the Hive dome (pt_strike2_phase04), where it ends with the Ghost's scan of pf_strike_ghost02 (45 s at most after the place is reached, ours). The dialogue prefab (pf_md_020_30) is not used; no recording and no server log of ours shows the dialogue volume pt_dialog_30 or pt_strike2_phase04 firing, so neither is waited on alone: the first objective starts when the party is in the Hive dome or after 10 s (ours), and both it and the way on also end there. Whether this phase plays in dome C or already in the Hive dome is not in the rows.`,
       objectives: [P(4) + "_m1", P(4) + "_m2"],
       trigs: ["pt_dialog_30", "pt_strike2_phase04"],
       encs: [DC],
       handles: [DH],
-      body: `sleep_until(pt_dialog_30.is_triggered())
+      body: `# or the party is in the dome already; a party still in dome C gets the last squad and its way on after 10 s (ours)
+sleep_until_timeout(pt_dialog_30.is_triggered() or ${DH}.entered(), 10)
 ${P(4)}_m1.announce()
 ${DC}.begin_end()
-sleep_until(${DC}.end_cleared())
+sleep_until(${DC}.end_cleared() or ${DH}.entered())
 ${P(4)}_m1.finish()
 ${P(4)}_m2.announce()
-${consoleAtPlace(DH, "pt_strike2_phase04.is_triggered()")}
+${consoleAtPlace(DH, `pt_strike2_phase04.is_triggered() or ${DH}.entered()`)}
 ${P(4)}_m2.finish()`,
     },
     {
@@ -162,7 +172,7 @@ set_activity_complete()`,
   encounters: [
     {
       bundle: DC,
-      header: `Dome C: the encounter of phase01 to phase04, in the bundle ${DC} (slice set 72). Fallen squads on the ground floor (initials, captains, shanks, stealth and snipers), the phase-two squads and the two majors, the three Fallen dropships and their drop squads, the Hive of the array (initial, trickle, boomers, drops, melee, shriekers, the final drops and fodder, the ship) with the Fallen initial squads, the last squad, the Hive and Fallen trash that come at the two trash volumes and the Hive of the basement (ogres, base and anchor squads). Authored from the row names; which squad belongs to which phase, and the order inside a phase, are ours (the rows say neither), set by analogy with the cosmo_portal_2 script of this project. Not written: the dropships' flight (their pilots, enter and exit paths), the lasers' and blocking grids' behaviour and their nutblocks, the shrieker spawn objects, the pheromone and tendril clouds, the heavy and special ammo drops, the Ghost prefab, the squad groups (the rows list no children), the AI objectives, the firing areas, the kill volume and the upstairs volume.`,
+      header: `Dome C: the encounter of phase01 to phase04, in the bundle ${DC} (slice set 72). Fallen squads on the ground floor (initials, captains, shanks, stealth and snipers), the phase-two squads and the two majors, the three Fallen dropships and their drop squads, the Hive of the array (initial, trickle, boomers, drops, melee, shriekers, the final drops and fodder, the ship) with the Fallen initial squads, the last squad, the Hive and Fallen trash that come at the two trash volumes and the Hive of the basement (ogres, base and anchor squads). Authored from the row names; which squad belongs to which phase, and the order inside a phase, are ours (the rows say neither), set by analogy with the cosmo_portal_2 script of this project. Not written: the dropships' flight (their pilots, enter and exit paths), the lasers' and blocking grids' behaviour and their nutblocks, the shrieker spawn objects, the pheromone clouds, the heavy and special ammo drops, the Ghost prefab, the squad groups (the rows list no children), the AI objectives, the firing areas, the kill volume and the upstairs volume. The tendril clouds are made by objects.mjs.`,
       extraDecls: [`${W}_interact pf_strike_ghost01`],
       body(e) {
         e.bools.push("ground_done = false", "majors_done = false", "array_done = false", "end_done = false");
@@ -215,15 +225,16 @@ def array_cleared():
     return array_done
 
 def begin_end():
+    o_basement_door01.create()  # stands shut until the last squad is down
     sc_end.wake()
 
 # The last Fallen squad, then the Hive trash at the first trash volume and the rest,
 # with the Fallen trash and its two bosses, at the second; then the basement's Hive.
 script sc_end():
+${lateArms("pt_hivetrash01", "pt_hivetrash02")}
     ${e.P("sq_objective_endsquad")}
     # the way on opens before the fights that wait on a volume (stand-in: the moment and the 180 s are ours)
     sleep_until_timeout(${e.D("sq_objective_endsquad")}, 180)
-    o_basement_door01.create()
     o_basement_door01.set_device_position(1)
     sleep_until(${e.D("sq_objective_endsquad")})
     sleep_until(pt_hivetrash01.is_triggered())
@@ -258,7 +269,7 @@ def array_cleared():
     },
     {
       bundle: DH,
-      header: `The Hive dome: the encounter of phase05 and phase06, in the bundle ${DH} (slice set 80). Ground Hive (three squads and their reinforcements), the hillside (Hive, wizards, six exploder thralls, a boomer, cleavers), the Fallen of the hill (four initial squads, four hall ambushes, the ledge, four skirmish squads, two ogres, two Hive squads and a skiff with its pilot), the witch (sq_bossbattle_boss01, her member wizard01) with five doppelgangers (boss02 to boss06) and the squads that come with each round, the three waves of adds (with their anchors), the thralls and exploder thralls, and the last boss (sq_finalboss). Authored from the row names (a wizard member and members named doppleganger); which squads come with which round, and the order, are ours. Not written: the skiff's four commands, the reinforcement timer, the pheromone and tendril clouds, the Hive lock and arena door controller objects, the boss's heavy and special ammo drops, the invincibility and debuff-removal hop-ons, the Ghost prefab, the boss room's volume, the teleport, the AI objectives (the witch intro, battle and doppelganger objectives, the hill's, the adds' and the boss's), the debuff filter, the squad groups (the rows list no children).`,
+      header: `The Hive dome: the encounter of phase05 and phase06, in the bundle ${DH} (slice set 80). Ground Hive (three squads and their reinforcements), the hillside (Hive, wizards, six exploder thralls, a boomer, cleavers), the Fallen of the hill (four initial squads, four hall ambushes, the ledge, four skirmish squads, two ogres, two Hive squads and a skiff with its pilot), the witch (sq_bossbattle_boss01, her member wizard01) with five doppelgangers (boss02 to boss06) and the squads that come with each round, the three waves of adds (with their anchors), the thralls and exploder thralls, and the last boss (sq_finalboss). Authored from the row names (a wizard member and members named doppleganger); which squads come with which round, and the order, are ours. Not written: the skiff's four commands, the reinforcement timer, the pheromone clouds, the Hive lock and arena door controller objects, the boss's heavy and special ammo drops, the invincibility and debuff-removal hop-ons, the Ghost prefab, the boss room's volume, the teleport, the AI objectives (the witch intro, battle and doppelganger objectives, the hill's, the adds' and the boss's), the debuff filter, the squad groups (the rows list no children). The tendril clouds are made by objects.mjs.`,
       extraDecls: [`${W}_interact pf_strike_ghost02`],
       body(e) {
         e.bools.push("hillside_done = false", "boss_done = false");
@@ -288,12 +299,17 @@ script sc_ground():
     ${e.F("sq_ground_hive02", "sq_ground_hive03")}
     ${e.F("sq_ground_reinforce")}
 
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_ground_hive01.area_entered()
+
 def begin_hillside():
     sc_hillside.wake()
 
 # The Fallen of the hill at their volumes; the Hive of the hillside at the attack volumes in the order
 # of their names (ours).
 script sc_hillside():
+${lateArms("pt_fallen_hill_spawn", "pt_fallen_hill_start_skirmish", "pt_fallen_hill_skiff_drop", "pt_spawn_boss_attack01", "pt_hill01", "pt_spawn_boss_attack02", "pt_final_hillside")}
     sleep_until(pt_fallen_hill_spawn.is_triggered())
     ${e.F(/^sq_hill_fallen_(initial|hall_ambush)$/, "sq_hill_fallen_ledge")}
     sleep_until(pt_fallen_hill_start_skirmish.is_triggered())

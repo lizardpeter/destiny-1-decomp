@@ -9,7 +9,7 @@ projects published theirs.
 **`proto/shadnet.proto`** is vendored **verbatim** from the shadPS4 emulator
 (`src/shadnet/shadnet.proto`), sha256
 `00caee32f645afbd0b6154dc4767a3632222e8d6886e7d7795ec2da0bcebba01`, taken on 1 November 2026 from
-the project's build of it, [project-tiger-shadps4](https://github.com/p3n1cillin/project-tiger-shadps4)
+the project's build of it (then its own repository, project-tiger-shadps4; now [emulator/](../../emulator/)),
 branch `d1-upstream-1107` (fork PR #10) at commit `79b8a71e96e16d108942283699eb7866110d638b` (shadPS4 v0.19.0 and its later shadNet
 work). Earlier copies were taken at upstream commit `8bdec718b6512ac8d17a44efa0039c06c6810f6e`. Its own
 header reads:

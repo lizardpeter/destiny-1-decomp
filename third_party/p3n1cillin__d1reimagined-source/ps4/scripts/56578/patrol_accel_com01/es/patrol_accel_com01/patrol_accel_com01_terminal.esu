@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_accel_com01\patrol_accel_com01_terminal.esu
+#
+# A patrol beacon's terminal (rows <name>._terminal and <name>.interacting_player_filter). Ours: it is
+# there from the start, and every player may use it and sees its marker but while a mission runs; the filter row is not written.
+
+object _terminal
+interactable _use
+
+def user_import():
+    _use.import_only_bind(_terminal)
+
+def mission_is(kind):
+    _terminal.set_icon(18, kind)  # the beacons' own kind of marker; its number is the kind of mission
+
+def arm():
+    _terminal.show_marker(true)
+    _use.enable_all_players()
+
+def disarm():
+    _terminal.show_marker(false)
+    _use.disable_all_players()
+
+def used():
+    return _use.is_active()

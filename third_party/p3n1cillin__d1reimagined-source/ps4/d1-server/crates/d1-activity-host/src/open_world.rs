@@ -22,8 +22,18 @@
 //! sector type here: D1's equivalents in a patrol zone are the bubble's chests and its patrol
 //! missions, both below.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+/// `worlds.tsv`'s `destination` column by world name ([`set_world_destinations`]).
+static WORLD_DESTINATIONS: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+/// Set once at start (main.rs, `D1_AH_WORLDS`) from [`crate::generated::read_destinations`]; until
+/// then, and for a world the table does not list, [`Destination::from_world_name`] goes by name.
+pub fn set_world_destinations(table: HashMap<String, String>) {
+    let _ = WORLD_DESTINATIONS.set(table);
+}
 
 /// The open-world destinations of Destiny 1 (Rise of Iron era, PS4 build 56578).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -68,12 +78,38 @@ impl Destination {
         Self::ALL.into_iter().find(|d| d.name() == s.trim())
     }
 
-    /// The destination a world belongs to, from the destination folder its name carries (the
+    /// The destination a world belongs to: what the world table says, which covers the story and
+    /// quest worlds whose names carry no planet (`mission_*`, `quest_*`, `strike_*`). A world the
+    /// table does not list, or lists under another content folder (`moon_hive_raid1`, a social
+    /// space, a cinematic), goes by [`Destination::from_name`].
+    pub fn from_world_name(world: &str) -> Option<Self> {
+        Self::resolve(world, WORLD_DESTINATIONS.get())
+    }
+
+    fn resolve(world: &str, table: Option<&HashMap<String, String>>) -> Option<Self> {
+        let w = world.to_ascii_lowercase();
+        table.and_then(|t| Self::from_column(t.get(&w)?)).or_else(|| Self::from_name(&w))
+    }
+
+    /// One value of `worlds.tsv`'s `destination` column.
+    fn from_column(column: &str) -> Option<Self> {
+        match column {
+            "cosmo" => Some(Self::Earth),
+            "moon" => Some(Self::Moon),
+            "venus" => Some(Self::Venus),
+            "mars" => Some(Self::Mars),
+            "hiveship" => Some(Self::Dreadnaught),
+            "impactsite" | "cosmo_plaguelands" => Some(Self::Plaguelands),
+            _ => None,
+        }
+    }
+
+    /// The destination from the destination folder a world's name carries (the
     /// scenario record's `+0x30` is that folder: `cosmo` for every Cosmodrome world). `[I]` for
     /// the Dreadnaught (`hiveship`, The Taken King's mission folder) and the Plaguelands
     /// (`impactsite`, Rise of Iron's); the other four are the folders the restored 56578 mission
     /// scripts and our served worlds use.
-    pub fn from_world_name(world: &str) -> Option<Self> {
+    fn from_name(world: &str) -> Option<Self> {
         let w = world.to_ascii_lowercase();
         let has = |token: &str| w.split(['_', '.', '/', '\\']).any(|t| t == token);
         // Four patrol worlds are named after an area, not the destination (`worlds.tsv` has both).
@@ -462,30 +498,71 @@ impl LootField {
 mod tests {
     use super::*;
 
+    /// The committed world table, as main.rs sets it. Not set globally: tests share the process.
+    fn committed() -> HashMap<String, String> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/56578/worlds");
+        crate::generated::read_destinations(std::path::Path::new(dir)).unwrap()
+    }
+
+    #[test]
+    fn every_world_with_public_areas_has_a_destination_or_a_reason_not_to() {
+        // Content destinations that are not open-world ones.
+        const NONE: [&str; 5] = [
+            "city_tower",       // social space
+            "reef",             // social space (and the Prison of Elders arenas in it)
+            "observatory_iron", // cinematics
+            "cinematic_queen",  // cinematics
+            "mercury",          // no public lists
+        ];
+        let table = committed();
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/56578/worlds/worlds.tsv");
+        let text = std::fs::read_to_string(dir).unwrap();
+        let mut rows = text.lines().filter(|l| !l.starts_with('#')).map(|l| l.split('\t').collect::<Vec<_>>());
+        let header = rows.next().unwrap();
+        let col = |name: &str| header.iter().position(|h| *h == name).unwrap();
+        let (world, public) = (col("world"), col("public_slice_sets"));
+        let mut walked = 0;
+        for f in rows.filter(|f| f[public] != "-") {
+            walked += 1;
+            let found = Destination::resolve(f[world], Some(&table));
+            assert_eq!(found.is_none(), NONE.contains(&table[f[world]].as_str()), "{}: {}", f[world], table[f[world]]);
+        }
+        assert!(walked > 100, "{walked} worlds with public areas");
+    }
+
+    #[test]
+    fn the_world_table_changes_only_these_worlds_the_names_already_placed() {
+        let table = committed();
+        let mut changed: Vec<_> = table
+            .keys()
+            .filter_map(|w| {
+                let old = Destination::from_name(w)?;
+                let new = Destination::resolve(w, Some(&table));
+                (new != Some(old)).then_some((w.as_str(), old, new))
+            })
+            .collect();
+        changed.sort_unstable();
+        assert_eq!(
+            changed,
+            vec![
+                // The name carries `cosmo`; the content is the Plaguelands.
+                ("ambient_cosmo_plaguelands", Destination::Earth, Some(Destination::Plaguelands)),
+            ]
+        );
+        for (world, column) in &table {
+            if column == "cosmo_plaguelands" {
+                assert_eq!(Destination::resolve(world, Some(&table)), Some(Destination::Plaguelands), "{world}");
+            }
+        }
+        assert_eq!(Destination::resolve("act_mars_not_listed", Some(&table)), Some(Destination::Mars));
+    }
+
     #[test]
     fn worlds_map_to_their_destination_and_social_space() {
         assert_eq!(Destination::from_world_name("act_cosmo_m1_dome_a"), Some(Destination::Earth));
         assert_eq!(Destination::from_world_name("act_cosmo_m0_highway"), Some(Destination::Earth));
         assert_eq!(Destination::from_world_name("act_mars_m01_valley"), Some(Destination::Mars));
         assert_eq!(Destination::from_world_name("city_tower_default1"), None);
-        // The patrols: every patrol world of the committed tables is on its content destination.
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/56578/worlds/worlds.tsv");
-        let table = std::fs::read_to_string(path).unwrap();
-        let mut patrols = 0;
-        for f in table.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f[0].contains("patrol")) {
-            let want = match f[8] {
-                "cosmo" => Destination::Earth,
-                "moon" => Destination::Moon,
-                "venus" => Destination::Venus,
-                "mars" => Destination::Mars,
-                "hiveship" => Destination::Dreadnaught,
-                "cosmo_plaguelands" => Destination::Plaguelands,
-                other => panic!("{}: destination {other}", f[0]),
-            };
-            assert_eq!(Destination::from_world_name(f[0]), Some(want), "{}", f[0]);
-            patrols += 1;
-        }
-        assert!(patrols >= 6, "{patrols} patrol worlds");
         assert_eq!(SocialSpace::from_world_name("city_tower_default1"), Some(SocialSpace::Tower));
         assert_eq!(SocialSpace::from_world_name("pvp_moonbase"), None);
         assert_eq!(SocialSpace::from_world_name("social_landing"), Some(SocialSpace::Reef));

@@ -10,6 +10,9 @@
 strike_overlord_goto_area_nav pf_enter_deck
 location deck
 encounter_handle enc_deck_overlord
+encounter_handle enc_doors_overlord
+encounter_handle enc_hull_overlord
+encounter_handle enc_crux_overlord
 
 script init(): pass
 
@@ -23,7 +26,11 @@ def user_import():
 # first and the phase ends on it alone; the encounter keeps running on its own thread.
 script main():
     pf_enter_deck.announce()
+    enc_doors_overlord.open_deck()
+    enc_hull_overlord.close_ways()
+    enc_hull_overlord.open_hull()
     enc_deck_overlord.begin_deck()
     # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
-    sleep_until(pf_enter_deck.reached() or enc_deck_overlord.deck_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(pf_enter_deck.reached() or enc_deck_overlord.deck_cleared() or enc_crux_overlord.passed())
     pf_enter_deck.finish()

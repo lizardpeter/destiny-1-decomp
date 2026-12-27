@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\act_moon_m5_strength\act_moon_m5_strength_interact_pair.esu
+#
+# Two interactions under one placement, as the bundle keeps them (rows <name>._objects[0..1] and
+# <name>._object_filters[0..1]), each armed like the single interaction
+# (act_moon_m5_strength_interact), usable in either order, and used once a player has used it;
+# done when both are. Used by the Hellmouth's two cracks (obj_m5_multi_placement). Our name for
+# the class.
+
+static_array<object, 2> _objects
+static_array<object_filter, 2> _object_filters
+activity_flag _flag0
+activity_flag _flag1
+interactable _use0
+interactable _use1
+
+def user_import():
+    _use0.import_only_bind(_objects[0])
+    _use1.import_only_bind(_objects[1])
+    _flag0.import_only_bind("act_moon_m5_strength_interact")
+    _flag0.import_only_bind(_objects[0].import_identifier())
+    _flag1.import_only_bind("act_moon_m5_strength_interact")
+    _flag1.import_only_bind(_objects[1].import_identifier())
+
+def arm():
+    _objects[0].create()
+    _objects[1].create()
+    _object_filters[0].add_players_with_activity_flag(_flag0)
+    _object_filters[1].add_players_with_activity_flag(_flag1)
+    _use0.set_enabled_player_filter(_object_filters[0])
+    _use1.set_enabled_player_filter(_object_filters[1])
+    _flag0.activate()
+    _flag1.activate()
+
+# a used interaction's flag goes, so its prompt ends
+def disarm_used():
+    if _use0.is_active():
+        _flag0.clear()
+    if _use1.is_active():
+        _flag1.clear()
+
+def disarm():
+    _flag0.clear()
+    _flag1.clear()
+
+def used_first():
+    return _use0.is_active()
+
+def used_second():
+    return _use1.is_active()
+
+def used():
+    if not _use0.is_active():
+        return false
+    return _use1.is_active()
+
+def one_used():
+    return _use0.is_active() or _use1.is_active()

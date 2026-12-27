@@ -8,29 +8,42 @@
 # rows; the button is the encounter's sp_placement_button, an object with an interactable bound to
 # it). The chamber's troopers are the kill (ours; gameplay videos of the original show the party
 # fighting in the chamber before it deploys its Ghost there). The entry, foyer and storage squads
-# are on the way: a party that runs past them is not held up. The nav points and the button's
-# phase-side object (row type 61) are not written.
+# are on the way: a party that runs past them is not held up. The button's phase-side object (row
+# type 61) is not written.
 
 act_moon_m6_reactor_goto_nav sp_objective_goto
 act_moon_m6_reactor_objective sp_objective_kill
+nav_point np_chamber
 act_moon_m6_reactor_objective_nav sp_objective_button
 encounter_handle enc_reactor_m6
+encounter_handle bundle_917e8c7e  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    enc_reactor_m6.open_recorded_4()
     enc_reactor_m6.begin_kill()  # before the goto: the party passes the entry, storage and foyer volumes on the way to it
     sp_objective_goto.announce()
-    enc_reactor_m6.open_doors()  # stand-in (ours): opened when the area's objective starts
+    enc_reactor_m6.shut_doors()  # stands shut until the step of the recorded opening
     sleep_until(sp_objective_goto.reached())
     sp_objective_goto.finish()
     enc_reactor_m6.reactor_reached()
     sp_objective_kill.announce()
+    sp_objective_kill._player_objective.nav_point_activate(np_chamber)  # waypoint: the live capture's
     sleep_until(enc_reactor_m6.kill_cleared())
+    sp_objective_kill._player_objective.nav_point_clear()  # waypoint: the live capture's
     sp_objective_kill.finish()
     sp_objective_button.announce()
     enc_reactor_m6.arm_button()
     sleep_until(enc_reactor_m6.button_used())
+    enc_reactor_m6.button_scan()
     sp_objective_button.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_goto.seq_is_up())
+    bundle_917e8c7e.seq_dialog_reactor_entry.cue_start()
+# end of recorded sequences

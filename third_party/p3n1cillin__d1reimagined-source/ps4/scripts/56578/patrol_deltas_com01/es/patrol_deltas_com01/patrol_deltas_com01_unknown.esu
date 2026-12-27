@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_deltas_com01\patrol_deltas_com01_unknown.esu
+#
+# The hidden mission (rows com_patrol_unknown._player_objective_*): three things to do, one after the other, with a text that is question
+# marks and gets readable with progress, or by itself after some minutes (destiny.fandom.com, "Patrol"). Row: twelve texts for each. Capture
+# (one): an incident at the start, at the second and at the third, bounty_complete and its own when done, and one 2.4 seconds later. Ours:
+# which three, how many, the time, and the pay: 100 Vanguard reputation, 500 Glimmer and 750 XP. Not
+# written: _player_objective_gather (no public area has material nodes yet), _crit_kill, _death and _loot, _loot_listener, _seq_full_decrypt.
+
+player_objective _player_objective_kill
+player_objective _player_objective_orbs
+player_objective _player_objective_emote
+bool dropped = false
+
+def drop():
+    dropped = true
+
+def objective_of(kind):
+    if kind == 0:
+        return _player_objective_kill
+    if kind == 1:
+        return _player_objective_orbs
+    return _player_objective_emote
+
+def count_of(kind):
+    if kind == 0:
+        return enemy_kills()
+    if kind == 1:
+        return orbs_made()
+    return emotes()
+
+def goal_of(kind):
+    if kind == 0:
+        return 20
+    if kind == 1:
+        return 3
+    return 5
+
+def step(kind):
+    int before = count_of(kind)
+    int goal = goal_of(kind)
+    int done = 0
+    int text = 0
+    int readable = 0
+    int time = 0  # tenths of a second
+    objective_of(kind).set_patrol(9)
+    objective_of(kind).set_directive(0)
+    objective_of(kind).progress_activate(0, goal)
+    objective_of(kind).set_active()
+    while done < goal and not dropped:
+        sleep(0.1)
+        time = time + 1
+        if count_of(kind) - before != done:
+            done = count_of(kind) - before
+            if done > goal:
+                done = goal
+            objective_of(kind).progress_update(done)
+        readable = time // 160
+        if 11 * done // goal > readable:
+            readable = 11 * done // goal
+        if readable > 11:
+            readable = 11
+        if readable > text:
+            text = readable
+            objective_of(kind).set_directive(text)
+            objective_of(kind).set_active()
+
+def run():
+    int kind = random_range(0, 2)
+    int way = 0
+    dropped = false
+    announce_incident(0xab739068 + random_range(0, 1))
+    sleep(0.1)  # numbers drawn at the same time are not independent
+    way = random_range(0, 1)
+    step(kind)
+    for turn in range(2):
+        if not dropped:
+            objective_of(kind).clear()
+            kind = kind + 1 + way  # round the three, either way
+            if kind > 2:
+                kind = kind - 3
+            if turn == 0:
+                announce_incident(0x19c10b7c + random_range(0, 1))
+            else:
+                announce_incident(0xd4f5c804 + random_range(0, 1))
+            step(kind)
+    if not dropped:
+        pay_patrol_mission(100, 500, 750, 0x38e1fd1c)
+        objective_of(kind).show_complete()
+        sleep(2.4)
+        announce_incident(0x01d5ba2c + random_range(0, 2))
+        sleep(2.6)
+    objective_of(kind).clear()

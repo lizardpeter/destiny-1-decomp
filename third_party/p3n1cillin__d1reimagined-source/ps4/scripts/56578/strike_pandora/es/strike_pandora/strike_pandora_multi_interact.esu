@@ -25,6 +25,9 @@ def arm():
     _use0.enable_all_players()
     _use1.enable_all_players()
 
+def one_used():
+    return _use0.is_active() or _use1.is_active()
+
 def used():
     if not _use0.is_active():
         return false

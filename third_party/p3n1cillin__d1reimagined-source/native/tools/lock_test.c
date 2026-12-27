@@ -10,6 +10,7 @@ const char* g_userdir = ".";
 void d1_log(const char* fmt, ...) { (void)fmt; }
 Module* d1_module_by_addr(u64 a) { (void)a; return NULL; }
 void d1_crash_report(const char* w, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, int g) { (void)w; (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; }
+int d1_guard_fault(u64 a, u64* b) { (void)a; (void)b; return 0; }
 u64 d1_tsc_freq(void) { return 1; }
 int d1n_close(int fd) { (void)fd; return -2; }
 int d1n_is_net_fd(int fd) { (void)fd; return 0; }

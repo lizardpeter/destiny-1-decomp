@@ -48,8 +48,16 @@ act_venus_m02_southern_tides_mission2 phase_goto_tides
 act_venus_m02_southern_tides_mission3 phase01
 act_venus_m02_southern_tides_mission4 phase02
 act_venus_m02_southern_tides_mission5 phase_southern_tides_outro
+encounter_handle bundle_7e8804eb  # recorded sequences
 
 @startup()
 script ss_act_venus_m02_southern_tides():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_7e8804eb.seq_act_venus_m2_intro_music.cue_start()
+# end of recorded sequences

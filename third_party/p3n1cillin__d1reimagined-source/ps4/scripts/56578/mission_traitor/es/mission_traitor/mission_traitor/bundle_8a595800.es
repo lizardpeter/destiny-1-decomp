@@ -41,6 +41,7 @@ performance boss_capture_performance
 mission_traitor_squadwait cw_0
 
 # The wait on a squad (ours, see mission_traitor_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+static_array<object, 10> candy_dynamic_objects
 def carry_mark(sq):
     if sq == sq_boss:
         cw_0.mark()
@@ -210,3 +211,20 @@ def is_boss_captured():
 
 def uses_capture():
     return sq_boss.capture_enabled()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    candy_dynamic_objects[0].create()
+    candy_dynamic_objects[1].create()
+    candy_dynamic_objects[2].create()
+    candy_dynamic_objects[3].create()
+    candy_dynamic_objects[4].create()
+    candy_dynamic_objects[5].create()
+    candy_dynamic_objects[6].create()
+    candy_dynamic_objects[7].create()
+    candy_dynamic_objects[8].create()
+    candy_dynamic_objects[9].create()
+
+@startup()
+script sc_area():
+    make_area()

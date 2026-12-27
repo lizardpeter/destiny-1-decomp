@@ -24,16 +24,16 @@
 #
 # Per-run knobs (environment or linux.env):
 #   D1_LINUX_EMU_ENV="K=V K=V"  extra emulator knobs after the profile's, e.g. "D1_FPS=30 D1_DRAW_STATS=1"
-#   D1_LINUX_NET=auto|contained|lab  which network the emulator uses. auto: run uses the lab network that net-up makes (the
-#                               contained network for This PC is untested: opt in with contained); hosted uses the emulator's
-#                               own contained network when its binary has one, else the lab network
+#   D1_LINUX_NET=auto|contained|lab  which network the emulator uses. auto: the emulator's own contained network when its
+#                               binary has one (This PC and hosted; nothing is set up on the system), else the lab network
+#                               that net-up makes
 #
-# Settings come from the environment or ${XDG_CONFIG_HOME:-~/.config}/d1reimagined/linux.env (KEY=VALUE lines):
+# Settings come from the environment or ${XDG_CONFIG_HOME:-~/.config}/ProjectTiger/linux.env (KEY=VALUE lines):
 #   D1_GAME        the base dump folder (holds eboot.bin, sce_sys, packages)
 #   D1_UPDATE      the update folder (default: $D1_GAME-UPDATE, or $D1_GAME-patch when only that is there)
 #   D1_SRC         the project-tiger-source checkout (or the release folder that holds tools/ and ps4/)
 #   D1_EMU         the folder holding the built shadps4 (the build folder)
-#   D1_DATA        where generated files and run folders go (default ${XDG_DATA_HOME:-~/.local/share}/D1Reimagined)
+#   D1_DATA        where generated files and run folders go (default ${XDG_DATA_HOME:-~/.local/share}/ProjectTiger/data)
 #   D1_SERVER_BIN  the folder of the server programs (default $D1_SRC/ps4/d1-server/target/release)
 #   D1_EMU_BIN     the emulator program when it is not $D1_EMU/shadps4: a path to a program or to a .AppImage (unpacked once
 #                  into $D1_DATA/appimage/ and started from there, so stopping it stops the game)
@@ -51,11 +51,13 @@
 #   D1_LAUNCHER_ITEMS_PORT=N  hosted: a free local port (1024-65535) for the item manager on our servers; the relay client listens on 127.0.0.1:N
 #                  when the server offers items and says so in RUN/relay-items.txt (N, none or cannot-bind). The launcher chooses it
 #   D1_LAUNCHER_TOWER_NPCS=0  This PC: turns off "Tower characters" (the characters of all three Tower areas, on by default)
+#   D1_PATROL_ENEMIES=1  This PC, Orbit: enemies on patrol (Cosmodrome, Moon, Venus, Mars, Dreadnaught), off by default.
+#                  The first start reads their groups from your own game files into $D1_DATA/content-56578 (some minutes, once)
 #   D1_LAUNCHER_FPS60=1   (the older D1_FPS60=1 still works) the 60 Hz engine clock client patch (ps4/patches/CUSA00219-56578-lab-orbit-60hz.xml) instead of the stock 30 Hz one: the
 #                  launcher's "Frame rate above 30 (experimental)". Off by default: above 30 the first mission's Breach -> Divide
 #                  transition has a confirmed crash (project issue 662)
 #
-# Hosted play also needs, in ${XDG_CONFIG_HOME:-~/.config}/d1reimagined/:
+# Hosted play also needs, in ${XDG_CONFIG_HOME:-~/.config}/ProjectTiger/:
 #   tester-key     your tester key, one line (mode 600; /tester-key in our Discord). It is only ever handed to d1-relay as a file.
 #   launcher.env   a line D1_RELAY_URL=... (also looked for in $D1_SRC and the folder above this script), or set
 #                  D1_LAUNCHER_RELAY_URL for one run. Without either, the address is asked of the project's API with the key,
@@ -75,7 +77,14 @@ CONTAINED_HOST=127.77.0.2   # the contained network's host side
 LOW_PORT_OFFSET=20000       # guest ports 80 and 443 become 20080 and 20443 on the host (no root needed)
 BEGIN='# >>> D1 local redirects (d1-linux.sh)'
 END='# <<< D1 local redirects'
-CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/d1reimagined"
+# The folders under their new names, moved from the old ones before anything is opened in them (d1-folders.sh). An older native launcher
+# runs a copy of this script from a folder without that file: the same rule then, and no move.
+_d1f="$(dirname "${BASH_SOURCE[0]}")/d1-folders.sh"
+for _d1v in XDG_CONFIG_HOME XDG_DATA_HOME; do [[ -z "${!_d1v:-}" || "${!_d1v}" == /* ]] || unset "$_d1v"; done; unset _d1v
+if [[ -f "$_d1f" ]]; then . "$_d1f"; d1_move_old_folders
+else d1_folder() { if [[ -d "$1" && -r "$1" && -x "$1" || ! -e "$2" && ! -L "$2" || -L "$2" && "$(readlink "$2")" == "$1" ]]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi; }; fi
+unset _d1f
+CONF_DIR="$(d1_folder "${XDG_CONFIG_HOME:-$HOME/.config}/ProjectTiger" "${XDG_CONFIG_HOME:-$HOME/.config}/d1reimagined")"
 CONF="$CONF_DIR/linux.env"
 [[ -f "$CONF" ]] && set -a && . "$CONF" && set +a
 # One set of setting names on all three systems: the Windows launcher's (launcher.env). The older Linux names D1_FPS60, D1_WIDTH and
@@ -108,10 +117,21 @@ if [[ -f "$_here/../RELEASE.txt" && -d "$_here/../bin/linux" && "${D1_USE_OWN:-}
     [[ -f "$D1_EMU/shadPS4.AppImage" ]] && D1_EMU_BIN="$D1_EMU/shadPS4.AppImage"
 fi
 unset _here
-D1_DATA="${D1_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/D1Reimagined}"
+D1_DATA="${D1_DATA:-$(d1_folder "${XDG_DATA_HOME:-$HOME/.local/share}/ProjectTiger/data" "${XDG_DATA_HOME:-$HOME/.local/share}/D1Reimagined")}"
 D1_GAME="${D1_GAME:-}"; [[ "$D1_GAME" == /*[^/]/ ]] && D1_GAME="${D1_GAME%/}"
 if [[ -z "${D1_UPDATE:-}" && ! -d "${D1_GAME:-}-UPDATE" && -d "${D1_GAME:-}-patch" ]]; then D1_UPDATE="$D1_GAME-patch"; fi
 D1_UPDATE="${D1_UPDATE:-${D1_GAME:-}-UPDATE}"
+
+# The game's packages folders for the oracle, as in PATH: the game's, then the update's. A split dump needs both: the update holds
+# the newest item tables, and they point back at data only the base has.
+package_dirs() {
+    local d out=""
+    for d in ${D1_GAME:+"$D1_GAME/packages"} ${D1_UPDATE:+"$D1_UPDATE/packages"}; do
+        [[ -d "$d" ]] || continue
+        if [[ "$out$d" == *:* ]]; then out="$d"; else out+="${out:+:}$d"; fi  # a ":" in a folder's name: one folder, the update's
+    done
+    printf '%s' "$out"
+}
 # Absolute, symlink-free paths: the emulator is started after a cd, so a relative one would point somewhere else.
 for _v in D1_GAME D1_UPDATE D1_SRC D1_EMU D1_EMU_BIN D1_SERVER_BIN D1_DATA; do
     [[ -n "${!_v:-}" && "${!_v}" != "-UPDATE" ]] && printf -v "$_v" '%s' "$(realpath -m -- "${!_v}")"
@@ -181,9 +201,9 @@ emu_has() { [[ -f "$EMU_GREP" ]] && grep -aq -- "$1" "$EMU_GREP"; }
 
 # Which network the emulator runs on: contained (its own, no root) or lab (alias + hosts redirects, net-up).
 NET=lab; OFFSET=0; HOST_IP="$LAB_IP"
-choose_net() { # $1 = local (This PC: auto means lab) or hosted (auto means contained when the emulator has it)
-    local want="${D1_LINUX_NET:-auto}" kind="${1:-local}"
-    [[ "$want" != auto || "$kind" != local ]] || want=lab
+MOVED_PORTS=''   # P=Q[,...]: the ports another program holds, which the relay opened elsewhere
+choose_net() { # auto means contained when the emulator has it (This PC and hosted alike)
+    local want="${D1_LINUX_NET:-auto}"
     case "$want" in auto|contained|lab) ;; *) say "d1-linux: D1_LINUX_NET must be auto, contained or lab" >&2; return 1 ;; esac
     if is_native_emu; then
         [[ "$want" != contained ]] || { say "d1-linux: D1_LINUX_NET=contained does not go with d1native: it has no contained network on Linux. Remove D1_LINUX_NET (d1native then uses the lab network, net-up), or play with the emulator" >&2; return 1; }
@@ -200,6 +220,26 @@ choose_net() { # $1 = local (This PC: auto means lab) or hosted (auto means cont
 # Guest ports 80 and 443 as the servers listen on the host.
 p80() { echo $((80 + OFFSET)); }
 p443() { echo $((443 + OFFSET)); }
+# This PC: PORT[P] = the host port of each of the game's server ports P. With $1 = 1 (contained network, an emulator that reads
+# D1_NET_MOVED_PORTS), one another program holds goes to the first free 20000 + P % 10000 + 100*i, as d1-relay --move-taken-ports
+# does. P is the game's own port, so a moved one wins over the low-port offset. 8788 (the loadout editor's) stays.
+server_ports() {
+    local p h q i
+    MOVED_PORTS=''; PORT=()   # a PORT from the environment would otherwise stay as element 0
+    for p in 80 443 3075 4110 8080 31313 31315 32556; do
+        h=$p; (( p >= 1024 )) || h=$((p + OFFSET))
+        if (( $1 )) && { port_up "$HOST_IP" "$h" || port_up 127.0.0.1 "$h"; }; then
+            for ((i = 1; i <= 20; i++)); do
+                q=$((20000 + p % 10000 + 100 * i))
+                if ! port_up "$HOST_IP" "$q" && ! port_up 127.0.0.1 "$q"; then
+                    say "port $p is used by another program; Destiny uses $q instead"
+                    MOVED_PORTS="${MOVED_PORTS:+$MOVED_PORTS,}$p=$q"; h=$q; break
+                fi
+            done
+        fi
+        PORT[p]=$h
+    done
+}
 
 check_net() { # the system-level pieces the chosen network needs
     if [[ "$NET" == lab ]]; then
@@ -211,12 +251,48 @@ check_net() { # the system-level pieces the chosen network needs
     fi
 }
 
+# The client patch for the emulator, AppVer matched to the param.sfo it loads (as tools/ps4_setup/D1ClientPatch.ps1): another label and
+# the emulator skips the whole patch.
+APPVER=01.33
+write_patch() { sed "s/AppVer=\"01\.00\"/AppVer=\"$APPVER\"/g" "$D1_SRC/ps4/patches/CUSA00219-56578-lab-orbit.xml" > "$PATCH"; }
+# Sets APPVER and VERSION_TEXT. 0: the updated game; 3: the old 1.00 program; else it cannot be told.
+read_version() {
+    local out="" rc=0 label tool="$HERE/d1_ui_bridge.py"
+    local native=""; ! is_native_emu || native=native
+    out="$(python3 -I "$tool" "$D1_GAME" "$D1_UPDATE" "$D1_DATA/eboot-build.json" $native)" || rc=$?
+    out="${out//$'\r'/}"; label="${out%%$'\n'*}"; VERSION_TEXT=""
+    [[ "$out" != *$'\n'* ]] || VERSION_TEXT="${out#*$'\n'}"
+    [[ ! "$label" =~ ^[0-9A-Za-z._-]{1,16}$ ]] || APPVER="$label"
+    return "$rc"
+}
+# Stops a start of the old game before anything is launched, and makes the client patch fresh.
+check_version() {
+    local rc=0; read_version || rc=$?
+    case "$rc" in
+        0) ;;
+        3) die "$VERSION_TEXT" ;;
+        *) say "note: ${VERSION_TEXT:-Could not check the game version.} Starting anyway." ;;
+    esac
+    [[ ! -f "$PATCH" ]] || write_patch
+    [[ "$rc" != 0 ]] || check_copy      # the check knows the updated game's files only
+}
+# Stops a start of a copy of the game that is known not to run (files missing, damaged or still encrypted), as Setup does on Windows.
+check_copy() {
+    local out="" rc=0 line native="" tool="$HERE/d1_ui_bridge.py"
+    ! is_native_emu || native=native
+    [[ -f "$D1_DATA/package-check.json" ]] || say "checking your copy of the game..."
+    out="$(python3 -I "$tool" copy "$D1_GAME" "$D1_UPDATE" "$D1_DATA/package-check.json" "$(bin_dir)/d1-pkg" \
+        "$D1_SRC/ps4/fixtures/56578/package-generations.txt" $native)" || rc=$?
+    [[ "$rc" != 3 ]] || die "$out"
+    while IFS= read -r line; do [[ -z "$line" ]] || say "WARNING: $line"; done <<<"$out"
+}
+
 cmd_prepare() {
     need D1_GAME; need D1_SRC
     mkdir -p "$D1_DATA"
-    # The lab client patch with AppVer matched to a base+update dump (APP_VER 01.33).
-    sed 's/AppVer="01.00"/AppVer="01.33"/g' "$D1_SRC/ps4/patches/CUSA00219-56578-lab-orbit.xml" > "$PATCH"
-    say "ok: client patch $PATCH ($(grep -c 'AppVer="01.33"' "$PATCH") sections)"
+    read_version || true      # only the patch's label here: a start is what refuses the old game
+    write_patch
+    say "ok: client patch $PATCH ($(grep -c "AppVer=\"$APPVER\"" "$PATCH") sections)"
     if [[ "${1:-}" == hosted ]]; then say "hosted only: no ELF or manifest needed (our servers have their own)"; return 0; fi
     [[ -d "$D1_UPDATE" ]] || die "no update folder at $D1_UPDATE (set D1_UPDATE)"
     local pkg; pkg="$(bin_dir)/d1-pkg"
@@ -365,7 +441,7 @@ for sec, kv in tmpl.items():
     cfg.setdefault(sec, {}).update(kv)
 w, h = os.environ.get("D1_WIDTH", ""), os.environ.get("D1_HEIGHT", "")
 if w.isdigit() and h.isdigit() and (int(w), int(h)) != (1920, 1080):
-    cfg["D1Video"] = {**cfg.get("D1Video", {}), "width": int(w), "height": int(h)}   # F10's field of view and the rest stay; the render-size route (start_emulator sets D1_VIDEO=1 for it)
+    cfg["D1Video"] = {**cfg.get("D1Video", {}), "width": int(w), "height": int(h)}   # F10's field of view and the rest stay; the render-size route (apply_emu_env sets D1_VIDEO=1)
     print(f"ok: render size {w}x{h} (D1Video in config.json)")
 else:
     for k in ("width", "height"):
@@ -397,6 +473,7 @@ cleanup() {
     for p in "${pids[@]:-}"; do [[ -n "$p" ]] && kill "$p" 2>/dev/null || true; done
     sleep 1
     for p in "${pids[@]:-}"; do [[ -n "$p" ]] && kill -9 "$p" 2>/dev/null || true; done
+    return_keys
     [[ -z "$out" ]] || say "run folder: $out"
 }
 # A signal ends the script (the EXIT trap then runs cleanup once); without the exit, a Ctrl-C would stop the cleanup's
@@ -443,11 +520,11 @@ set_npid() {
     update_users_json "$npid" >/dev/null || say "note: the Guardian name could not be set in users.json"
 }
 
-# The client patch to start with: $PATCH, or with D1_FPS60=1 the 60 Hz one made the same way (AppVer matched to the base+update dump).
+# The client patch to start with: $PATCH, or with D1_FPS60=1 the 60 Hz one made the same way (AppVer matched the same way).
 client_patch() {
     if [[ "${D1_FPS60:-}" == 1 ]]; then
         local src="$D1_SRC/ps4/patches/CUSA00219-56578-lab-orbit-60hz.xml" dst="$D1_DATA/d1-lab-orbit-60hz-0133.xml"
-        if [[ -f "$src" ]] && sed 's/AppVer="01.00"/AppVer="01.33"/g' "$src" > "$dst"; then echo "$dst"; return 0; fi
+        if [[ -f "$src" ]] && sed "s/AppVer=\"01\.00\"/AppVer=\"$APPVER\"/g" "$src" > "$dst"; then echo "$dst"; return 0; fi
         echo "no 60 Hz client patch in this release: playing at the stock 30 Hz clock" >&2
     fi
     echo "$PATCH"
@@ -480,6 +557,24 @@ os.replace(tmp, path)
 PY
 }
 
+# The launcher's own key bindings (Settings, Keys) go into the emulator's input_config for this start; its own files come back at the end, or at the
+# next start after a kill. Nothing happens without bindings, with the PC layout off or for the native game (it has keys of its own).
+keys_tool() {
+    local tool="$HERE/d1_ui_bridge.py"
+    [[ -f "$tool" ]] || tool="$HERE/../linux/d1_ui_bridge.py"
+    python3 -I "$tool" "$@"
+}
+lend_keys() {
+    keys_lent=1
+    [[ "${D1_PC_LAYOUT:-}" != 0 ]] || { return_keys; return 0; }      # what a killed start left still goes back
+    keys_tool lend-keys "${D1_LAUNCHER_INPUT_DIR:-$CONF_DIR/input}" "$EMU_USER/input_config" || say "WARNING: your key bindings could not be applied"
+}
+return_keys() {
+    [[ -n "${keys_lent:-}" ]] || return 0
+    keys_lent=""
+    keys_tool return-keys "$EMU_USER/input_config" || say "WARNING: the emulator's own key file could not be put back; the next start tries again"
+}
+
 # The profile's emulator knobs ($1), then the Discord ones: every start of the game goes through here. The launcher's Settings are already in the environment and win over them (an empty one is skipped).
 apply_emu_env() {
     local n kv k v chosen=()
@@ -494,6 +589,7 @@ apply_emu_env() {
     for kv in ${chosen[@]+"${chosen[@]}"}; do export "$kv"; done
     # The PC layout off takes its mouse layers with it, as on Windows (the profile turns them on).
     [[ "${D1_PC_LAYOUT:-}" != 0 ]] || unset D1_MOUSE_CURSOR D1_MOUSE_BUTTONS D1_MOUSE_LOOK D1_PAD_KEEP_KEYBOARD D1_KBM_PROMPTS
+    export D1_VIDEO=1   # the in-game F10 panel at every render size, whatever the profile says, as on Windows
     export_discord_knobs
 }
 
@@ -528,6 +624,7 @@ start_emulator() {
     set_npid
     touch "$run/emu-started"
     apply_language
+    is_native_emu || lend_keys
     ( cd "$D1_EMU"
       apply_emu_env "$envfile"
       # d1native-emu.sh looks for the update itself (<game>-UPDATE) unless it is told: this script may have found <game>-patch.
@@ -536,11 +633,6 @@ start_emulator() {
       # The render size goes to it by its own name (the emulator's is in config.json); one the tester set by hand wins.
       [[ -z "${native_start:-}" ]] || export D1_KBM_PROMPTS="${D1_KBM_PROMPTS:-0}" D1_RESOLUTION="${D1_RESOLUTION:-${D1_WIDTH:-1920}x${D1_HEIGHT:-1080}}"
       [[ "${D1_LAUNCHER_SERVERS:-}" == test* ]] || unset D1_TELEPORT      # the F10 teleport is a Test server feature (from the settings file and the environment alike)
-      if [[ "${D1_WIDTH:-}" =~ ^[0-9]+$ && "${D1_HEIGHT:-}" =~ ^[0-9]+$ ]] && ! [[ "$D1_WIDTH" == 1920 && "$D1_HEIGHT" == 1080 ]]; then
-          export D1_VIDEO=1
-      fi
-      # The test teleport is a button in the in-game F10 panel (the D1 Video controls): the Windows launcher always switches that panel on.
-      [[ "${D1_TELEPORT:-}" == 1 ]] && export D1_VIDEO=1
       # On a Wayland desktop with the NVIDIA driver the emulator's window can fail ("Failed to create swapchain:
       # ErrorSurfaceLostKHR"); X11 (XWayland) works. The tester's own SDL_VIDEODRIVER, or D1_LINUX_EMU_ENV, wins.
       if [[ -z "${SDL_VIDEODRIVER:-}" && "${XDG_SESSION_TYPE:-}" == wayland && -n "${DISPLAY:-}" && -d /proc/driver/nvidia ]]; then
@@ -555,6 +647,7 @@ start_emulator() {
       else
           unset D1_NET_CONTAINED D1_NET_HOSTS D1_NET_LOW_PORT_OFFSET
       fi
+      if [[ -n "${MOVED_PORTS:-}" ]]; then export D1_NET_MOVED_PORTS="$MOVED_PORTS"; else unset D1_NET_MOVED_PORTS; fi
       env | grep -E '^(D1_|VK_|SDL_)' | grep -Ev '^(D1_PLAYER_NAME|D1_NET_SELF)=' | sort > "$run/emulator-environment.txt"
       exec "$EMU_EXE" --show-fps -p "$patch" -g "$D1_GAME/eboot.bin" ) \
         >"$run/emulator.log" 2>&1 &
@@ -562,21 +655,60 @@ start_emulator() {
     pids+=("$EMU_PID")
 }
 
+# "d1-relay: moved P=Q" lines (before `ready`): sets MOVED_PORTS and says each one.
+take_moved_ports() { # $1 = the run folder
+    local m
+    MOVED_PORTS=''
+    for m in $(sed -n 's/^d1-relay: moved \([0-9]\{1,5\}=[0-9]\{1,5\}\)[[:space:]]*$/\1/p' "$1/relay.log" 2>/dev/null); do
+        say "port ${m%=*} is used by another program; Destiny uses ${m#*=} instead"
+        MOVED_PORTS="${MOVED_PORTS:+$MOVED_PORTS,}$m"
+    done
+}
+
+# The emulator's processor time (1/100 s) and read calls so far, from its /proc folder; 0 for what cannot be read.
+emu_work() { # $1 = /proc/<pid>
+    local s reads
+    local -a f
+    s="$(cat "$1/stat" 2>/dev/null || true)"
+    read -r -a f <<<"${s##*) }" || true      # after the name: state first, utime and stime are the 12th and 13th
+    reads="$(awk '$1 == "syscr:" { print $2 }' "$1/io" 2>/dev/null || true)"
+    echo "$(( ${f[11]:-0} + ${f[12]:-0} )) ${reads:-0}"
+}
+# The start's deadline, in seconds after the start, as Get-D1BusyDeadline of Start-D1ContainedBoot.ps1: 30 s from now when the
+# emulator worked since the last look, never later than 9 minutes (the relay ends an unused session at 10); else the one it had.
+busy_deadline() { # $1 = the deadline, $2 = now, $3 = 1 when it worked
+    local next=$(( $2 + 30 ))
+    (( next <= 540 )) || next=540
+    if (( $3 && next > $1 )); then echo "$next"; else echo "$1"; fi
+}
+
 # The emulator must say it has the contained network, or it is stopped (its own refusals would otherwise go unseen).
-confirm_contained() { # $1 = run folder; waits up to 120 s
+# Before that line it reads every saved shader, which takes minutes from a cold disk, so a working one gets more than 120 s.
+confirm_contained() { # $1 = run folder; waits 120 s, up to 540 while the emulator works
     # The host address must end there: 127.77.0.2 is not 127.77.0.20.
     local run="$1" t=0 log="$EMU_USER/log/shad_log.txt"
+    local start=$SECONDS deadline=120 look=10 said=0 work cpu=0 reads=0 c r
     local want="D1 contained network: ${LAB_IP//./\\.} -> ${CONTAINED_HOST//./\\.}([^0-9]|\$)"
-    while (( t < 120 )); do
+    while :; do
         if grep -qE "$want" "$run/emulator.log" 2>/dev/null ||
            { [[ "$log" -nt "$run/emu-started" ]] && grep -qE "$want" "$log" 2>/dev/null; }; then
             say "ok: the emulator confirms its contained network ($LAB_IP -> $CONTAINED_HOST)"; return 0
         fi
         kill -0 "$EMU_PID" 2>/dev/null || die "the emulator exited before it confirmed its contained network; see $run/emulator.log"
-        sleep 1; t=$((t + 1))
+        t=$(( SECONDS - start ))
+        if (( t >= look )); then
+            look=$(( t + 10 ))
+            read -r c r <<<"$(emu_work "/proc/$EMU_PID")"
+            work=0; (( c - cpu >= 100 || r - reads >= 20 )) && work=1
+            cpu=$c reads=$r
+            deadline="$(busy_deadline "$deadline" "$t" "$work")"
+            if (( deadline > 120 && ! said )); then said=1; say "the emulator is still preparing its graphics"; fi
+        fi
+        (( t < deadline )) || break
+        sleep 1
     done
     kill "$EMU_PID" 2>/dev/null || true
-    die "the emulator did not confirm its contained network in 120 s and was stopped; see $run/emulator.log"
+    die "the emulator did not confirm its contained network in $t s and was stopped; see $run/emulator.log"
 }
 
 # Progress as the game logs it, polled (no tail -F, so no orphan to clean up).
@@ -600,11 +732,11 @@ diagnose() { # $1 = run folder
         echo "# net: $NET, host $HOST_IP, offset $OFFSET; unprivileged port start $(port_start); open files limit $(ulimit -n)"
         echo "# connects"
         local x
-        for x in "$HOST_IP $(p80)" "$HOST_IP $(p443)" "$HOST_IP 4110" "127.0.0.1 31313" "127.0.0.1 31315"; do
+        for x in "$HOST_IP ${PORT[80]:-$(p80)}" "$HOST_IP ${PORT[443]:-$(p443)}" "$HOST_IP ${PORT[4110]:-4110}" "127.0.0.1 ${PORT[31313]:-31313}" "127.0.0.1 ${PORT[31315]:-31315}"; do
             # shellcheck disable=SC2086 # the pair is two words
             port_up $x && echo "up:   $x" || echo "DOWN: $x"
         done
-        echo "curl http://$HOST_IP:$(p80)/ : $(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "http://$HOST_IP:$(p80)/" 2>&1; echo " exit=$?")"
+        echo "curl http://$HOST_IP:${PORT[80]:-$(p80)}/ : $(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "http://$HOST_IP:${PORT[80]:-$(p80)}/" 2>&1; echo " exit=$?")"
     } 2>&1 | tee "$1/diagnostics.txt" || true
 }
 
@@ -627,37 +759,116 @@ read_profile() {
         TOOLS="$D1_DATA/tools" WORKSPACE="$D1_DATA" || die "the profile could not be read"
 }
 
-# Tower characters (#1091): the orbit session's world table names the Tower North hand list only, so the plaza's and the hangar's vendors are
-# missing when it goes to the Tower. Same steps as Start-D1Session.ps1: copy the fixtures' mission folder to the staging folder, make the
+# Tower characters (#1091): the orbit and mission1 sessions' world tables name the Tower North hand list only, so the plaza's and the hangar's
+# vendors are missing when they go to the Tower. Same steps as Start-D1Session.ps1: copy the fixtures' mission folder to the staging folder, make the
 # all-areas list and the table that names it (and starts on the plaza) with tools/ps4_setup/d1-tower-npcs.py, and set D1_AH_WORLD_TABLE and
 # D1_AH_SENSOR_AUTHORITY. Returns 1 (and sets nothing) when anything is missing or fails.
-tower_npcs() { # $1 = the run folder
+tower_npcs() { # $1 = the run folder, $2 = orbit or mission1 (whose table differs)
     local tool="$D1_SRC/tools/ps4_setup/d1-tower-npcs.py" fix="$D1_SRC/ps4/fixtures/56578" stage="$D1_DATA/staging/launcher"
-    local list=sensor-clients-city_tower_all-areas.txt table="$D1_DATA/staging/launcher/mission/world-table-cine-live.txt"
+    local list=sensor-clients-city_tower_all-areas.txt option=--orbit-table name=world-table-cine-live.txt
+    [[ "$2" == mission1 ]] && option=--world-table name=world-table-tower.txt
+    local table="$D1_DATA/staging/launcher/mission/$name"
     [[ -f "$tool" ]] || { say "Tower characters: $tool is missing (update the checkout)"; return 1; }
     [[ -d "$fix/mission" ]] || return 1
     rm -rf "$stage/mission"; mkdir -p "$stage" || return 1
     cp -r "$fix/mission" "$stage/mission" || return 1
-    python3 -I "$tool" --out "$stage/mission/$list" --orbit-table "$table" --fixtures "$fix" >"$1/tower-npcs.log" 2>&1 || { say "Tower characters: d1-tower-npcs.py failed (see $1/tower-npcs.log)"; return 1; }
+    python3 -I "$tool" --out "$stage/mission/$list" "$option" "$table" --fixtures "$fix" >"$1/tower-npcs.log" 2>&1 || { say "Tower characters: d1-tower-npcs.py failed (see $1/tower-npcs.log)"; return 1; }
     export D1_AH_WORLD_TABLE="$table" D1_AH_SENSOR_AUTHORITY=3,1,0
+}
+
+# Refuses a start when the drive of the data folder, of the emulator or of the home folder has less than 1 GB free (on Windows: preflight.cpp).
+# Exit 77: the launcher starts anyway at the next Play, for what was refused (D1_DRIVE_ANYWAY=";mount|use;..."; a passed check
+# forgets it). A free space that cannot be read is skipped.
+check_drives() {
+    local pair use dir out free mount note="drive check:" full="" short="" seen="|"
+    for pair in "for its data|$D1_DATA" "for its data|$D1_DATA/runs" "to run|${D1_EMU:-}" "home|${HOME:-}"; do
+        use="${pair%%|*}"; dir="${pair#*|}"
+        while [[ ! -e "$dir" && "$dir" == */?* ]]; do dir="${dir%/*}"; done
+        out="$(df -Pk "$dir" 2>/dev/null | awk 'NR==2 && match($0, /-?[0-9]+ +[0-9]+% +/) { split(substr($0, RSTART), a, " "); print a[1]; print substr($0, RSTART + RLENGTH) }')" || out=""
+        free="${out%%$'\n'*}"; mount="${out#*$'\n'}"
+        if [[ ! "$free" =~ ^[0-9]+$ ]]; then note="$note $dir free space not readable, skipped ($use);"; continue; fi
+        if [[ "$use" == home ]]; then       # the home folder (settings, logs): only when it is on a drive of its own
+            [[ "$seen" != *"|$mount|"* ]] || continue
+            use="to run"
+        fi
+        seen="$seen$mount|"
+        note="$note $mount $((free / 1024)) MB free ($use);"
+        (( free < 1048576 )) || continue
+        short=1
+        [[ -n "$full" || "${D1_DRIVE_ANYWAY:-}" == *";$mount|$use;"* ]] ||
+            full="Drive $mount is almost full: $((free / 1024)) MB free. Destiny needs at least 1 GB there $use. Free some space first, or press Play again to try anyway."
+    done
+    if [[ -z "$short" ]]; then say "$note -> ok"
+    elif [[ -z "$full" ]]; then say "$note -> refused before; Play pressed again, starting anyway"
+    else
+        say "$note -> refused"
+        printf 'd1-linux: %s\n' "$full" >&2
+        exit 77
+    fi
+}
+
+# The launchers ask for this first, before any step of a Play (one-time setup included): old run folders out, then the drive check.
+cmd_pre_start() {
+    local tool="$HERE/d1_ui_bridge.py"
+    python3 -I "$tool" clean "$D1_DATA" || say "old session folders: the clean-up did not run"
+    check_drives
+}
+
+# Patrol enemies: each public area runs its own ambient script (ps4/scripts/56578/ambient_*) in lab/script-runner, which needs nothing
+# but Python, and a patrol's own host the beacons' terminals (patrol_*). No mission is in their table: missions play as without this.
+patrol_enemies() { # $1 = the run folder, $2 = the servers' folder
+    local fix="$D1_SRC/ps4/fixtures/56578" runner="$D1_SRC/lab/script-runner" content="$D1_DATA/content-56578" w pkgs="" dirs=""
+    local worlds=(ambient_cosmo ambient_moon ambient_venus ambient_mars ambient_hiveship patrol_deltas_com01 patrol_accel_com01 patrol_shat_com01 patrol_plains_com01)
+    [[ -f "$runner/tools/worldexport.py" ]] || { say "Patrol enemies: $runner is missing (update the checkout)"; return 1; }
+    [[ -x "$2/d1-oracle" ]] || { say "Patrol enemies: $2/d1-oracle is missing (cd $D1_SRC/ps4/d1-server && cargo build --release)"; return 1; }
+    [[ "$runner" != *[[:space:]]* ]] || { say "Patrol enemies: the path of $D1_SRC has a space, which the activity host cannot start the scripts from"; return 1; }
+    for w in "$D1_GAME/packages" "${D1_UPDATE:-}/packages"; do [[ -d "$w" ]] && pkgs="$pkgs${pkgs:+:}$w"; done
+    say "Patrol enemies: checking the enemy groups and patrol beacons (the first time they are read from your game files: some minutes)..."
+    python3 -I "$runner/tools/worldexport.py" "$2/d1-oracle" "$ELF" "$content" "$pkgs" "${worlds[@]}" >"$1/patrol-content.log" 2>&1 ||
+        { tail -n 5 "$1/patrol-content.log" >&2; say "Patrol enemies: the groups could not be read (see $1/patrol-content.log)"; return 1; }
+    tail -n 1 "$1/patrol-content.log"
+    # With the mission scripts on, the enemies run in their script host; only the beacons need this content and its runner.
+    if [[ "${D1_AH_SCRIPTS:-}" == 1 ]]; then export D1_AH_PUBLIC_AMBIENT=1 D1_AH_PUBLIC_PATROL_CONTENT="$content"; return 0; fi
+    for w in "${worlds[@]}"; do dirs="$dirs${dirs:+:}$D1_SRC/ps4/scripts/56578/$w"; done
+    echo "# no scripted mission (d1-linux.sh, D1_PATROL_ENEMIES)" >"$1/patrol-activities.txt"
+    # D1_AH_PUBLIC_AMBIENT: the enemies, and the patrols of patrol-activities.txt with the beacons' missions
+    export D1_AH_PUBLIC_AMBIENT=1 D1_AH_SCRIPTS=1 D1_AH_SCRIPTS_SIDECAR="python3 $runner/sidecar.py" D1_AH_SCRIPTS_ACTIVITIES="$1/patrol-activities.txt"
+    export D1_AH_SCRIPTS_SLICE_LISTS="$1/patrol-activities.txt"   # else the missions' step lists, several files, are read as one
+    export D1_AH_SCRIPTS_START_DELAY=10 D1_AH_SCRIPTS_INCIDENTS="$fix/incidents-56578.tsv" D1_AH_SCRIPTS_SLICE_STATES="$fix/scripts/slice-states.tsv"
+    export D1_SCRIPTS_DIR="$dirs" D1_BUNDLES_DIR="$content" D1_SCRIPTS_KNOWN_ORDERS=1 D1_SCRIPTS_NEAREST_ORDERS=1
+    # A patrol's own host has the beacons' terminals: a list for each public area, and which object a player used. As in full-game.env.
+    export D1_AH_SCRIPTS_PUBLIC_START_LIST=1 D1_AH_SCRIPTS_RELIST_PUBLIC_SLICES=1 D1_AH_SCRIPTS_RELIST_PRIVATE_SLICES=1
+    export D1_AH_SCRIPTS_INTERACTABLE=1 D1_AH_SCRIPTS_LIST_RETRY=10
+    # Its missions: the kills made in the public areas, who stands at a place to survey, and objectives with a counter and a waypoint.
+    export D1_AH_SCRIPTS_PUBLIC_INCIDENTS=1 D1_AH_SCRIPTS_PLAYER_MONITOR=1
+    export D1_AH_OBJECTIVE_INCOMING_MODE=2 D1_AH_OBJECTIVE_NO_PATH_HINT=1
+    export D1_AH_SCRIPTS_CARRIERS=1   # the public areas' dropships bring their squads
 }
 
 cmd_run() {
     need D1_GAME; need D1_SRC; need D1_EMU
+    check_drives
+    check_version
     local bin; bin="$(bin_dir)"
     resolve_emu
     for f in "$ELF" "$MANIFEST" "$PATCH"; do [[ -f "$f" ]] || die "missing $f: run d1-linux.sh prepare"; done
     for s in shadnet-server d1-responder d1-activity-host; do [[ -x "$bin/$s" ]] || die "missing $bin/$s: cd $D1_SRC/ps4/d1-server && cargo build --release"; done
     [[ -x "$EMU_EXE" ]] || die "no emulator at $EMU_EXE: build the emulator (linux/README.md)"
     has_cmd openssl || die "openssl is needed (a short-lived certificate for the sign-on names)"
-    choose_net local || exit 1
-    [[ "$NET" != contained ]] || say "NOTE: This PC on the emulator's contained network is untested (D1_LINUX_NET=contained); the lab network is the tried route."
+    choose_net || exit 1
+    [[ "$NET" != contained ]] || say "NOTE: This PC on the emulator's contained network is new on Linux; D1_LINUX_NET=lab (after net-up) is the older route."
     check_net
     # Leftovers of an earlier run that ended without its cleanup (terminal closed): only the pids that run wrote down.
     stop_leftovers "$bin"
-    local busy="" a p
-    for a in "$HOST_IP" 127.0.0.1; do for p in "$(p80)" "$(p443)" 8080 8788 3075 4110 31313 31315 32556; do
-        port_up "$a" "$p" && busy="$busy $a:$p"
+    local move=0
+    if [[ "$NET" == contained ]] && emu_has D1_NET_MOVED_PORTS; then move=1; fi
+    server_ports "$move"
+    local busy="" a p who
+    for a in "$HOST_IP" 127.0.0.1; do for p in "${PORT[@]}" 8788; do
+        port_up "$a" "$p" || continue
+        # the program's name where ss can see it (a program of the same user)
+        who="$(ss -ltnpH "sport = :$p" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)",pid=\([0-9]*\).*/ (\1, pid \2)/p' | head -n 1)" || who=""
+        busy="$busy $a:$p$who"
     done; done
     [[ -z "$busy" ]] || die "server ports already in use:$busy (another program holds them; nothing was stopped: close it, or the other run, and start again)"
 
@@ -690,10 +901,13 @@ EOF
     local want="${1:-orbit}" profile
     profile="$(pick_profile "$want")"
     mkdir -p "$D1_DATA/staging/sensor-cache"
+    if [[ "$want" == orbit ]] && mission_scripts "$profile" "$out" "$D1_SRC/bin/linux/node/node"; then profile="$out/this-pc.env"; fi
+    [[ "$want" != mission1 ]] || say "Mission scripts: off for this session. Mission 1 and the Tower play without them: start Orbit for the other missions."
     read_profile "$profile" "$out/profile" "$bin" "$out"
     ACTIVITY="$(awk -F= '$1=="ACTIVITY"{print substr($0, index($0,"=")+1)}' "$out/profile/launch.env")"
     export D1_ACTIVITY_HOST=1 D1_AH_HOST_TOKEN=0xD1A0000000000001 D1_AH_HOST_TEXT=d1ah-d1a0000000000001 D1_AH_PORT=4110
     [[ -n "$ACTIVITY" ]] && export D1_AH_ACTIVITY="$ACTIVITY"
+    cat "$out/profile/sidecar.env" >> "$out/profile/server.env"   # the activity host hands its environment on to the script host
     local kv k v
     while IFS= read -r kv; do
         [[ -n "$kv" ]] || continue; k="${kv%%=*}"; v="${kv#*=}"
@@ -710,25 +924,27 @@ EOF
     export D1_PYTHON="${D1_PYTHON:-python3}"
     [[ -z "${D1_ORACLE:-}" ]] && export D1_ORACLE="$(bin_dir)/d1-oracle"
     if [[ -z "${D1_PKGDIR:-}" ]]; then
-        if [[ -d "$D1_UPDATE/packages" ]]; then export D1_PKGDIR="$D1_UPDATE/packages"
-        elif [[ -n "${D1_GAME:-}" && -d "$D1_GAME/packages" ]]; then export D1_PKGDIR="$D1_GAME/packages"; fi
+        D1_PKGDIR="$(package_dirs)"; [[ -z "$D1_PKGDIR" ]] || export D1_PKGDIR
     fi
     # The game's own character creation at sign-in (see the header), always: after the profile, so the profile's lines cannot turn it off
     export D1_CREATE_IF_NEW=1
     # D1_STORE_SUFFIX (the launcher's "Test server on This PC"): a Guardian of its own, in the store folder with the suffix added
-    [[ -n "${D1_STORE_SUFFIX:-}" ]] && export D1_STORE_DIR="${D1_STORE_DIR:-$HOME/.d1reimagined/player-store}$D1_STORE_SUFFIX"
+    [[ -n "${D1_STORE_SUFFIX:-}" ]] && export D1_STORE_DIR="${D1_STORE_DIR:-$(d1_folder "$HOME/.project-tiger" "$HOME/.d1reimagined")/player-store}$D1_STORE_SUFFIX"
     # The Mission 1 session has no player store (the ready-made tutorial Guardian is served from files); creation needs the store, so
     # that session gets the same store knobs as the Orbit session (ps4/profiles/full-game.env). Its tutorial files seed the store's
     # first sign-on, then the created look and the class's starting kit are applied over them.
     if [[ "$want" == mission1 ]]; then
-        export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1
+        export D1_STORE=1 D1_CREATION_FLAGS=content D1_STORE_CONTROL="$out/store-control.txt" D1_CHARACTER_USER_DATA=1 D1_QUEST_STARTER=1 D1_STORY_FRONTIER=1
         [[ -f "$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv" ]] && export D1_STARTING_KIT="$D1_SRC/ps4/fixtures/56578/characters/starting-kit-retail.tsv"
     fi
-    # Settings "Tower characters" (on unless D1_LAUNCHER_TOWER_NPCS=0): the characters of all three Tower areas in an Orbit session, as the
+    # Settings "Tower characters" (on unless D1_LAUNCHER_TOWER_NPCS=0): the characters of all three Tower areas in an Orbit or Mission 1 session, as the
     # Windows launcher does (tools/launcher/Start-D1Session.ps1). A copy of the mission folder gets a list made by d1-tower-npcs.py and
-    # its world table names that list for the two Tower rows. A failure costs the extra characters, never the session.
-    if [[ "$want" == orbit && "${D1_LAUNCHER_TOWER_NPCS:-1}" != 0 ]]; then
-        tower_npcs "$out" || say "Tower characters: not set up (the Tower keeps only its first area's characters)"
+    # the session's world table names that list for the two Tower rows. A failure costs the extra characters, never the session.
+    if [[ ( "$want" == orbit || "$want" == mission1 ) && "${D1_LAUNCHER_TOWER_NPCS:-1}" != 0 ]]; then
+        tower_npcs "$out" "$want" || say "Tower characters: not set up (the Tower keeps only its first area's characters)"
+    fi
+    if [[ "$want" == orbit && "${D1_PATROL_ENEMIES:-}" == 1 ]]; then
+        patrol_enemies "$out" "$bin" || say "Patrol enemies: off for this session"
     fi
     env | grep -E '^D1_' | sort > "$out/server-environment.txt"
 
@@ -736,29 +952,29 @@ EOF
 
     # Every server listens on the host side of the network: HOST_IP (the lab address, or the contained 127.77.0.2),
     # with the game's ports 80 and 443 at p80/p443 (moved up by the offset in the contained network: no root).
-    "$bin/shadnet-server" --bind 127.0.0.1:31313 </dev/null >"$out/shadnet.log" 2>"$out/shadnet.err.log" & pids+=($!)
-    "$bin/d1-responder" --bind "$HOST_IP" --http-ports "$(p80),8080,31315,8788" --tls-ports "$(p443),32556" \
+    "$bin/shadnet-server" --bind "127.0.0.1:${PORT[31313]}" </dev/null >"$out/shadnet.log" 2>"$out/shadnet.err.log" & pids+=($!)
+    "$bin/d1-responder" --bind "$HOST_IP" --http-ports "${PORT[80]},${PORT[8080]},${PORT[31315]},8788" --tls-ports "${PORT[443]},${PORT[32556]}" --bap-port "${PORT[3075]}" \
         --cert "$out/tls.crt" --key "$out/tls.key" </dev/null >"$out/responder.log" 2>"$out/responder.err.log" & pids+=($!)
     # The loopback responder: the emulator's own WebAPI and anything the game still sends to 127.0.0.1.
     ( unset D1_STORE D1_STORE_DIR D1_STORE_PLAYER D1_STORE_CONTROL D1_MP D1_REWARDS D1_AH_PUBLIC_INSTANCES_FILE
-      exec "$bin/d1-responder" --bind 127.0.0.1 --http-ports "$(p80),8080,31315,8788" --tls-ports "$(p443),32556" \
+      exec "$bin/d1-responder" --bind 127.0.0.1 --http-ports "${PORT[80]},${PORT[8080]},${PORT[31315]},8788" --tls-ports "${PORT[443]},${PORT[32556]}" --bap-port "${PORT[3075]}" \
         --cert "$out/tls.crt" --key "$out/tls.key" </dev/null >"$out/responder-loopback.log" 2>"$out/responder-loopback.err.log" ) & pids+=($!)
-    local ah_args=(serve --bind "$HOST_IP:4110"); [[ -n "$ACTIVITY" ]] && ah_args+=(--activity "$ACTIVITY")
+    local ah_args=(serve --bind "$HOST_IP:${PORT[4110]}"); [[ -n "$ACTIVITY" ]] && ah_args+=(--activity "$ACTIVITY")
     "$bin/d1-activity-host" "${ah_args[@]}" </dev/null >"$out/activity-host.log" 2>"$out/activity-host.err.log" & pids+=($!)
     local ah_pid=$!
     write_pidfile
     say "waiting for the servers and the activity host (up to 30 minutes: a mission schedule is encoded first; a progress line every 10 s)..."
     local ok=0 t=0 seen="" x
     while (( t < 1800 )); do
-        if port_up "$HOST_IP" "$(p443)" && port_up "$HOST_IP" "$(p80)" && port_up 127.0.0.1 31313 &&
-           port_up 127.0.0.1 31315 && port_up "$HOST_IP" 4110; then ok=1; break; fi
+        if port_up "$HOST_IP" "${PORT[443]}" && port_up "$HOST_IP" "${PORT[80]}" && port_up 127.0.0.1 "${PORT[31313]}" &&
+           port_up 127.0.0.1 "${PORT[31315]}" && port_up "$HOST_IP" "${PORT[4110]}"; then ok=1; break; fi
         for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null || die "a server exited early; see $out/*.err.log"; done
-        if [[ -z "$seen" && "$(cat "$out/responder.log" 2>/dev/null)" == *"listening https://$HOST_IP:$(p443)"* ]]; then seen=$t; fi
-        if [[ -n "$seen" ]] && (( t - seen >= 15 )) && ! port_up "$HOST_IP" "$(p443)"; then
+        if [[ -z "$seen" && "$(cat "$out/responder.log" 2>/dev/null)" == *"listening https://$HOST_IP:${PORT[443]}"* ]]; then seen=$t; fi
+        if [[ -n "$seen" ]] && (( t - seen >= 15 )) && ! port_up "$HOST_IP" "${PORT[443]}"; then
             diagnose "$out"
-            die "the responder says it listens on $HOST_IP:$(p443) (since ${seen}s) but connections fail; send the diagnostics above"
+            die "the responder says it listens on $HOST_IP:${PORT[443]} (since ${seen}s) but connections fail; send the diagnostics above"
         fi
-        (( t < 60 ? t % 10 == 0 : t % 60 == 0 )) && say "  ${t}s: $HOST_IP:$(p443) $(port_up "$HOST_IP" "$(p443)" && echo up || echo down); activity host :4110 $(port_up "$HOST_IP" 4110 && echo up || echo "down (a cold host builds its codecs first)")"
+        (( t < 60 ? t % 10 == 0 : t % 60 == 0 )) && say "  ${t}s: $HOST_IP:${PORT[443]} $(port_up "$HOST_IP" "${PORT[443]}" && echo up || echo down); activity host :${PORT[4110]} $(port_up "$HOST_IP" "${PORT[4110]}" && echo up || echo "down (a cold host builds its codecs first)")"
         sleep 1; t=$((t + 1))
     done
     if [[ $ok != 1 ]]; then
@@ -855,7 +1071,8 @@ shared_session() { [[ "$1" == together || "$1" == test-together ]]; }
 
 # Settings "Run without the emulator (experimental)" (D1_LAUNCHER_NATIVE=1), as on Windows: d1native (the native/ folder of the source) stands in for
 # the emulator on a project-servers start (Our servers, the Test server), not on This PC. native/d1native-emu.sh takes the emulator's command line
-# and runs d1native. It is built here when it is not built yet or its sources changed (make decides), so the first start takes a while.
+# and runs d1native. The Linux release zip brings it ready-built (native/d1native; native/d1native.release names the source commit). A source
+# checkout builds it here when it is not built yet or its sources changed (make decides), so the first start takes a while.
 # A native start always takes the 60 Hz client patch (it carries the unsigned-manifest flag Our servers need, and d1native sets the rate on it).
 # d1native has no contained network on Linux: the lab network (net-up) is used (choose_net).
 # The separate native launcher (native/Play-Native.sh) runs a copy of this script with its own d1native-emu.sh as D1_EMU_BIN and the same
@@ -863,6 +1080,28 @@ shared_session() { [[ "$1" == together || "$1" == test-together ]]; }
 is_native_emu() { [[ "${D1_EMU_BIN:-}" == */d1native-emu.sh ]]; }
 native_files() { [[ -f "$D1_SRC/native/Makefile" && -x "$D1_SRC/native/d1native-emu.sh" ]]; }
 native_wanted() { [[ "${D1_LAUNCHER_NATIVE:-}" == 1 ]] && ! is_native_emu; }
+# The release's own ready-built d1native: the commit in its marker is the one RELEASE.txt names. A source checkout has neither.
+native_ready() {
+    local m="$D1_SRC/native/d1native.release" c
+    [[ -f "$m" && -f "$D1_SRC/native/d1native" && -f "$D1_SRC/RELEASE.txt" ]] || return 1
+    c="$(sed -n 's/^Source commit ([^)]*): *\([0-9a-f]\{7,40\}\).*/\1/p' "$D1_SRC/RELEASE.txt" | head -n 1)"
+    [[ -n "$c" && "$(head -n 1 "$m")" == "$c" ]]
+}
+
+# d1native opens SDL3, Vulkan and OpenSSL itself (dlopen, the names in native/src), so ldd cannot see them: the loader is asked for each.
+can_load() { # true when the loader finds one of these names
+    local so said
+    for so in "$@"; do said="$(LD_PRELOAD="$so" cat /dev/null 2>&1)" && [[ "$said" != *"cannot be preloaded"* ]] && return 0; done
+    return 1
+}
+native_libs() { # stops the start, before any server, when one of them is missing
+    local miss=""
+    can_load libSDL3.so.0 libSDL3.so || miss+=$'\n  libSDL3.so.0: SDL3 (Fedora: SDL3, Arch: sdl3, Debian and Ubuntu 25.04 on: libsdl3-0; Ubuntu 22.04 and 24.04 have no package)'
+    can_load libvulkan.so.1 libvulkan.so || miss+=$'\n  libvulkan.so.1: the Vulkan loader (Fedora: vulkan-loader, Arch: vulkan-icd-loader, Debian and Ubuntu: libvulkan1)'
+    can_load libssl.so.3 libssl.so || miss+=$'\n  libssl.so.3: OpenSSL 3 (Fedora: openssl-libs, Arch: openssl, Debian and Ubuntu: libssl3)'
+    [[ -z "$miss" ]] || die "Run without the emulator: d1native needs libraries this system does not have:$miss
+Install them, or turn it off in Settings to play with the emulator."
+}
 
 # make in its own process group, so that a stop (the launcher's Stop, Ctrl-C) ends the compilers too: install_traps comes later in the start.
 # The lock is held by make as well: a build that outlived its script (kill -9) still keeps a second one out of the folder.
@@ -896,8 +1135,15 @@ native_prepare() { # sets D1_EMU_BIN and D1_FPS60 for this start; without native
         say "Run without the emulator: not used, this install has no native files ($nd); Play uses the emulator"
         return 0
     fi
+    native_libs
     for c in gcc make python3; do has_cmd "$c" || miss+=("$c"); done
-    if (( ${#miss[@]} )); then
+    if native_ready; then       # never make: this system may have no compiler or C headers (SteamOS, Bazzite)
+        local lost; lost="$(ldd "$nd/d1native" 2>&1 | grep 'not found' || true)"
+        [[ -z "$lost" ]] || die "Run without the emulator: the ready-built d1native cannot start on this system, something it needs is missing:
+$lost
+Turn it off in Settings to play with the emulator."
+        say "d1native: using the one this release brings ready-built"
+    elif (( ${#miss[@]} )); then
         [[ -x "$nd/d1native" ]] ||
             die "Run without the emulator: building d1native needs ${miss[*]}. Fedora: sudo dnf install gcc make python3 SDL3 openssl fontconfig vulkan-loader-devel"
         say "NOTE: d1native could not be checked or rebuilt (missing: ${miss[*]}): starting the one built $(date -r "$nd/d1native" '+%Y-%m-%d %H:%M' 2>/dev/null || echo earlier), which may be older than this source"
@@ -906,7 +1152,7 @@ native_prepare() { # sets D1_EMU_BIN and D1_FPS60 for this start; without native
         local log="$D1_DATA/d1native-build.log"; mkdir -p "$D1_DATA"
         if ! native_build "$nd" "$log"; then
             tail -n 15 "$log" >&2
-            die "Run without the emulator: building d1native failed (the whole output is in $log). A missing header usually means a -devel package (Fedora: vulkan-loader-devel). Or turn it off in Settings to play with the emulator."
+            die "Run without the emulator: building d1native failed (the whole output is in $log). A missing header like ctype.h means this system has no C headers (SteamOS, Bazzite): the Linux release zip brings d1native ready-built. A missing vulkan/vulkan.h means a -devel package (Fedora: vulkan-loader-devel). Or turn off Run without the emulator in Settings to play with the emulator."
         fi
     fi
     [[ -x "$nd/d1native" ]] || die "Run without the emulator: d1native is not built in $nd"
@@ -917,9 +1163,11 @@ native_prepare() { # sets D1_EMU_BIN and D1_FPS60 for this start; without native
 cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = an activity index (mission1 only)
     set +x
     need D1_GAME; need D1_SRC; need D1_EMU
+    check_drives
     local session="${1:-orbit}" activity="${2:-}" bin; bin="$(bin_dir)"
     ! native_wanted || native_prepare
     resolve_emu
+    check_version
     # tower: on our servers the Tower is Mission 1's own start; the hosted set plays it and goes on to the Tower. Start-D1Session.ps1
     # (hostedTower, relay session = -Session) gives the relay --session tower and the same session-base.env emulator profile.
     # together: what the launcher's Play starts, an Orbit session in the shared server set (the relay's --session together; the same emulator profile).
@@ -976,14 +1224,19 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
     if [[ "$NET" == contained ]]; then _d1_relay_args+=(--lab-addr "$CONTAINED_HOST" --loop-ports 31313,31315); fi
     if (( OFFSET > 0 )); then _d1_relay_args+=(--low-port-offset "$OFFSET"); fi
     [[ -z "$activity" ]] || _d1_relay_args+=(--activity "$activity")
+    # A port another program holds: the relay opens a free one instead, for an emulator that can be told.
+    if [[ "$NET" == contained ]] && emu_has D1_NET_MOVED_PORTS; then _d1_relay_args+=(--move-taken-ports); fi
     # The launcher's port for the item manager on our servers (D1_LAUNCHER_ITEMS_PORT); an old answer in this folder is never this relay's.
     local items_port="${D1_LAUNCHER_ITEMS_PORT:-}"
     [[ "$items_port" =~ ^[0-9]{4,5}$ ]] && (( items_port >= 1024 && items_port <= 65535 )) || items_port=""
     unset D1_LAUNCHER_ITEMS_PORT D1_ITEMS_URL
     rm -f "$out/relay-items.txt"
     [[ -z "$items_port" ]] || _d1_relay_args+=(--items-port "$items_port")
+    # The Discord status of a hosted session: the relay writes it into the file the emulator reads (the Settings switch off: none).
+    local statusfile; statusfile="$(sed -n 's/^D1_DISCORD_STATUS_FILE=//p' "$out/profile/emulator.env" | tail -n 1)"
+    [[ "${D1_LAUNCHER_DISCORD:-}" != 0 ]] || statusfile=""
     # The address is on d1-relay's own command line and nowhere else.
-    "$bin/d1-relay" "${_d1_relay_args[@]}" </dev/null >"$out/relay.log" 2>"$out/relay.err.log" & local relay=$!; pids+=("$relay")
+    D1_DISCORD_STATUS_FILE="$statusfile" "$bin/d1-relay" "${_d1_relay_args[@]}" </dev/null >"$out/relay.log" 2>"$out/relay.err.log" & local relay=$!; pids+=("$relay")
     unset _d1_relay_url _d1_relay_args
     say "connecting to our servers (the first start of a session can take a few minutes)..."
     local t=0 line="" bad=""
@@ -997,7 +1250,7 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
         if [[ -n "$bad" ]]; then
             case "$bad" in
                 *"refused: unknown session"*) ! shared_session "$session" || die "$TOGETHER_UNSUPPORTED"; die "Hosted servers: $bad" ;;
-                *"refused: server full"*) say "Hosted servers: $bad"; say "All places are taken: wait a while and start again."; exit 75 ;;
+                *"refused: server full"*) say "Hosted servers: $bad"; say "The servers are full or being updated: wait a while and start again."; exit 75 ;;
                 *"refused: unknown key"*) say "Hosted servers: $bad"; say "Check your tester key with /tester-key in our Discord."; exit 76 ;;   # as Start-D1ContainedBoot.ps1:108
                 *"cannot bind"*) die "Hosted servers: $bad (a port below 1024 needs: d1-linux.sh net-up ports; or a build with the contained network)" ;;
                 *) die "Hosted servers: $bad (the relay's own lines are in $out/relay.log and relay.err.log; they may name our servers, so do not post them as they are)" ;;
@@ -1012,6 +1265,7 @@ cmd_hosted() { # $1 = orbit | mission1 | tower | together | test-together, $2 = 
         [[ -n "$peer" ]] || die "$TOGETHER_UNSUPPORTED"
         export D1_NET_SELF="${peer%% *}" D1_PLAYER_NAME="${peer#* }"    # the game's address there; the name it signs in as (set_npid)
     fi
+    take_moved_ports "$out"
     say "relay ready (${line#d1-relay: ready }; network: $NET). Starting the game; press X at the title."
     if [[ -n "$items_port" ]]; then
         # The items line follows `ready` at once; none within 2 s (an older relay client prints no line) means none.
@@ -1063,17 +1317,8 @@ cmd_items_env() {
     # The oracle refuses to start without its build registry, and the item manager's talent-grid helper (a subclass's abilities, a weapon's
     # perks) runs it: without these a subclass it gives has no talent grid ("the item has no talent grid"), so its abilities cannot follow.
     printf 'D1_REPO=%s\nD1_BUILDS=%s\nD1_BUILD=later-56578\n' "$D1_SRC" "$D1_SRC/ps4/capture-rig/builds.json"
-    # The oracle reads the content from one packages folder: the update's (build 56578), else the game's.
-    if [[ -d "${D1_UPDATE:-}/packages" ]]; then printf 'D1_PKGDIR=%s\n' "$D1_UPDATE/packages"
-    elif [[ -n "${D1_GAME:-}" && -d "$D1_GAME/packages" ]]; then printf 'D1_PKGDIR=%s\n' "$D1_GAME/packages"; fi
-    # A run that sets no D1_STORE_DIR saves Guardians where the responder defaults to on Linux (~/.d1reimagined/player-store), which is not
-    # where the item manager looks without being told. A run that sets its own folder (the full-game profile) is found from its run folder.
-    local newest set_dir=""
-    newest="$(ls -1d "$D1_DATA"/runs/*/ 2>/dev/null | grep -v -- '-hosted/$' | tail -1 || true)"
-    [[ -z "$newest" ]] || set_dir="$(cat "$newest/server-environment.txt" "$newest/profile/server.env" 2>/dev/null | grep '^D1_STORE_DIR=.' || true)"
-    if [[ -z "$set_dir" && -d "$HOME/.d1reimagined/player-store" ]]; then
-        printf 'D1_STORE_DIR=%s\n' "$HOME/.d1reimagined/player-store"
-    fi
+    local packages; packages="$(package_dirs)"
+    [[ -z "$packages" ]] || printf 'D1_PKGDIR=%s\n' "$packages"
 }
 
 # Where the This PC servers keep the Guardian for session $1 (orbit by default): the session's profile D1_STORE_DIR (the full-game profile
@@ -1088,19 +1333,18 @@ cmd_store_dir() {
     done < "$tmp/profile/server.env"
     rm -rf "$tmp"
     (( found )) || dir="${D1_STORE_DIR:-}"
-    printf '%s\n' "${dir:-$HOME/.d1reimagined/player-store}${D1_STORE_SUFFIX:-}"
+    printf '%s\n' "${dir:-$(d1_folder "$HOME/.project-tiger" "$HOME/.d1reimagined")/player-store}${D1_STORE_SUFFIX:-}"
 }
 
-# Exit 0 when a This PC session is running, from any source (this script's pid file, or the servers' ports taken by something), else 1.
+# Exit 0 when a This PC session is running, from any source (this script's pid file, or one of our servers), else 1. Another program
+# on one of our ports is not a session. The kernel cuts a process name to 15 characters.
 cmd_running() {
-    local owner a p
+    local owner
     if [[ -s "$PIDFILE" ]]; then
         owner="$(head -n 1 "$PIDFILE")"
         if [[ "$owner" =~ ^[0-9]+$ ]] && pid_is "$owner" "d1-linux.sh"; then exit 0; fi
     fi
-    for a in "$LAB_IP" 127.0.0.1; do for p in 31313 31315 32556 4110; do
-        if port_up "$a" "$p"; then exit 0; fi
-    done; done
+    if grep -qxE 'd1-responder|shadnet-server|d1-activity-hos' /proc/[0-9]*/comm 2>/dev/null; then exit 0; fi
     exit 1
 }
 
@@ -1111,8 +1355,8 @@ cmd_status() {
     say "ports below 1024 for ordinary programs: $( low_ports_ok && echo yes || echo "no (start $(port_start))" ) (only needed for the lab network)"
     resolve_emu 2>/dev/null || true
     if [[ -n "${D1_EMU:-}" && -f "$EMU_EXE" ]]; then
-        choose_net hosted 2>/dev/null || true
-        say "emulator: $EMU_EXE; network for hosted: $NET$( (( OFFSET > 0 )) && echo ", ports 80/443 at +$OFFSET" ); for run (This PC): $( [[ "${D1_LINUX_NET:-auto}" == contained ]] && echo "contained (untested)" || echo lab )"
+        choose_net 2>/dev/null || true
+        say "emulator: $EMU_EXE; network: $NET$( (( OFFSET > 0 )) && echo ", ports 80/443 at +$OFFSET" )"
     else
         say "emulator: not found (set D1_EMU to the folder holding shadps4; linux/README.md says how to build it)"
     fi
@@ -1133,7 +1377,7 @@ cmd_status() {
 case "${1:-}" in
     prepare) cmd_prepare "${2:-}" ;; net-up) cmd_net_up "${2:-}" ;; net-down) cmd_net_down ;;
     config) cmd_config ;; run) cmd_run "${2:-}" ;; hosted) cmd_hosted "${2:-orbit}" "${3:-}" ;;
-    status) cmd_status ;; perfcheck) cmd_perfcheck ;; items-env) cmd_items_env ;;
+    status) cmd_status ;; pre-start) cmd_pre_start ;; perfcheck) cmd_perfcheck ;; items-env) cmd_items_env ;;
     store-dir) cmd_store_dir "${2:-}" ;; running) cmd_running ;;
     *) sed -n '3,20p' "$0"; exit 2 ;;
 esac

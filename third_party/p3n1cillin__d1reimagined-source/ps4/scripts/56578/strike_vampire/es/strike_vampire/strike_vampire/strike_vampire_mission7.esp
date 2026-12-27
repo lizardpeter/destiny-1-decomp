@@ -9,6 +9,7 @@
 strike_vampire_objective kill_bay_generic_objective
 object depot_entrance_door_object
 encounter_handle bundle_9f24395b
+encounter_handle strike_vampire  # recorded sequences
 
 script init(): pass
 
@@ -21,3 +22,10 @@ script main():
     bundle_9f24395b.begin_boss()
     sleep_until(bundle_9f24395b.boss_cleared())
     kill_bay_generic_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(kill_bay_generic_objective.seq_is_done())
+    strike_vampire.mns02_100_120.cue_start()
+# end of recorded sequences

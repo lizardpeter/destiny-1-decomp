@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+# SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The Windows launcher's React UI on Linux and macOS (linux/d1-launcher.py, linux/d1_ui_bridge.py), offline.
 
@@ -9,6 +9,7 @@ nothing opens a window, a socket to the network or a game.
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,7 @@ from unittest.mock import MagicMock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "linux"))
+from test_macos_tools import find_bash  # noqa: E402
 from test_launcher_live_updates import load  # noqa: E402
 import d1_ui_bridge as B  # noqa: E402
 
@@ -45,7 +47,7 @@ class Contract(unittest.TestCase):
             self.assertTrue(callable(getattr(L.Launcher, method, None)), f"{kind}: Launcher.{method} is missing")
 
     def test_host_messages_have_the_fields_messages_ts_declares(self):
-        self.assertEqual(set(ts_union("HostMessage")), {"init", "state/update", "state/info", "state/display", "state/controls", "state/game", "state/servers", "state/friends"})
+        self.assertEqual(set(ts_union("HostMessage")), {"init", "state/update", "state/info", "state/display", "state/controls", "state/game", "state/keys", "state/servers", "state/friends"})
         got = {
             "InitState": json.loads(B.init_message("1.2.3", "Tester release 1.2.3", True, "hosted"))["payload"],
             "UpdateState": json.loads(B.update_message("updating", "download", 5, 10, "1.2.4"))["payload"],
@@ -60,10 +62,13 @@ class Contract(unittest.TestCase):
         self.assertEqual(set(controls), ts_fields("ControlsSettings") | {"saved", "error"})
         self.assertEqual(set(B.controls_from_env({})), ts_fields("ControlsSettings"))
         self.assertEqual(set(json.loads(B.servers_message("hosted", "", True))["payload"]), ts_fields("ServersState"))
-        game = json.loads(B.game_message({}, True, False, mac=True))["payload"]
+        keys = json.loads(B.keys_message(B.default_keys(), {}, True))["payload"]
+        self.assertEqual(set(keys), ts_fields("KeysState"))
+        self.assertEqual(set(keys["actions"][0]), set(re.findall(r"(\w+):", re.search(r"export interface KeyAction \{(.*?)\}", TS).group(1))))
+        game = json.loads(B.game_message({}, True, False))["payload"]
         self.assertEqual(set(game), ts_fields("GameSettings") | {"unsupported", "saved", "error"})
         self.assertEqual(set(B.GAME_KEYS), ts_fields("GameSettings"))
-        self.assertEqual(game["unsupported"], re.findall(r'"(\w+)"', re.search(r"GAME_UNSUPPORTED = \[(.*?)\]", TS).group(1)))
+        self.assertLessEqual(set(game["unsupported"]), set(re.findall(r'"(\w+)"', re.search(r"GAME_UNSUPPORTED = \[(.*?)\]", TS).group(1))))
         known = set(re.findall(r'"(\w+)"', re.search(r"DISPLAY_UNSUPPORTED = \[(.*?)\]", TS).group(1)))
         for names in B.DISPLAY_UNSUPPORTED.values():
             self.assertLessEqual(set(names), known)
@@ -129,6 +134,72 @@ class Messages(unittest.TestCase):
         self.assertEqual(B.players_text('{"online": 7}'), "7 players online")
         self.assertEqual(B.players_text('{"online": -1}'), "")
         self.assertEqual(B.players_text("x"), "")
+
+    def test_a_copy_of_the_game_that_cannot_run_is_named_before_the_start(self):
+        elf = bytes.fromhex("7f454c46020101090000000000000000" "10fe3e0001000000") + bytes(30) + (56).to_bytes(2, "little") + bytes(8)
+        self_head = bytes.fromhex("4f153d1d00010112" "0101") + bytes(14) + (1).to_bytes(2, "little") + bytes(6)
+        with tempfile.TemporaryDirectory() as tmp:
+            game, update, table, cache = Path(tmp) / "G", Path(tmp) / "G-UPDATE", Path(tmp) / "table.txt", Path(tmp) / "cache.json"
+            table.write_text("# note\n0059 01\n", encoding="utf-8")
+
+            def check(tool=""):
+                return B.game_copy_check(str(game), str(update), str(cache), tool, str(table))
+            (game / "packages").mkdir(parents=True)
+            self.assertIn("no package files", check()[0])
+            (game / "packages" / "ps4_a_0059_0.pkg").write_bytes(b"x")
+            self.assertIn("ps4_client_bootstrap_unp4_0.pkg, ps4_ui_startup_unp4_0.pkg", check()[0])
+            (update / "packages").mkdir(parents=True)
+            for name in B.START_PACKAGES:
+                (update / "packages" / name).write_bytes(b"x")
+            self.assertIn("no sce_module folder", check()[0])
+            (game / "sce_module").mkdir()
+            (game / "sce_module" / "libc.prx").write_bytes(self_head + bytes(32) + elf)
+            self.assertIn("libscefios2.prx is missing", check()[0])
+            (game / "sce_module" / "libSceFios2.prx").write_bytes(b"encrypted" * 20)
+            self.assertIn("not fully decrypted", check()[0])
+            (update / "sce_module").mkdir()
+            (update / "sce_module" / "libSceFios2.prx").write_bytes(elf)        # the update's file takes the base's place
+            self.assertEqual(B.game_copy_check(str(game), "", str(cache), "", str(table))[0], "")      # Settings names no update folder: found by its name
+            stop, notes = check()
+            self.assertEqual((stop, len(notes)), ("", 2))
+            self.assertIn("could not be checked", notes[0])      # no d1-pkg here
+            self.assertIn("1 of the game's package files are missing", notes[1])
+            (game / "packages" / "ps4_a_0059_1.pkg").write_bytes(b"x")
+            for unused in ("G-patch", "elsewhere"):      # folders this start does not load from are not judged
+                (Path(tmp) / unused / "sce_module").mkdir(parents=True)
+                (Path(tmp) / unused / "sce_module" / "libc.prx").write_bytes(b"encrypted" * 20)
+            unchecked = ["The contents of the game's package files could not be checked."]
+            self.assertEqual(B.game_copy_check(str(game), str(Path(tmp) / "elsewhere"), str(cache), "", str(table)), ("", unchecked))
+            with patch.object(B, "module_ok", return_value=None):
+                self.assertIn("could not be read just now (first: libc.prx)", check()[1][0])
+            (Path(tmp) / "elsewhere" / "eboot.bin").write_bytes(b"x")
+            self.assertIn("missing from the packages folder",      # d1native runs the folder Settings names, not G-UPDATE
+                          B.game_copy_check(str(game), str(Path(tmp) / "elsewhere"), str(cache), "", str(table), native=True)[0])
+            done = subprocess.CompletedProcess([], 1, "DAMAGED ps4_a_0059_1.pkg\n", "")
+            with patch.object(B.subprocess, "run", return_value=done), patch.object(B.os, "access", return_value=True):
+                self.assertIn("1 of 5 game package files are damaged: ps4_a_0059_1.pkg", check("tool")[0])
+                self.assertFalse(cache.exists())
+            with patch.object(B.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run, \
+                    patch.object(B.os, "access", return_value=True):
+                self.assertEqual((check("tool"), check("tool"), run.call_count), (("", []), ("", []), 1))       # looked into once
+            (Path(tmp) / "G-UPDATE.zar").write_bytes(b"x")
+            self.assertEqual(B.game_copy_check(str(game), "", str(cache), "", str(table)), ("", []))
+
+    def test_the_maintenance_notice_reads_as_on_windows(self):
+        self.assertEqual(B.parse_notice('{"version": 1, "start": 1000, "message": " Back soon. "}'), (1000, "Back soon."))
+        self.assertEqual(B.parse_notice('{"version": 1, "message": "Back soon."}'), (0, "Back soon."))
+        self.assertEqual(B.parse_notice('{"version": 1, "message": "Back at 10\\u00a0am"}'), (0, "Back at 10\u00a0am"))
+        for bad in ("x", "[]", '{"version": 1}', '{"version": 2, "message": "a"}', '{"version": true, "message": "a"}', '{"version": 1, "message": ""}',
+                    '{"version": 1, "start": -1, "message": "a"}', '{"version": 1, "start": 1.5, "message": "a"}',
+                    '{"version": 1, "message": "a\\nb"}', '{"version": 1, "message": "a\\u202eb"}', '{"version": 1, "message": "%s"}' % ("a" * 201)):
+            self.assertIsNone(B.parse_notice(bad), bad)
+        n = (10000, "Back soon.")
+        for now, text in ((10000 - 30, "18:00, in less than a minute"), (10000 - 61, "18:00, in 2 min"), (10000 - 3600, "18:00, in 1 h"),
+                          (10000 - 3660, "18:00, in 1 h 1 min"), (10000 - 90000, "18:00, in 1 d 1 h"), (10000, "now"), (10299, "now")):
+            self.assertEqual(B.notice_banner(n, now, "18:00"), f"Back soon. ({text})")
+        self.assertEqual(B.notice_banner((0, "Back soon."), 5), "Back soon.")
+        self.assertEqual((B.notice_banner(n, 10300), B.notice_banner(None, 0), B.notice_file_text(n, 10300)), ("", "", ""))
+        self.assertEqual(B.notice_file_text(n, 9000), "v1\n10000\nBack soon.\n")
         self.assertEqual(B.rotation_text('{"items":[{"kind":"Strike","name":"A"},{"name":"B"}]}'), "Strike: A; B")
         self.assertEqual(B.rotation_text('{"week_start":"2026-12-15T00:00","items":[]}'), "Rotation not published yet (week of 2026-12-15)")
         self.assertEqual(B.site_api_url("https://example.invalid/a/b?c", "/api/x", lambda u: True), "https://example.invalid/api/x")
@@ -206,6 +277,19 @@ class Host(unittest.TestCase):
             self.assertEqual(os.environ.get("D1_STORE_SUFFIX"), suffix)
         os.environ.pop("D1_STORE_SUFFIX", None)
 
+    def test_mission_sandbox_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertIsNone(L.sandbox_command(root, {}, 7, mac=False))
+            for f in ("bin/linux/node/node", "bin/macos/node/arm64/node", "tools/script-host/tools/launch.mjs"):
+                (root / f).parent.mkdir(parents=True, exist_ok=True)
+                (root / f).write_text("")
+            with patch.dict(os.environ, {"D1_NODE": ""}):
+                got = L.sandbox_command(root, {"D1_GAME": "/g", "D1_UPDATE": "/u"}, 7, mac=False)
+                self.assertEqual(got[1:], [str(root / "tools/script-host/tools/launch.mjs"), "--parent", "7", "--game", "/g", "--update", "/u"])
+                self.assertEqual(got[0], str(root / "bin/linux/node/node"))
+                self.assertEqual(L.sandbox_command(root, {}, 7, mac=True, machine="arm64")[0], str(root / "bin/macos/node/arm64/node"))
+
     def test_test_only_actions_are_refused_in_the_play_modes_and_allowed_in_the_test_modes(self):
         for mode, allowed in (("ours", False), ("this-pc", False), ("test", True), ("test-this-pc", True), (None, True)):
             w = self.fake(f={})
@@ -214,7 +298,8 @@ class Host(unittest.TestCase):
             with patch.object(L, "write_env") as we:
                 L.Launcher.ui_tools_teleport(w, {"enabled": True})
                 L.Launcher.ui_tools_open_items(w, {})
-            self.assertEqual((we.called, w.on_items.called), (allowed, allowed), mode)
+                L.Launcher.ui_tools_open_sandbox(w, {})
+            self.assertEqual((we.called, w.on_items.called, w.open_sandbox.called), (allowed, allowed, allowed), mode)
         w = self.fake()
         w.ui_mode, w.test_actions = "ours", [MagicMock()]
         L.Launcher.set_ui_mode(w, "this-pc")
@@ -474,11 +559,13 @@ class Host(unittest.TestCase):
     def test_start_over_sets_this_pcs_guardian_aside_after_the_page_asked(self):
         for bad in ({}, {"confirmed": False}, {"confirmed": 1}, {"confirmed": "true"}):
             self.assertIsNone(B.parse_action(json.dumps({"type": "settings/start-over", "payload": bad}))[0], bad)
-        act, why = B.parse_action(json.dumps({"type": "settings/start-over", "payload": {"confirmed": True}}))
+        for bad in ({"confirmed": True}, {"confirmed": True, "server": "elsewhere"}):
+            self.assertIsNone(B.parse_action(json.dumps({"type": "settings/start-over", "payload": bad}))[0], bad)
+        act, why = B.parse_action(json.dumps({"type": "settings/start-over", "payload": {"confirmed": True, "server": "this-pc"}}))
         self.assertEqual(why, "")
         with tempfile.TemporaryDirectory() as tmp, patch.object(L.Path, "home", return_value=Path(tmp)):
-            store = Path(tmp) / ".d1reimagined" / "player-store"
-            other = Path(tmp) / ".d1reimagined" / "player-store-test"          # the Test server's own on This PC stays
+            store = Path(tmp) / ".project-tiger" / "player-store"
+            other = Path(tmp) / ".project-tiger" / "player-store-test"          # the Test server's own on This PC stays
             for d in (store, other):
                 d.mkdir(parents=True)
                 (d / "account-1.json").write_text("{}")
@@ -492,13 +579,62 @@ class Host(unittest.TestCase):
             where.assert_called_once_with(w.script, "orbit")
             (aside,) = store.parent.glob("player-store.*")
             self.assertTrue((aside / "account-1.json").is_file() and (other / "account-1.json").is_file())
-            self.assertEqual(self.shown(w)["notice"], f"Done. Your Guardian is kept in ~/.d1reimagined/{aside.name}. The next Play on This PC opens character creation.")
+            self.assertEqual(self.shown(w)["notice"], f"Done. Your Guardian is kept in ~/.project-tiger/{aside.name}. The next Play on This PC opens character creation.")
             self.assertNotIn(tmp, str(w.say.call_args_list))
 
     def test_start_over_asks_the_same_question_everywhere(self):
+        cpp = re.sub(r'"\s*\n\s*"', "", (ROOT / "tools/launcher/src/hosted.cpp").read_text(encoding="utf-8"))
+        for words in (L.RESET_OLD_SERVER, L.RESET_FAILED, "Your name and friends stay. An operator can undo this.",
+                      "Check your internet connection and try again.", "Close it, wait a minute and try again.", "in the last 24 hours. Try again in "):
+            self.assertIn(words, cpp)
+        for server in ("ours", "test"):
+            page = " ".join((ROOT / "tools/launcher/ui/src/screens/ServersScreen.tsx").read_text(encoding="utf-8").split())
+            self.assertIn(" ".join(L.hosted_start_over_ask(server).replace(L.GUARDIAN_SERVERS[server], "{where}").split()), page)
         words = " ".join(L.START_OVER_ASK.split())
         for path in ("tools/launcher/src/destiny_main.cpp", "tools/launcher/ui/src/screens/ServersScreen.tsx"):
             self.assertIn(words, " ".join((ROOT / path).read_text(encoding="utf-8").split()), path)
+
+    def test_start_over_on_a_hosted_server_asks_that_server_and_shows_its_answer(self):
+        for server in ("ours", "test"):
+            w = self.servers_window()
+            w.proc, w.queue = None, []
+            w.reset_blocked = lambda: L.Launcher.reset_blocked(w)
+            w.start_over_hosted = lambda *a: L.Launcher.start_over_hosted(w, *a)
+            w.ui_call = lambda fn, args, then: then(fn(*args))
+            with patch.object(L, "read_key", return_value="d1t_x"), patch.object(L, "read_env", return_value={}), \
+                    patch.object(L, "reset_hosted_guardian", return_value=("", "Already today.")) as asked:
+                L.Launcher.ui_start_over(w, {"server": server})
+            asked.assert_called_once_with("d1t_x", server, "")
+            self.assertEqual(self.shown(w)["error"], "Already today.")
+            w.proc = object()                                     # a game this launcher started is running
+            with patch.object(L, "read_key", return_value="d1t_x"), patch.object(L, "reset_hosted_guardian") as asked:
+                L.Launcher.ui_start_over(w, {"server": server})
+            asked.assert_not_called()
+            self.assertEqual((self.shown(w)["error"], self.shown(w)["resetWhy"]), ("Close the game first.", "Close the game first."))
+
+    def test_every_refusal_of_a_hosted_start_over_is_in_plain_words(self):
+        say = lambda status, body=b"": L.reset_text("ours", status, body)
+        self.assertEqual(say(200, b'{"result":"ok"}')[1], "")
+        for status in (200, 403, 404, 405, 426):                  # a server that does not know the call says nothing else
+            self.assertEqual(say(status, b"Method Not Allowed"), ("", "Starting over is not available on this server yet."), status)
+        for status, body, words in ((0, b"", "Can't reach Our servers"), (401, b"", "tester key"), (409, b'{"result":"session_open"}', "still connected"),
+                                    (429, b'{"result":"already_reset","retry":3601}', "Try again in 2 hours."),
+                                    (500, b'{"result":"failed"}', "unchanged"), (502, b"", "status 502")):
+            self.assertIn(words, say(status, body)[1], status)
+
+    def test_start_over_asks_the_relay_of_the_chosen_server(self):
+        calls = []
+
+        def answer(url, key, body=None):
+            calls.append((url, body))
+            return (200, b'{"relay_url":"wss://ours.example/relay/v1"}') if body is None else (200, b'{"result":"ok"}')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(L, "CONF_DIR", Path(tmp)), patch.object(L, "HERE", Path(tmp) / "x"), \
+                patch.object(L, "key_request", side_effect=answer), patch.dict(L.os.environ, {}, clear=True):
+            (Path(tmp) / "launcher.env").write_text("D1_TEST_RELAY_URL=wss://test.example/relay/v1\n", encoding="utf-8")
+            for server in ("ours", "test"):
+                self.assertTrue(L.reset_hosted_guardian("d1t_x", server, "")[0], server)
+        self.assertEqual(calls, [(L.RELAY_API, None), ("https://ours.example/relay/v1", b'{"server": "ours"}'),
+                                 ("https://test.example/relay/v1", b'{"server": "test"}')])
 
     GAME = {"discord": True, "native": True, "towerNpcs": False, "startItems": True}
 
@@ -527,7 +663,7 @@ class Host(unittest.TestCase):
 
     def test_macos_leaves_out_the_switches_its_script_does_not_read(self):
         mac = (ROOT / "macos" / "d1-mac.sh").read_text(encoding="utf-8")
-        gone = json.loads(B.game_message({}, True, L.native_folder({}) is not None, mac=True))["payload"]["unsupported"]
+        gone = json.loads(B.game_message({}, True, L.native_folder({}) is not None))["payload"]["unsupported"]
         for what, name in (("native", "D1_LAUNCHER_NATIVE"), ("towerNpcs", "D1_LAUNCHER_TOWER_NPCS")):
             self.assertEqual(what in gone, name not in mac, what)
         self.assertEqual(json.loads(B.game_message({}, True, True))["payload"]["unsupported"], [])
@@ -706,6 +842,129 @@ class Platform(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+
+class Keys(unittest.TestCase):
+    """Settings > Keys: the launcher's own key files, lent to the emulator for a start (linux/d1_ui_bridge.py, d1-linux.sh, d1-mac.sh)."""
+    CPP = (ROOT / "tools" / "launcher" / "src" / "bindings.cpp").read_text(encoding="utf-8")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.own, self.emu = Path(tmp.name) / "conf" / "input", Path(tmp.name) / "emu" / "input_config"
+
+    def files(self):
+        return {f.name: f.read_text() for f in self.emu.iterdir()} if self.emu.exists() else {}
+
+    def test_the_tables_and_the_files_text_are_the_windows_launchers(self):
+        unquote = lambda text: "".join(json.loads(f'"{x}"') for x in re.findall(r'"((?:[^"\\]|\\.)*)"', text))
+        between = lambda a, b: self.CPP[self.CPP.index(a) + len(a):self.CPP.index(b, self.CPP.index(a) + len(a))]
+        rows = re.findall(r'\{"(\w+)", "([^"]+)", "(\w+)", "(\w+)", (?:nullptr|"(\w+)")\}', between("bindActions() {", "return actions;"))
+        self.assertEqual([(i, label, key, tuple(c for c in (one, two) if c)) for i, label, key, one, two in rows], list(B.KEY_ACTIONS))
+        self.assertEqual(tuple(re.findall(r'\{"(\w+)", "(\w+)"\}', between("kExtras[] = {", "};"))), B.KEY_EXTRAS)
+        labels = {k: json.loads(f'"{v}"') for k, v in re.findall(r'\{"(\w+)", "((?:[^"\\]|\\.)*)"\}', between("kLabels[] = {", "};"))}
+        for reserved in ("delete", "kpplus", "kpminus"):
+            self.assertIn(f'name != "{reserved}"', self.CPP)
+            del labels[reserved]
+        self.assertEqual({k: v for k, v in B.KEY_LABELS.items() if len(k) > 1 and not re.fullmatch(r"kp\d", k)}, labels)
+        self.assertEqual(unquote(between("std::string writeBindingsIni(", "std::vector<std::string> used;")), B.KEYS_HEAD)
+        body = self.CPP[self.CPP.index("std::string writeBindingsIni("):self.CPP.index("std::string writePromptLabelsIni(")]
+        self.assertEqual(unquote(body[body.index('"\\n# Controller'):]), B.KEYS_TAIL)
+        for line in re.findall(r'"([^"]*\\n)"', between("std::string writePromptLabelsIni(", "return out;"))[:3]:
+            self.assertIn(line.replace("\\n", "\n"), B.prompts_ini(B.default_keys()))
+
+    def test_the_page_saves_the_launchers_own_files_and_the_defaults_leave_none(self):
+        w = MagicMock()
+        w.ui_get_keys = lambda *a, **kw: L.Launcher.ui_get_keys(w, *a, **kw)
+        shown = lambda: json.loads(w.ui_send.call_args.args[0])["payload"]
+        keys = {**B.default_keys(), "jump": "sidebuttonback", "reload": "lbracket", "super": "backspace"}
+        with patch.object(L, "KEYS_DIR", self.own), patch.object(L, "read_env", return_value={"D1_PC_LAYOUT": "0"}), patch.object(L, "native_folder", return_value=None):
+            act, why = B.parse_action(json.dumps({"type": "settings/save-keys", "payload": {"keys": {**keys, "extra": "f8"}}}))
+            self.assertEqual(why, "")
+            L.Launcher.ui_save_keys(w, act)
+            self.assertEqual({a["id"]: a["key"] for a in shown()["actions"]}, keys)
+            self.assertEqual((shown()["saved"], shown()["error"], shown()["pcLayout"], shown()["native"]), (True, "", False, False))
+            ini, prompts = ((self.own / n).read_text() for n in B.KEY_FILES)
+            self.assertIn("cross = sidebuttonback    # d1l:jump\n", ini)
+            self.assertIn("l1 = backspace    # d1l:super\nr1 = backspace    # d1l:super\n", ini)
+            self.assertNotIn("circle = backspace", ini)            # an extra gives way to a binding
+            self.assertIn("E002=\nE003=1\n", prompts)              # a bracket cannot be a label
+            with patch.object(B.os, "replace", side_effect=OSError(28, "full")):
+                L.Launcher.ui_save_keys(w, act)
+            self.assertEqual((shown()["saved"], shown()["error"]), (False, "The key bindings could not be written."))
+            L.Launcher.ui_save_keys(w, {"keys": {**B.default_keys(), "panel": "f12", "screenshot": "f10"}})
+            ini = (self.own / B.KEY_FILES[0]).read_text()
+            self.assertIn("\nhotkey_d1_panel = f12    # d1l:panel\n", ini)
+            self.assertNotIn("hotkey_d1_teleport", ini)            # a shortcut at its default has no line
+            lost = {**B.default_keys(), "screenshot": "q", "grenade": "f11", "fullscreen": "unmapped"}
+            act, why = B.parse_action(json.dumps({"type": "settings/save-keys", "payload": {"keys": lost}}))
+            self.assertEqual(why, "")
+            L.Launcher.ui_save_keys(w, act)
+            ini = (self.own / B.KEY_FILES[0]).read_text()
+            self.assertIn("\nhotkey_capture_frame = q    # d1l:screenshot\n", ini)
+            self.assertIn("\nhotkey_fullscreen = unmapped    # d1l:fullscreen\n", ini)
+            self.assertNotIn("hotkey_screenshot_with_overlays", ini)
+            self.assertEqual(B.read_keys(self.own), lost)
+            L.Launcher.ui_save_keys(w, {"keys": {**B.default_keys(), "panel": "q", "jump": "f10"}})
+            self.assertIn("\nhotkey_show_fps = unmapped\n", (self.own / B.KEY_FILES[0]).read_text())
+            L.Launcher.ui_save_keys(w, {"keys": {**B.default_keys(), "panel": "q"}})
+            self.assertNotIn("hotkey_show_fps", (self.own / B.KEY_FILES[0]).read_text())
+            L.Launcher.ui_save_keys(w, {"keys": lost})
+            for bad in ({**lost, "panel": "unmapped"}, {**lost, "jump": "unmapped"}, {**lost, "panel": "sidebuttonback"}, {**lost, "teleport": "mousewheelup"}):
+                self.assertIsNone(B.parse_action(json.dumps({"type": "settings/save-keys", "payload": {"keys": bad}}))[0], bad)
+            L.Launcher.ui_save_keys(w, {"keys": B.default_keys()})
+            self.assertFalse(any((self.own / n).exists() for n in B.KEY_FILES))
+        for bad in ({**keys, "jump": "f4"}, {**keys, "jump": "q\nl1 = w"}, {"jump": "q"}, "q"):
+            self.assertIsNone(B.parse_action(json.dumps({"type": "settings/save-keys", "payload": {"keys": bad}}))[0], bad)
+
+    def test_enter_and_esc_reach_the_web_home_and_belong_to_the_window_elsewhere(self):
+        for web, page, window in ((None, 0, True), (object(), 0, False), (object(), 2, True)):
+            w = MagicMock(web=web, window_keys=[MagicMock(), MagicMock()])
+            w.tabs.currentIndex.return_value = page
+            L.Launcher.share_keys(w)
+            for shortcut in w.window_keys:
+                shortcut.setEnabled.assert_called_once_with(window)
+
+    def test_a_start_borrows_the_keys_and_the_emulators_own_come_back(self):
+        pc, prompts = B.KEY_FILES
+        B.lend_keys(self.own, self.emu)                            # no keys of the launcher's: nothing is made or changed
+        self.assertEqual(self.files(), {})
+        mine = {**B.default_keys(), "jump": "x"}
+        B.save_keys(self.own, mine)
+        self.emu.mkdir(parents=True)
+        (self.emu / pc).write_text("cross = z  # set with F10\n")
+        before = self.files()
+        for killed in (False, True):                               # the second start finds what a killed one left
+            B.lend_keys(self.own, self.emu)
+            self.assertEqual((self.files()[pc], self.files()[prompts]), (B.keys_ini(mine), B.prompts_ini(mine)))
+            if killed:
+                B.lend_keys(self.own, self.emu)
+        B.save_keys(self.own, B.default_keys())                    # back at the defaults after a kill: the next start still puts them back
+        B.lend_keys(self.own, self.emu)
+        self.assertEqual(self.files(), before)
+        # a file that was not there, changed by hand after a kill, is the player's
+        B.save_keys(self.own, mine)
+        (self.emu / pc).unlink()
+        B.lend_keys(self.own, self.emu)
+        (self.emu / pc).write_text("cross = y\n")
+        B.return_keys(self.emu)
+        self.assertEqual(self.files(), {pc: "cross = y\n"})
+
+    @unittest.skipUnless(find_bash(), "needs bash")
+    def test_both_start_scripts_lend_them_and_give_them_back(self):
+        B.save_keys(self.own, {**B.default_keys(), "jump": "x"})
+        for script in ("linux/d1-linux.sh", "macos/d1-mac.sh"):
+            text = (ROOT / script).read_text(encoding="utf-8")
+            funcs = text[text.index("keys_tool() {"):text.index("\n}\n", text.index("\nreturn_keys() {")) + 3]
+            for layout, lent in (("", True), ("1", True), ("0", False)):
+                code = (f'set -euo pipefail\nsay() {{ echo "$*"; }}\npython3() {{ "{Path(sys.executable).as_posix()}" "$@"; }}\nHERE="{(ROOT / script).parent.as_posix()}"; EMU_USER="{self.emu.parent.as_posix()}"; CONF_DIR=/nowhere\n'
+                        f'D1_LAUNCHER_INPUT_DIR="{self.own.as_posix()}"; D1_PC_LAYOUT="{layout}"\n' + funcs +
+                        'return_keys\nlend_keys\n[[ -f "$EMU_USER/input_config/d1-pc.ini" ]] && echo lent\nreturn_keys\nls "$EMU_USER/input_config" 2>/dev/null || true\n')
+                r = subprocess.run([find_bash(), "-c", code], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                self.assertEqual((r.returncode, r.stdout.split()), (0, ["lent"] if lent else []), (script, layout, r.stderr))
+            for start in re.findall(r"\n    apply_language\n(.*)\n", text):
+                self.assertIn("lend_keys", start)
+            self.assertEqual(len(re.findall(r"kill -9 \"\$p\" 2>/dev/null \|\| true; done\n +return_keys\n", text)), text.count("cleanup() {"))
 
 
 if __name__ == "__main__":

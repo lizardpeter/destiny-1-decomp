@@ -25,6 +25,7 @@ import json, os, struct, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 MOD = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(MOD, 'unlock'))
+sys.path.insert(0, os.path.join(MOD, 'bodylab'))
 from unlock_crucible import running_emulator, load_winguest  # noqa: E402
 
 MAP = next((a for a in sys.argv[1:] if a.isdigit()), '135')
@@ -77,17 +78,14 @@ def sensor_group(index):
 
 
 def run_folder():
-    import glob
-    # D1_RUN_STAGING names the folder that holds the run folders (<staging>/*/*/server.env); default: the repo's.
-    staging = os.environ.get('D1_RUN_STAGING') or os.path.normpath(os.path.join(MOD, '..', '..', 'ps4', 'cfw-staging'))
-    cands = glob.glob(os.path.join(staging, '*', '*', 'server.env'))
-    if not cands:
+    """(folder, control file) of the newest session (session.py), or an exit that says what is missing."""
+    import session
+    run, control = session.run_folder()
+    if not run:
         sys.exit('No run folder found.')
-    env = max(cands, key=os.path.getmtime)
-    for line in open(env, encoding='utf-8', errors='replace'):
-        if line.startswith('D1_AH_CONTROL_FILE='):
-            return os.path.dirname(env), line.split('=', 1)[1].strip()
-    sys.exit(f'{env} has no D1_AH_CONTROL_FILE')
+    if not control:
+        sys.exit(f'{run}: its server.env has no D1_AH_CONTROL_FILE')
+    return run, control
 
 
 class Game:

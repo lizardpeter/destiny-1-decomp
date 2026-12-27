@@ -61,6 +61,45 @@ class PeerLine(unittest.TestCase):
             self.assertEqual(peer(text), "", text)
 
 
+@unittest.skipUnless(BASH, "needs bash")
+class MovedPorts(unittest.TestCase):
+    """The relay's "moved P=Q" lines become D1_NET_MOVED_PORTS for the game, on Linux and macOS alike."""
+
+    def test_the_moved_lines_end_in_the_games_environment(self):
+        for path, start in ((LINUX_SH, "start_emulator"), (LINUX_SH.parents[1] / "macos" / "d1-mac.sh", "start_emulator_hosted")):
+            sh = path.read_text(encoding="utf-8")
+            setting = next(line for line in _func(sh, start).splitlines() if "D1_NET_MOVED_PORTS=" in line)
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "relay.log").write_bytes(b"d1-relay: moved 80=20180\r\nd1-relay: moved 8080=28180\nd1-relay: moved x=1\n")
+                for log, want in ((tmp, "80=20180,8080=28180"), (tmp + "/none", "unset")):
+                    script = ('set -u\nsay() { echo "$*"; }\n' + _func(sh, "take_moved_ports") + "\n}\n"
+                              + f'export D1_NET_MOVED_PORTS=1=2\ntake_moved_ports "{Path(log).as_posix()}"\n{setting}\n'
+                              + 'echo "env=${D1_NET_MOVED_PORTS:-unset}"\n')
+                    r = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(r.stdout.splitlines()[-1], f"env={want}", path.name)
+                    if log == tmp:
+                        self.assertIn("port 8080 is used by another program; Destiny uses 28180 instead", r.stdout)
+
+    def test_this_pc_moves_held_ports_by_the_games_own_port(self):
+        sh = LINUX_SH.read_text(encoding="utf-8")
+        script = ('set -u\nPORT=3000\nsay() { echo "$*"; }\nOFFSET=20000; HOST_IP=127.77.0.2\n'
+                  'port_up() { case "$2" in 20080|8080|28180) return 0 ;; esac; return 1; }\n'
+                  + _func(sh, "server_ports") + '\n}\nserver_ports 1\necho "$MOVED_PORTS ${PORT[80]} ${PORT[443]} ${PORT[8080]}${PORT[0]:-}"\n'
+                  'server_ports 0\necho "off=$MOVED_PORTS ${PORT[80]} ${PORT[8080]}"\n')
+        r = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines()[-2:], ["80=20180,8080=28280 20180 20443 28280", "off= 20080 8080"])
+
+    def test_the_flag_is_passed_only_for_an_emulator_that_knows_the_variable(self):
+        for path in (LINUX_SH, LINUX_SH.parents[1] / "macos" / "d1-mac.sh"):
+            hosted = _func(path.read_text(encoding="utf-8"), "cmd_hosted")
+            lines = [line for line in hosted.splitlines() if "--move-taken-ports" in line]
+            self.assertEqual(len(lines), 1, path.name)
+            self.assertIn('"$NET" == contained', lines[0])
+            self.assertIn("emu_has D1_NET_MOVED_PORTS", lines[0])
+
+
 class HostedTogether(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -189,7 +228,7 @@ class NativeRebuild(unittest.TestCase):
             home = Path(tmp)
             (home / "Makefile").write_text("")
             (home / "d1native").write_text("")
-            ns = {"D1N_HOME": home, "os": os, "time": time}
+            ns = {"D1N_HOME": home, "os": os, "time": time, "native_ready": lambda: False}
             exec(compile(ast.Module([fn], []), "native_built", "exec"), ns)
             os.utime(home / "Makefile", (time.time() + 5 * 3600,) * 2)   # unpacked five hours west of its maker
             os.utime(home / "d1native", (time.time() - 60,) * 2)

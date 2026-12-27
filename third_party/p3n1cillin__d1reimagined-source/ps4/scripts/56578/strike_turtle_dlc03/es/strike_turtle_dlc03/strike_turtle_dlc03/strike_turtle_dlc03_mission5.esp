@@ -10,6 +10,7 @@
 # ogre-roar volume (pt_ogreroar03) and the wormway trigger (pt_wormway) are not used.
 
 strike_turtle_dlc03_objective pf_go_ogre
+nav_point ap_go_ogre
 encounter_handle enc_turtle_wormway_dlc03
 trigger_volume tv_chamber_entrance01
 player_trigger pt_chamber_entrance01 bind(tv_chamber_entrance01)
@@ -22,10 +23,12 @@ script complete(): pass
 
 script main():
     pf_go_ogre.announce()
+    pf_go_ogre._player_objective.nav_point_activate(ap_go_ogre)  # waypoint: by analogy (ours)
     pt_chamber_entrance01.reset()
     sleep_until(pt_chamber_entrance01.is_triggered())
     pt_loadboss01.reset()
     sleep_until(pt_loadboss01.is_triggered())
     enc_turtle_wormway_dlc03.begin_boss()
     sleep_until(enc_turtle_wormway_dlc03.boss_cleared())
+    pf_go_ogre._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pf_go_ogre.finish()

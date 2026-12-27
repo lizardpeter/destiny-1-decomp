@@ -127,7 +127,7 @@ const DARK_WITHIN = {
   regionNote: "Regions: the first phase plays in the start slice (56), the later two in `dome_a` (64), the slice their names carry; slice 48 is passed through and has no phase of its own.",
   replay: "`cosmo_m1_phase00_dome_a` begins at 0 s, `cosmo_m1_phase01_dome_a` 68, `cosmo_m1_phase_end` 155, `activity_complete` at about 158 s with 10 assists",
   members: 46,
-  openValues: "- 0.8 s (after the wizard's death, `cosmo_m1_phase01_dome_a`) and 1.7 s (after that trigger, `cosmo_m1_phase_end`): from the original mission script, not open values.\n- The upper floor's order (the three front squads and the back squad as the party arrives, the wizard with the last rush once the front squads have fallen) and the 12 s between the Ghost's use and the next objective follow gameplay videos of the original. The 90 s after which the wizard comes anyway is ours.\n- Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).\n",
+  openValues: "- 0.8 s (after the wizard's death, `cosmo_m1_phase01_dome_a`) and 1.7 s (after that trigger, `cosmo_m1_phase_end`): from the original mission script, not open values.\n- The upper floor's order (the three front squads and the back squad as the party arrives, the wizard with the last rush once the front squads have fallen) and the 12 s between the Ghost's use and the next objective follow gameplay videos of the original. The wizard also comes once nothing in the front squads has changed for 180 s (no loss, no new body; ours), so an idle fight of three minutes goes on.\n- Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).\n",
   openList: "Open: the activity table's private start (8, never seen); what completes `obj_m1_o1b` (the placement's use is ours); whether the original's ending stops (three lines and music cues) are needed here (not written); the `phase_end` row's place (inferred last); the sequences.",
   notWritten: [
     "The mission's dialogue and music sequences (the sequence bundle `0x8bd80dbe`) and the objectives' own incoming and completion lines beyond waiting on them.",
@@ -163,15 +163,15 @@ const WARMIND = {
   orderLabel: "`capture`",
   phases: [
     ["1", "`cosmo_m2_phase00_delta_n`", "`delta_s` (56, the start)", "o1", "`bundle_a2f66e1a`, road bundles", "ready, the vehicle grid armed (inferred: the original mission script declares the placement but does not arm it), the road squads, done once a player has used the grid or is in `pm_delta_n`, whichever comes first (the area fallback is ours, kept so the mission cannot stall while the grid prompt is unverified in game)"],
-    ["2", "`cosmo_m2_phase01_dry_sea`", "`dry_sea` (88)", "o2a (goto), o2b", "`bundle_96268dc5`", "o2a at its trigger; the antenna cages created, then a wait (open value: ours) for o2b"],
+    ["2", "`cosmo_m2_phase01_dry_sea`", "`dry_sea` (88)", "o2a (goto), o2b", "`bundle_96268dc5`", "o2a at its trigger; the antenna cages and the two amplifiers, then both scanned in either order (a net of ours of 180 s each)"],
     ["3", "`cosmo_m2_phase02_dome_c`", "`dome_c` (72)", "o3", "`enc_dome_c_m2`", "the placement armed and the pipe room and guards placed; done once the placement is used (ours)"],
     ["4", "`cosmo_m2_phase03_dome_c`", "`dome_c` (72)", "o4a", "`enc_dome_c_m2`", "the three waves, done once they are dead (ours)"],
-    ["5", "`cosmo_m2_phase04_dome_c`", "`dome_c` (72)", "o4b", "`enc_dome_c_m2`", "the second placement, then a 3 s wait (open value: ours), `set_activity_complete()` and the lifetime's `end_game(30)`"],
+    ["5", "`cosmo_m2_phase04_dome_c`", "`dome_c` (72)", "o4b", "`enc_dome_c_m2`", "the Fallen tap destroyed (the client's `destructible_kill`; a net of ours of 180 s), `set_activity_complete()` and the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: the first phase plays in the start slice (56), the dry sea phase in `dry_sea` (88) and the later three in `dome_c` (72), the slices their names carry; slice 48 is passed through and has no phase of its own.",
   replay: "`cosmo_m2_phase00_delta_n` begins at 0 s, `cosmo_m2_phase01_dry_sea` 23, `cosmo_m2_phase02_dome_c` 58, `cosmo_m2_phase03_dome_c` 80, `cosmo_m2_phase04_dome_c` 146, `activity_complete` at about 173 s with 12 assists",
   members: 64,
-  openValues: "- 10 s: how long `obj_m2_o2b` waits (`cosmo_m2_phase01_dry_sea`): nothing in the rows or the capture says what completes it. Open value, placeholder of ours.\n- 3 s: the wait before the activity completes (`cosmo_m2_phase04_dome_c`). Open value, ours.\n- Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).\n",
+  openValues: "- 180 s: the net on each amplifier's scan and on the Fallen tap's destruction, for a report that never comes. Ours.\n- 9 s: an amplifier's scan, from its use to its end (one run of the live capture). The objective has one nav point, at the first amplifier: the host sends one per objective.\n- Which squads each objective counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).\n",
   openList: "Open: what completes `obj_m2_o1`, `obj_m2_o2b`, `obj_m2_o3` and `obj_m2_o4a/b` beyond our readings; how the capture's early wave 2 squads map to the rows (the tier-2 rows are only a and b); the o2b placement objects.",
   notWritten: [
     "The mission's dialogue and music sequences (the sequence bundle `0x82945a01`) and the objectives' own incoming and completion lines beyond waiting on them.",
@@ -269,7 +269,7 @@ const DARK_BEYOND = {
   openList: "Open: the two cinematic phases' places; what completes each button; what `pt_guardian_down`, `pt_wizard` and the trigger groups gate; the wizard spawn; the sequences.",
   notWritten: [
     "The mission's dialogue and music sequences, the cinematics' contents and the objectives' own incoming and completion lines beyond waiting on them.",
-    "The phases' trigger groups and volumes (`tg_m1_accel_combat`, `tg_moon_m1_door_so`, `tg_moon_m1_climax_so` and their volumes), the music triggers, `tv_obj_defend`, `tv_loot`, the wizard trigger's use, the action points and the objectives' phase-side objects and squads.",
+    "The music triggers, `tv_obj_defend`, `tv_loot`, the wizard trigger's use, the action points and the objectives' phase-side objects and squads.",
     "The other drop squads, dropships, patrol objectives, audio sequences and kill volumes of the accelerator bundle; the exit gates, the spawn performance and prefabs, the friendly objective and the triggers of the launch tubes bundle.",
     "The other slice bundles (patrols, chests, events, ambient squads of the world).",
     "Checkpoints and rewards: not in the rows.",

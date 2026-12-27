@@ -51,8 +51,26 @@ venus_portal_2_mission5 phase_technogod_goto
 venus_portal_2_mission6 phase_technogod_objective02
 venus_portal_2_mission7 phase_technogod_boss
 venus_portal_2_mission8 phase_technogod_outro
+encounter_handle enc_baby_dock_portal2
+encounter_handle bundle_29cbd99a
+encounter_handle enc_fallen_dock_portal2
+encounter_handle enc_technogod_portal2
+encounter_handle bundle_b63afda3
+encounter_handle bundle_989f44bc  # recorded sequences
 
 @startup()
 script ss_venus_portal_2():
+    make_area()
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    phase_dock_defend.o_fallen_door.create()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_989f44bc.venus_portal2_intro_music.cue_start()
+# end of recorded sequences

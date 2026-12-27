@@ -12,6 +12,7 @@
 location subway
 player_trigger subway_trigger
 encounter_handle bundle_c9515940
+encounter_handle bundle_d2857cbb
 
 script init(): pass
 
@@ -23,4 +24,5 @@ def user_import():
 script main():
     bundle_c9515940.begin_b()
     subway_trigger.reset()
-    sleep_until(subway_trigger.is_triggered() or bundle_c9515940.b_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(subway_trigger.is_triggered() or bundle_c9515940.b_cleared() or bundle_d2857cbb.passed())

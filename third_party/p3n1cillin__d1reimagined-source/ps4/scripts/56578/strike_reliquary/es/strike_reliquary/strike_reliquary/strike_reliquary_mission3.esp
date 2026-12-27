@@ -13,6 +13,9 @@ strike_reliquary_objective_nav interactable_objective_hive_shore
 strike_reliquary_goto_area_nav trigger_bubble_objective_mind_a
 location mind_a
 encounter_handle enc_hive_shore_reliquary
+encounter_handle enc_mind_a_reliquary
+encounter_handle enc_crypt_reliquary
+encounter_handle bundle_43d0e587  # recorded sequences
 
 script init(): pass
 
@@ -23,10 +26,24 @@ def user_import():
 
 script main():
     interactable_objective_hive_shore.announce()
+    enc_hive_shore_reliquary.open_shore_door()
+    enc_hive_shore_reliquary.start_rumble()
+    sleep(2)  # the capture ends the rumble about 2.5 s after it starts
+    enc_hive_shore_reliquary.stop_rumble()
     enc_hive_shore_reliquary.wait_door()
     enc_hive_shore_reliquary.arm_door()
     sleep_until(enc_hive_shore_reliquary.door_used())
     interactable_objective_hive_shore.finish()
     trigger_bubble_objective_mind_a.announce()
-    sleep_until(trigger_bubble_objective_mind_a.reached())
+    enc_mind_a_reliquary.open_story()
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(trigger_bubble_objective_mind_a.reached() or enc_crypt_reliquary.entered())
     trigger_bubble_objective_mind_a.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(trigger_bubble_objective_mind_a.seq_is_done())
+    sleep(2.2)
+    bundle_43d0e587.cds_rel_020_70.cue_start()
+# end of recorded sequences

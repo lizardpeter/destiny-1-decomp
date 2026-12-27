@@ -5,12 +5,15 @@
 #
 # Phase 4, phase_topknot_assault_tower: the tower. One objective, kill_ai (no trigger of its own),
 # active in slice 136. The tower's bundle (bundle_9caeadd0, served on the entry to slice 136)
-# places its door squads in the four steps that run shows them change, each once the one before is
-# dead (ours), and the objective is done once the last is dead (ours: what counts is not
-# observed). The phase's tower trigger and door point are not written.
+# places its door squads in the order that run shows them change, and the objective is done once
+# the last is dead (ours: what counts is not observed). The phase's tower trigger and door point
+# are not written.
 
 mission_topknot_objective kill_ai
+nav_point door_point
 encounter_handle bundle_9caeadd0
+encounter_handle bundle_e57d6be6
+encounter_handle bundle_d07a6888
 
 script init(): pass
 
@@ -18,6 +21,11 @@ script complete(): pass
 
 script main():
     kill_ai.announce()
+    kill_ai._player_objective.nav_point_activate(door_point)  # waypoint: the live capture's
+    bundle_9caeadd0.open_encounter_lure()  # one run of the live capture shows it as this objective starts
+    bundle_e57d6be6.open_arena_door()  # one run of the live capture opens it once these are dead; here as the phase starts, so it is never in the way
     bundle_9caeadd0.begin_door()
-    sleep_until(bundle_9caeadd0.door_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_9caeadd0.door_cleared() or bundle_d07a6888.passed())
+    kill_ai._player_objective.nav_point_clear()  # waypoint: the live capture's
     kill_ai.finish()

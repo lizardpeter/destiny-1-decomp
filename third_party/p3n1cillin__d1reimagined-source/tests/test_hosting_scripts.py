@@ -92,6 +92,28 @@ class DeployStagesFirst(unittest.TestCase):
 
 
 @needs_bash
+@unittest.skipIf(os.name == 'nt', 'd1-release is a Linux script')
+class ReleaseCopy(unittest.TestCase):
+    def test_the_patrols_runner_starts_from_the_release_copy(self):
+        """The activity host starts it beside the release's own fixtures (script_bridge.rs `Patrols::find`)."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / 'bin').mkdir()
+            for b in ('d1-responder', 'd1-activity-host', 'shadnet-server', 'd1-oracle'):
+                (d / 'bin' / b).write_text('', encoding='utf-8')
+            env = {'D1H_ENV_FILE': EMPTY_SETTINGS, 'D1H_ROOT': str(d / 'root'), 'D1H_SRC': str(REPO), 'D1H_TARGET_DIR': str(d / 'bin'),
+                   'D1H_RELEASE_REV': 'test', 'D1H_RELEASE_STAGE': '1', 'D1H_RELEASE_NEEDS_EBOOT': '0'}
+            r = sh('./d1-release', env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            repo = d / 'root' / 'releases' / 'test' / 'repo'
+            fixtures = repo / 'ps4' / 'fixtures' / '56578'
+            self.assertTrue((fixtures / 'worlds').is_dir() and (fixtures / 'scripts' / 'patrol-activities.txt').is_file())
+            runner = repo / 'lab' / 'script-runner' / 'sidecar.py'
+            r = subprocess.run([sys.executable, str(runner)], input='{"type":"no such message"}\n', capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+
+@needs_bash
 class DeployScriptsSync(unittest.TestCase):
     """The deploy job's script sync, run on its own with the server's folders replaced by temporary ones."""
 
@@ -262,7 +284,11 @@ class SlotDryRun(unittest.TestCase):
         idx = [e[0] for e in entries if e]
         self.assertTrue(all(re.fullmatch(r'[0-9]{1,5}', i) for i in idx), 'a first field that is not a decimal index')
         self.assertEqual(len(idx), len(set(idx)), 'a duplicate index')
-        self.assertIn('164', idx)
+        # The relay refuses an index that is not listed ("activity not offered"), so every pick of the launcher must be.
+        rows = (REPO / 'tools' / 'launcher' / 'activities.tsv').read_text(encoding='utf-8').splitlines()
+        offered = [r.split('\t')[0] for r in rows if r[:1].isdigit()]
+        self.assertGreater(len(offered), 60)
+        self.assertEqual([i for i in offered if i not in idx], [], 'offered by the launcher, refused by the server')
 
 
 @needs_bash

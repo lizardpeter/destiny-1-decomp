@@ -13,6 +13,9 @@ squad sq_ruins_ledge02
 squad sq_ruins_ledge03
 squad sq_ruins_ledge04
 objective obj_ruins_strike_entrance
+venus_portal_1_rec_loot_venus_ruins_1 loot_venus_ruins_1
+trigger_volume sv_strike_boss
+trigger_group tg_strike_boss bind(sv_strike_boss)
 
 def arm_squad(sq):
     sq.set_objective(obj_ruins_strike_entrance)
@@ -66,3 +69,31 @@ script sc_ledge():
     pt_ledge.reset()
     sleep_until(pt_ledge.is_triggered())
     place_squads([sq_ruins_ledge01, sq_ruins_ledge02, sq_ruins_ledge03, sq_ruins_ledge04], [])
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_ruins_ledge01.area_entered()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    loot_venus_ruins_1.dynamic_object_candy[0].create()
+    loot_venus_ruins_1.dynamic_object_candy[10].create()
+    loot_venus_ruins_1.dynamic_object_candy[11].create()
+    loot_venus_ruins_1.dynamic_object_candy[12].create()
+    loot_venus_ruins_1.dynamic_object_candy[1].create()
+    loot_venus_ruins_1.dynamic_object_candy[2].create()
+    loot_venus_ruins_1.dynamic_object_candy[3].create()
+    loot_venus_ruins_1.dynamic_object_candy[4].create()
+    loot_venus_ruins_1.dynamic_object_candy[5].create()
+    loot_venus_ruins_1.dynamic_object_candy[6].create()
+    loot_venus_ruins_1.dynamic_object_candy[7].create()
+    loot_venus_ruins_1.dynamic_object_candy[8].create()
+    loot_venus_ruins_1.dynamic_object_candy[9].create()
+
+@startup()
+script sc_area():
+    make_area()
+
+# volume switches as a recording of the original does them
+def zones_boss():
+    tg_strike_boss.activate()

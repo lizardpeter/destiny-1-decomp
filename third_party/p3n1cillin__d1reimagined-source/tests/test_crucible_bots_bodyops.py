@@ -10,7 +10,9 @@ LAB = Path(__file__).resolve().parents[1] / 'lab' / 'crucible-bots' / 'bodylab'
 READY = sys.platform == 'linux' and platform.machine() == 'x86_64' and shutil.which('gcc')
 SIZE = 0x2800000                      # up to the player pool's pointer, and room for what it points at
 ROOM = 0x100000                       # where the made-up things lie, far from the tables' own addresses
-PUT, SHIFT, SPEED_Z, RESERVE, MAGAZINE = 1, 2, 3, 4, 5
+PUT, SHIFT, SPEED_Z, RESERVE, MAGAZINE, TAKE = 1, 2, 3, 4, 5, 6
+THING = 0x72FB8429                    # a made-up weapon that lies on the ground, and one of its parts
+PART = 0x4DFA1089
 
 
 def constants():
@@ -32,11 +34,11 @@ class BodyOps(unittest.TestCase):
         libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
 
         def pages(n, prot):
-            at = libc.mmap(None, n, prot, 0x62, -1, 0)              # private, anonymous, below 4 GB (the base goes in as 32 bits)
+            at = libc.mmap(None, n, prot, 0x62, -1, 0)              # private, anonymous, below 2 GB (the base goes in as 32 bits)
             if at in (None, ctypes.c_void_p(-1).value):
                 raise unittest.SkipTest('no memory below 4 GB to be had here')
             return at
-        cls.base = pages(SIZE, 3)
+        cls.base = pages(SIZE, 7)                               # (what a take asks of the game stands in there as code, see stand_ins)
         code, entry = constants()
         at = pages(0x1000, 7)
         ctypes.memmove(at, code, len(code))
@@ -92,8 +94,8 @@ class BodyOps(unittest.TestCase):
             put(rb + 0x10, 'Q', 0x5678)
             put(rb + 0x1C0, '3f', 10.5 + p, -20.25, 3)
             put(rb + 0x230, '3f', 1, 2, 3)
-            for off in (0xC0, 0xE0):
-                put(transforms + th * 0x100 + off, '3f', 10.5 + p, -20.25, 3 + off / 256)
+            for off in (0xC0, 0xE0):                               # (its feet are a metre under the middle of its body)
+                put(transforms + th * 0x100 + off, '3f', 10.5 + p, -20.25, 2 + (off == 0xC0) / 4)
             at[p, 'T'] = transforms + th * 0x100
         if change:
             change(at)
@@ -105,7 +107,7 @@ class BodyOps(unittest.TestCase):
         for who, run in self.run_.items():
             page, at = self.world(change)
             for n, (what, player, v, gun) in enumerate(asks):
-                self.put(page + 0x100 + 32 * n, 'IIIi3fI', 1, what, player, 0, *(list(v) + [0, 0, 0])[:3], gun)
+                self.put(page + 0x100 + 32 * n, 'IIIi3II' if what == TAKE else 'IIIi3fI', 1, what, player, 0, *(list(v) + [0, 0, 0])[:3], gun)
             done = run(0, page, self.base)
             self.assertEqual(done, len(asks))
             self.put(page + 0x30, 'Q', 0)                          # its own stack's place, another each time
@@ -119,12 +121,13 @@ class BodyOps(unittest.TestCase):
             self.assertEqual(state, 3 if why else 2)
         return [s[3] for s in slots], at, lambda p, fmt: struct.unpack_from('<' + fmt, a, p - self.base)
 
-    def test_a_body_is_put_and_stands_still(self):
+    def test_a_body_is_put_on_its_feet_and_stands_still(self):
         why, at, read = self.play([(PUT, 1, (100, 50, 7), 0)])
         self.assertEqual(why, [0])
-        self.assertEqual(read(at[1, 'rb'] + 0x1C0, '3f'), (100, 50, 7))
+        self.assertEqual(read(at[1, 'T'] + 0xE0, '3f'), (100, 50, 7), 'the feet are where they were wanted')
+        self.assertEqual(read(at[1, 'rb'] + 0x1C0, '3f'), (100, 50, 8), 'and the middle of the body over them')
         self.assertEqual(read(at[1, 'rb'] + 0x230, '3f'), (0, 0, 0))
-        self.assertEqual(read(at[1, 'T'] + 0xC0, '3f'), (100, 50, 7.75))
+        self.assertEqual(read(at[1, 'T'] + 0xC0, '3f'), (100, 50, 7.25))
         self.assertEqual(read(at[0, 'rb'] + 0x1C0, '3f'), (10.5, -20.25, 3), 'the other one stays')
 
     def test_several_in_one_go(self):
@@ -146,13 +149,68 @@ class BodyOps(unittest.TestCase):
             (7, (PUT, 0, (1, 1, 1), 0), lambda at: self.put(at[0, 2] + 0x220, 'B', 1)),
             (8, (PUT, 0, (1, 1, 1), 0), lambda at: self.put(at[0, 2] + 0x1F0, 'i', 2)),
             (9, (PUT, 0, (1, 1, 1), 0), lambda at: self.put(at[0, 'rb'], 'Q', 0)),
-            (10, (6, 0, (1, 1, 1), 0), None),
+            (10, (7, 0, (1, 1, 1), 0), None),
         ]:
             with self.subTest(why=why):
                 got, at, read = self.play([ask], change)
                 self.assertEqual(got, [why])
                 self.assertEqual(read(at[0, 'rb'] + 0x1C0, '3f'), (10.5, -20.25, 3))
                 self.assertEqual(read(at[0, 1] + 0x2490, '2i'), (40, 7))
+
+    def stand_ins(self, at, may=(1, 0), lets=1, held=0xFFFFFFFF, carried=0, system=1, there=True):
+        """A weapon on the ground, and stand-ins for the seven functions of the game a take asks: x86 that gives the answers wanted here and writes
+        down, at base+0x2700000, what it was asked."""
+        b, put, src = self.base, self.put, (LAB / 'bodyops.c').read_text(encoding='utf-8')
+        d = {l.split()[1]: int(l.split()[2], 16) for l in src.splitlines() if l.startswith('#define') and len(l.split()) > 2 and l.split()[2].startswith('0x')}
+        note, imm, ret = b + 0x2700000, lambda v: struct.pack('<I', v & 0xFFFFFFFF), b'\xc3'
+        answer = lambda v: b'\xb8' + imm(v) + ret                                      # mov eax, v; ret
+        keep = lambda n, reg: b'\x89' + bytes([4 | reg << 3]) + b'\x25' + imm(note + 4 * n)   # mov [note + 4n], reg (0 eax, 1 ecx, 2 edx, 6 esi, 7 edi)
+        code = {
+            'MAY_PICK_UP': keep(0, 7) + keep(1, 6) + keep(2, 2) + b'\x66\xc7\x01' + bytes(may) + answer(lets),
+            'HELD_THING': answer(held),
+            'CARRIED': keep(3, 7) + answer(carried),
+            'LET_GO': keep(4, 7) + keep(5, 6) + ret,
+            'UNIT_THING': keep(6, 7) + answer(0x5FFB8017),
+            'ACTIONS_OF': keep(7, 7) + b'\xc7\x06' + imm(0x1234) + answer(system),                                       # mov dword [rsi], 0x1234
+            'ASK_FOR': b''.join(b'\x8b' + bytes([0x40 | 6]) + bytes([4 * k]) + keep(8 + k, 0) for k in range(3))             # mov eax, [rsi + 4k]
+                       + b'\x8b\x02' + keep(11, 0) + b'\x8b\x07' + keep(12, 0) + answer(0xABCD)}                           # [rdx], [rdi]
+        for name, x86 in code.items():
+            ctypes.memmove(b + d[name], x86, len(x86))
+        room = b + ROOM + 0x90000
+        put(b + d['PICK_UP_WORD'], 'Q', room)
+        put(room, 'I', 0x55AA)
+        entries = b + ROOM + 0x10000
+        put(entries + (PART & 0x1FFF) * 32 + 8, 'q', entries + (PART & 0x1FFF) * 32 - (room + 0x100))
+        put(room + 0x100 + 0x24, 'I', PART)
+        put(room + 0x100 + 0x2C, 'I', THING)
+        if there:
+            put(b + d['ACTIVE_THINGS'] + 4 * (THING >> 5 & 0xFF), 'I', 1 << (THING & 31))
+        self.note = note
+
+    def test_a_weapon_is_asked_for_as_the_game_does_for_a_player(self):
+        for may, kind in (((1, 0), 3), ((1, 1), 3), ((0, 1), 4)):
+            with self.subTest(may=may):
+                why, at, read = self.play([(TAKE, 1, (PART,), THING)], lambda at: self.stand_ins(at, may))
+                self.assertEqual(why, [0])
+                unit = read(at[1, 0] + 0x24, 'I')[0]
+                self.assertEqual(read(self.note, '3I'), (unit, THING, 0xFFFFFFFF), 'may this unit have it?')
+                self.assertEqual(read(self.note + 24, '2I'), (1, 0x5FFB8017), 'the action system of the thing its unit is')
+                self.assertEqual(read(self.note + 32, '5I'), (0x26, THING, kind, 0x55AA, 0x1234), 'the pick-up, of this weapon, sent there')
+
+    def test_a_relic_in_its_hands_is_put_away_first(self):
+        why, at, read = self.play([(TAKE, 0, (PART,), THING)], lambda at: self.stand_ins(at, (0, 1), held=0x777, carried=1))
+        self.assertEqual(why, [0])
+        self.assertEqual(read(self.note + 12, '3I'), (0x777, read(at[0, 0] + 0x24, 'I')[0], 3))
+        self.assertEqual(read(self.note + 40, 'I'), (3,), 'its hands are free: as if it held nothing')
+
+    def test_nothing_is_asked_for_that_it_may_not_have(self):
+        for why, more in [(12, {'there': False}), (13, {'lets': 0}), (13, {'may': (0, 0)}), (14, {'system': 0})]:
+            with self.subTest(why=why, **more):
+                got, at, read = self.play([(TAKE, 1, (PART,), THING)], lambda at: self.stand_ins(at, **more))
+                self.assertEqual(got, [why])
+                self.assertEqual(read(self.note + 32, 'I'), (0,), 'no request went out')
+        got, at, read = self.play([(TAKE, 1, (PART,), THING + 0x2000)], lambda at: self.stand_ins(at))
+        self.assertEqual(got, [12], 'another thing has its place now')
 
 
 if __name__ == '__main__':

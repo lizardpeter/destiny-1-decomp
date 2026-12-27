@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_lithium\quest_lithium_rec_sp_shared_rubicon.esu
+#
+# The rows sp_shared_rubicon.* that are written only to be opened.
+static_array<object, 20> dynamics

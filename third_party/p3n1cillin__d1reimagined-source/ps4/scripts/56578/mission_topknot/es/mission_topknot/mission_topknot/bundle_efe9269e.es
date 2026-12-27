@@ -4,12 +4,17 @@
 # es\mission_topknot\mission_topknot\bundle_efe9269e.es
 #
 # The shroud door: the bundle 0xefe9269e (slice set 128; no name found for it). Written: the three
-# door minions one run of the live capture shows change after the party enters slice 128. Not
-# written: the door defenders, the bridge objects, the Taken effect object, the shroud objective
-# and the triggers: one run of the live capture does not show them change and what places them is
-# not in the rows.
+# door minions one run of the live capture shows change after the party enters slice 128. The five
+# bridge objects are ordered as that run orders them. Not written: the door defenders, the Taken
+# effect object, the shroud objective and the triggers: one run of the live capture does not show
+# them change and what places them is not in the rows.
 
 @activity_bundle(0xefe9269e)
+object bridge00
+object bridge01
+object bridge02
+object bridge03
+object bridge04
 squad door_minion1_squad
 squad door_minion2_squad
 squad door_minion3_squad
@@ -62,3 +67,30 @@ def wait_fall(boss):
 
 def place_door():
     place_squads([door_minion1_squad, door_minion2_squad, door_minion3_squad], [])
+
+def raise_bridge():
+    sc_bridge.wake()
+
+# One after another, about half a second apart, as one run of the live capture has them.
+script sc_bridge():
+    bridge00.set_device_position(1)
+    sleep(0.5)
+    bridge01.set_device_position(1)
+    sleep(0.5)
+    bridge02.set_device_position(1)
+    sleep(0.5)
+    bridge03.set_device_position(1)
+    sleep(0.5)
+    bridge04.set_device_position(1)
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    bridge00.create()
+    bridge01.create()
+    bridge02.create()
+    bridge03.create()
+    bridge04.create()
+
+@startup()
+script sc_area():
+    make_area()

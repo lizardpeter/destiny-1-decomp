@@ -31,11 +31,19 @@ hydrogen_goto_gatehouse_objective.finish()`,
       short: "hydrogen_main_gatehouse_objective",
       comment: "Ours, inferred from the objective and encounter rows. Fight the gatehouse boss and the numbered warbase waves. Reinforcement flights are not scripted.",
       objectives: ["hydrogen_main_gatehouse_objective"],
+      decls: [["device", "hydrogen_gatehouse_device"], ["device", "hydrogen_left_gatehouse_device"], ["device", "hydrogen_right_gatehouse_device"]],
       encs: ["bundle_844f6b71"],
-      body: `hydrogen_main_gatehouse_objective.announce()
+      body: `# The gatehouse doors (devices). One run of the live capture opens the left and right ones during this phase's fight and
+# the middle one as the warbase objective is announced (capture). Ours: the side ones are open from the start of the phase,
+# as the moment inside it is inferred, and the middle one opens when the objective is done.
+hydrogen_gatehouse_device.set_device_position(0)
+hydrogen_left_gatehouse_device.set_device_position(1)
+hydrogen_right_gatehouse_device.set_device_position(1)
+hydrogen_main_gatehouse_objective.announce()
 bundle_844f6b71.begin_attack()
 sleep_until(bundle_844f6b71.attack_cleared())
-hydrogen_main_gatehouse_objective.finish()`,
+hydrogen_main_gatehouse_objective.finish()
+hydrogen_gatehouse_device.set_device_position(1)`,
     },
     {
       name: "hydrogen_warbase_main_phase",

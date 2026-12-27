@@ -38,12 +38,26 @@ class ArmourAbilityOptions(unittest.TestCase):
         # Celestial Nighthawk's two options target the Golden Gun row (5) of a Gunslinger.
         self.grid([(0x0DED366D, 5), (0x43111BFD, 5), (0x25AD7BA9, 0xFF), (self.tg.NO_SET, 5)])
         pairs = self.rp.ability_options_for_spec(self.tg, "7:0")
-        self.assertEqual(pairs, [(0x0DED366D, 5), (0x43111BFD, 5)])
+        self.assertEqual(pairs, [(0x0DED366D, 5), (0x43111BFD, 5), (0x25AD7BA9, 0xFF)])
         slots = [{"slot": 1, "row": 5, "options": ["0x29ff1dc5", "0x686a9475"]},
-                 {"slot": 2, "row": 3, "options": []}]
+                 {"slot": 2, "row": 0xFF, "options": []}]
         self.rp.merge_item_options(slots, pairs + pairs)
         self.assertEqual(slots[0]["options"], ["0x29ff1dc5", "0x686a9475", "0x0ded366d", "0x43111bfd"])
         self.assertEqual(slots[1]["options"], [])
+
+    def test_an_option_for_every_ability_is_listed_and_joins_no_row(self):
+        self.grid([(0x25AD7BA9, 0xFF), (1, 3)])
+        with patch.object(self.tg, "abilities", side_effect=lambda *_: {
+            "slots": [{"slot": 0, "row": 0xFF, "options": []}]
+        }):
+            flag = "--armor-ability-options"
+            # The subclass grid's own, then each item's, repeats kept, no more than 32.
+            out = self.rebuild("0:0", flag, "--item", "7:0")
+            self.assertEqual(out["every_ability"], ["0x25ad7ba9"] * 2)
+            self.assertEqual(out["slots"][0]["options"], [])
+            self.assertEqual(len(self.rebuild("0:0", flag, *["--item", "7:0"] * 40)["every_ability"]), 32)
+            self.assertEqual(self.rebuild("0:", flag, "--item", "7")["every_ability"], [])
+            self.assertIsNone(self.rebuild("0:0", "--item", "7:0")["every_ability"])
 
     def test_subclass_stats_count_active_nodes_only(self):
         # Three nodes each carry a key-2 entry (roll_slot 255, 1.0); node 2 is inactive, so Armor is 2
@@ -96,6 +110,9 @@ class ArmourAbilityOptions(unittest.TestCase):
         self.assertEqual(self.rp.ability_options_for_spec(self.tg, "7"), [])
 
     def rebuild_slots(self, subclass, *args):
+        return self.rebuild(subclass, *args)["slots"]
+
+    def rebuild(self, subclass, *args):
         output = io.StringIO()
         argv = ["rebuild_perks.py", "--subclass", subclass, *args]
         with (
@@ -104,7 +121,7 @@ class ArmourAbilityOptions(unittest.TestCase):
             redirect_stdout(output),
         ):
             self.assertEqual(self.rp.main(), 0)
-        return json.loads(output.getvalue())["slots"]
+        return json.loads(output.getvalue())
 
     def test_all_nodes_off_clears_old_abilities_but_a_missing_grid_leaves_them_alone(self):
         self.grid([])

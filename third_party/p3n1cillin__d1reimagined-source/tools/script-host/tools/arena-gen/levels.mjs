@@ -12,7 +12,8 @@
 //   pre      squads placed with the music cue, before wave 1 (a lone sniper in the capture)
 //   waves    [[squad refs], [..], [..]]: wave 1, 2 and 3 as the capture places them (an element of an array is name[i])
 //   twistSquads  the squads the vip twist places (they are not a wave)
-//   boss     the boss round: { cinematic, seq, squad, adds, fade }  (no waves)
+//   boss     the boss round: { cinematic, seq, squad, adds, also? }  (no waves); bossAt and addsAt are s after the film's start, also
+//            is a temperament (by hash, no name found) the captures give this boss besides the usual one when his film is over
 //   final    the last round of the level: its sequence is seq_round_final and it has no faction line or salutation
 //   roundSeq the sequence that opens the round when it is not seq_round_<n> (Skolas' round has none in the capture)
 // `faction line` = seq_<faction> and seq_salutation (a round has them unless it is final or says intro: false).
@@ -74,7 +75,7 @@ export const LEVELS = [
         ["minotaur_major_squads[1]", "harpy_squads[0]"]],
         twistSquads: ["vip_vex_major", "vip_vex_cloud"] },
       { faction: "vex", final: true, boss: {
-        cinematic: "vex_intro", seq: "seq_minotaur_boss", squad: "sq_boss_qodron",
+        cinematic: "vex_intro", seq: "seq_minotaur_boss", squad: "sq_boss_qodron", also: "0x8c07e8d4",
         adds: ["add_boss_squads[0]", "goblin_squads[0]", "goblin_squads[1]", "goblin_squads[2]", "hobgoblin_squads[0]", "hobgoblin_squads[1]", "hobgoblin_major_squads[0]", "hobgoblin_major_squads[1]", "hobgoblin_major_squads[2]", "harpy_squads[0]"] } },
     ],
   },
@@ -103,7 +104,7 @@ export const LEVELS = [
         ["vandal_major_squads[0]", "servitor_major_squads[0]"],
         ["captain_major_squads[2]", "servitor_major_squads[1]", "captain_squads[0]"]] },
       { faction: "fallen", final: true, boss: {
-        cinematic: "fallen_intro", seq: "seq_servitor_boss", squad: "sq_boss_valik", twist: "vip", twistSquads: ["vip_fallen_major"],
+        cinematic: "fallen_intro", seq: "seq_servitor_boss", squad: "sq_boss_valik", also: "0xa599a8c3", twist: "vip", twistSquads: ["vip_fallen_major"],
         adds: ["dreg_boss_squads[0]", "dreg_boss_squads[1]", "dreg_boss_squads[2]", "shank_squads[0]", "shank_squads[1]", "vandal_squads[0]", "vandal_stealth_squads[0]", "captain_squads[0]", "captain_squads[1]"] } },
     ],
   },
@@ -136,8 +137,8 @@ export const LEVELS = [
         cinematic: "fallen_intro", seq: "seq_fallen_boss", squad: "sq_boss",
         adds: ["dreg_squads[0]", "dreg_squads[1]", "shank_squads[0]", "vandal_squads[0]", "vandal_squads[1]", "servitor_major_squads[0]", "servitor_major_squads[1]", "servitor_major_squads[2]", "captain_squads[0]", "captain_squads[1]", "captain_blade_squads[0]", "captain_blade_squads[1]"] } },
       { faction: "fallen", intro: false, roundSeq: null, last: true, boss: {
-        cinematic: "skolas_intro", seq: "seq_skolas", squad: "sq_skolas", machine: "skolas_machine", twist: "defend", first: ["servitor_boss_squads[0]", "servitor_boss_squads[1]"],
-        bossAt: 4.3, fadeAt: 11.8, addsAt: 31.9,
+        cinematic: "skolas_intro", seq: "seq_skolas", squad: "sq_skolas", also: "0x2bebd471", machine: "skolas_machine", twist: "defend", first: ["servitor_boss_squads[0]", "servitor_boss_squads[1]"],
+        bossAt: 4.3, addsAt: 31.9,
         adds: ["dreg_squads[0]", "dreg_squads[1]", "shank_squads[0]", "vandal_squads[0]", "vandal_squads[1]", "vandal_squads[2]", "captain_squads[0]", "captain_blade_squads[0]"] } },
     ],
   },

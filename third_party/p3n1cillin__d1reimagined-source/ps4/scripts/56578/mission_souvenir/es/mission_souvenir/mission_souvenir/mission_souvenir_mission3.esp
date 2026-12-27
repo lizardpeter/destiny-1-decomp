@@ -3,27 +3,33 @@
 #
 # es\mission_souvenir\mission_souvenir\mission_souvenir_mission3.esp
 #
-# Phase 3, lens_funeral_phase: the funeral. One objective, coffin_ghost_link_objective (its row
-# carries no phase prefix; placing it here is ours), in the order one run of the live capture
-# shows it. The sarcophagus object is placed as it starts, and so are the four deathsinger chants
-# objects (ours). The funeral's squads (the bundle bundle_04c4619a, served with the sentry group
-# on the entry to slice 32; the wizard, then the catwalk, tower and pit patrols, in the order that
-# run shows them change) are placed as it starts (ours) and the objective is done once they are
-# dead (ours: nothing observed says what counts). The phase's Crota ghost link and nav point are
-# not written.
+# Phase 3, lens_hallway_phase: the hallway to the funeral. One objective,
+# lens_goto_funeral_objective (its row carries no phase prefix; placing it here is ours), in the
+# order one run of the live capture shows it. That the phase starts where the bridge phase ends is
+# inferred (the boundary between the two is not observed). The objective is done when the phase's
+# end trigger has fired (inferred from the row name; trigger firing is never on the wire). The
+# phase's nav point is not written.
 
-object sarcophagus_object
-mission_souvenir_objective coffin_ghost_link_objective
-encounter_handle bundle_04c4619a
+trigger_volume end_volume
+player_trigger end_trigger bind(end_volume)
+mission_souvenir_objective lens_goto_funeral_objective
+encounter_handle bundle_b6cb0732
+encounter_handle bundle_2879c98c  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
-    coffin_ghost_link_objective.announce()
-    sarcophagus_object.create()
-    bundle_04c4619a.arm_chants()
-    bundle_04c4619a.begin_funeral()
-    sleep_until(bundle_04c4619a.funeral_cleared())
-    coffin_ghost_link_objective.finish()
+    bundle_b6cb0732.open_recorded_3()
+    lens_goto_funeral_objective.announce()
+    end_trigger.reset()
+    sleep_until(end_trigger.is_triggered())
+    lens_goto_funeral_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(lens_goto_funeral_objective.seq_is_done())
+    bundle_2879c98c.mnm_svr_010_137_sequence.cue_start()
+# end of recorded sequences

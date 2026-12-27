@@ -6,7 +6,9 @@ import { sections, plainObjective } from "./batch14_common.mjs";
 const world = "quest_peekaboo";
 const note = "Blighted Coven (261). Phase and wave order are ours, inferred from 56578 names and slice membership. The exterior blights use their defenders as a stand-in. Destruction is not reported here. Inside, clear the numbered groups and reach quarantine before the wizards.";
 const objective = plainObjective(world);
+const FX = "bundle_047e61e7";
 export const spec = {
+  generic: true, // the device orders below must not count as hand-tuned squads (build.mjs)
   world,
   phaseBundle: world,
   start: ["0x6aa103db","exterior_phase"],
@@ -23,7 +25,9 @@ export const spec = {
       comment: "Ours, inferred from the objective and encounter rows. The exterior blights use their defenders as a stand-in. Destruction is not reported here. Inside, clear the numbered groups and reach quarantine before the wizards.",
       instances: [["quest_peekaboo_objective","destroy_blights_objective"]],
       encs: ["bundle_feb5625c"],
+      handles: [FX],
       body: `${READY}
+${FX}.show_taken()
 destroy_blights_objective.announce()
 bundle_feb5625c.begin_attack()
 sleep_until(bundle_feb5625c.attack_cleared())
@@ -50,7 +54,9 @@ kill_taken_objective.finish()`,
       outro: true,
       encs: ["bundle_95839a41"],
       decls: [["trigger_volume","quarantine_volume"],["player_trigger","quarantine_trigger"]],
+      handles: [FX],
       body: `kill_wizards_objective.announce()
+${FX}.hide_taken()
 sleep_until(quarantine_trigger.is_triggered())
 bundle_95839a41.begin_attack()
 sleep_until(bundle_95839a41.attack_cleared())
@@ -60,6 +66,19 @@ set_activity_complete()`,
     },
   ],
   encounters: [
+    {
+      bundle: FX,
+      id: 0x047e61e7,
+      header: "The Taken effect (taken_fx_device, a device), alone in its bundle (0x047e61e7; no name found for it). One run of the live capture creates it at 0.9 at the start and takes it to 0 as the wizards objective is announced (capture).",
+      body(e) {
+        e.decl("device", "taken_fx_device");
+        return `def show_taken():
+    taken_fx_device.set_device_position(0.9)
+
+def hide_taken():
+    taken_fx_device.set_device_position(0)`;
+      },
+    },
     {
       bundle: "bundle_feb5625c",
       id: 0xfeb5625c,

@@ -3,11 +3,14 @@
 #
 # es\ambient_venus\ambient_venus\bundle_8cc31436.es
 #
-# Venus, slice set 120: ambient bundle 0x8cc31436, 6 groups, 7 squads. Generated
+# Venus, slice set 120: ambient bundle 0x8cc31436, 6 groups, 7 squads, 2 patrol beacons. Generated
 # (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
 # Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
 # place on a player or after 20 s, and again once the whole group has been dead 120 s (a group
 # with a monitor row: and no player is in its volume). Open: both numbers. Not Bungie's script.
+# The beacons are there from the start, as the original's were in recorded missions of these areas
+# (act_mars_m01_valley). They are the posts alone: what a player uses at one is the patrol's own
+# (patrol_*).
 
 @activity_bundle(0x8cc31436)
 ambient_venus_group_1 fallen_simple_encounter01
@@ -16,6 +19,12 @@ ambient_venus_group_1 fallen_simple_encounter03
 ambient_venus_group_1 vex_simple_encounter01
 ambient_venus_group_1 vex_simple_encounter02
 ambient_venus_group_1 vex_simple_encounter03
+static_array<object, 2> patrol_beacons
+
+@startup()
+script sc_patrol_beacons():
+    patrol_beacons[0].create()
+    patrol_beacons[1].create()
 
 @startup()
 script sc_ambient():

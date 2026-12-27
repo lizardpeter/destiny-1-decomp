@@ -36,6 +36,115 @@ static_array<object, 10> station_three_beacon
 trigger_volume tv_engagement
 player_trigger pt_engagement bind(tv_engagement)
 bool boss_dead = false
+raid_promise_squadwait cw_0
+raid_promise_squadwait cw_1
+raid_promise_squadwait cw_2
+raid_promise_squadwait cw_3
+raid_promise_squadwait cw_4
+raid_promise_squadwait cw_5
+raid_promise_squadwait cw_6
+raid_promise_squadwait cw_7
+raid_promise_squadwait cw_8
+raid_promise_squadwait cw_9
+raid_promise_squadwait cw_10
+raid_promise_squadwait cw_11
+raid_promise_squadwait cw_12
+raid_promise_squadwait cw_13
+raid_promise_squadwait cw_14
+
+# The wait on a squad (ours, see raid_promise_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+def carry_mark(sq):
+    if sq == sq_grunts_center[0]:
+        cw_0.mark()
+    if sq == sq_grunts_center[1]:
+        cw_1.mark()
+    if sq == sq_grunts_center[2]:
+        cw_2.mark()
+    if sq == sq_grunts_center[3]:
+        cw_3.mark()
+    if sq == sq_grunts_right[0]:
+        cw_4.mark()
+    if sq == sq_grunts_right[1]:
+        cw_5.mark()
+    if sq == sq_grunts_right[2]:
+        cw_6.mark()
+    if sq == sq_grunts_right[3]:
+        cw_7.mark()
+    if sq == sq_grunts_left[0]:
+        cw_8.mark()
+    if sq == sq_grunts_left[1]:
+        cw_9.mark()
+    if sq == sq_grunts_left[2]:
+        cw_10.mark()
+    if sq == sq_grunts_left[3]:
+        cw_11.mark()
+    if sq == sq_shank_center:
+        cw_12.mark()
+    if sq == sq_shank_right:
+        cw_13.mark()
+    if sq == sq_shank_left:
+        cw_14.mark()
+    pass
+
+def squad_gone(sq):
+    if sq == sq_grunts_center[0]:
+        return cw_0.gone(sq_grunts_center[0], "sq_grunts_center[0]", false, "")
+    if sq == sq_grunts_center[1]:
+        return cw_1.gone(sq_grunts_center[1], "sq_grunts_center[1]", false, "")
+    if sq == sq_grunts_center[2]:
+        return cw_2.gone(sq_grunts_center[2], "sq_grunts_center[2]", false, "")
+    if sq == sq_grunts_center[3]:
+        return cw_3.gone(sq_grunts_center[3], "sq_grunts_center[3]", false, "")
+    if sq == sq_grunts_right[0]:
+        return cw_4.gone(sq_grunts_right[0], "sq_grunts_right[0]", false, "")
+    if sq == sq_grunts_right[1]:
+        return cw_5.gone(sq_grunts_right[1], "sq_grunts_right[1]", false, "")
+    if sq == sq_grunts_right[2]:
+        return cw_6.gone(sq_grunts_right[2], "sq_grunts_right[2]", false, "")
+    if sq == sq_grunts_right[3]:
+        return cw_7.gone(sq_grunts_right[3], "sq_grunts_right[3]", false, "")
+    if sq == sq_grunts_left[0]:
+        return cw_8.gone(sq_grunts_left[0], "sq_grunts_left[0]", false, "")
+    if sq == sq_grunts_left[1]:
+        return cw_9.gone(sq_grunts_left[1], "sq_grunts_left[1]", false, "")
+    if sq == sq_grunts_left[2]:
+        return cw_10.gone(sq_grunts_left[2], "sq_grunts_left[2]", false, "")
+    if sq == sq_grunts_left[3]:
+        return cw_11.gone(sq_grunts_left[3], "sq_grunts_left[3]", false, "")
+    if sq == sq_shank_center:
+        return cw_12.gone(sq_shank_center, "sq_shank_center", false, "")
+    if sq == sq_shank_right:
+        return cw_13.gone(sq_shank_right, "sq_shank_right", false, "")
+    if sq == sq_shank_left:
+        return cw_14.gone(sq_shank_left, "sq_shank_left", false, "")
+    return sq.alive_count() == 0
+
+@startup()
+script carry_clock():
+    n = 0
+    while true:
+        sleep(1)
+        held = false
+        held = cw_0.observe(sq_grunts_center[0], "sq_grunts_center[0]", false, "") or held
+        held = cw_1.observe(sq_grunts_center[1], "sq_grunts_center[1]", false, "") or held
+        held = cw_2.observe(sq_grunts_center[2], "sq_grunts_center[2]", false, "") or held
+        held = cw_3.observe(sq_grunts_center[3], "sq_grunts_center[3]", false, "") or held
+        held = cw_4.observe(sq_grunts_right[0], "sq_grunts_right[0]", false, "") or held
+        held = cw_5.observe(sq_grunts_right[1], "sq_grunts_right[1]", false, "") or held
+        held = cw_6.observe(sq_grunts_right[2], "sq_grunts_right[2]", false, "") or held
+        held = cw_7.observe(sq_grunts_right[3], "sq_grunts_right[3]", false, "") or held
+        held = cw_8.observe(sq_grunts_left[0], "sq_grunts_left[0]", false, "") or held
+        held = cw_9.observe(sq_grunts_left[1], "sq_grunts_left[1]", false, "") or held
+        held = cw_10.observe(sq_grunts_left[2], "sq_grunts_left[2]", false, "") or held
+        held = cw_11.observe(sq_grunts_left[3], "sq_grunts_left[3]", false, "") or held
+        held = cw_12.observe(sq_shank_center, "sq_shank_center", false, "") or held
+        held = cw_13.observe(sq_shank_right, "sq_shank_right", false, "") or held
+        held = cw_14.observe(sq_shank_left, "sq_shank_left", false, "") or held
+        if held:
+            n = n + 1
+            if n >= 60:
+                n = 0
+                print("raid_promise: no squad report from the game yet in this world: waits hold")
 
 def begin():
     sc_foundry.wake()
@@ -43,13 +152,15 @@ def begin():
 def place_group(squads, objective_row):
     for sq in squads:
         sq.set_objective(objective_row)
+        carry_mark(sq)
         sq.place()
 
 def group_dead(squads):
+    ok = true
     for sq in squads:
-        if sq.alive_count() > 0:
-            return false
-    return true
+        if not squad_gone(sq):
+            ok = false
+    return ok
 
 def light_beacons(round):
     if round == 0:

@@ -50,9 +50,9 @@ before you start.
   The 1.33 update was not found next to it." instead of carrying on as if it were fine. A base that is already 01.33
   gets no message.
 - A tester key from our Discord: type `/tester-key` there. You paste it into the launcher once. Only needed when playing on our hosted servers (not needed for **This PC**).
-- Only for "This PC" (the section after this one): plenty of free disk space for the prepared game data, and administrator
-  rights, once, for the network setup. Windows asks you with its own permission prompt (UAC); the launcher never asks a
-  second time in the same run.
+- Only for "This PC" (the section after this one): plenty of free disk space for the prepared game data. With the current
+  emulator it needs no administrator rights and changes no network setting in Windows. (With an older emulator it needs the
+  one-time network setup, and Windows asks with its own permission prompt.)
 
 ## Step by step
 
@@ -85,7 +85,7 @@ run on your own machine with one command. It is for people who change the server
    the count includes your key. When all pass, Setup shows "Everything is ready. Taking you to Play..." and opens the home
    screen with **Play** selected.
 6. Press **Play**: it signs in to Orbit. Destiny asks our servers for a place (**Cancel** goes back to the home
-   screen), then starts the game. If the servers are full it says so and tries again every 30 seconds until you press
+   screen), then starts the game. If the servers are full or being updated it says so and tries again every 30 seconds until you press
    **Cancel**. If your key is new, it waits up to three minutes for the servers to learn it, then asks you to check the key. If
    our servers refuse your key, are paused, or you are offline, a message says so in plain words. Leave the launcher open while
    you play. Close the game, then the launcher, when you are done.
@@ -100,7 +100,7 @@ report is still possible without a trace. Withdrawing takes effect from your nex
 
 ## Playing on This PC
 
-Choose **This PC** on the Setup screen (**Play on this PC instead (no key needed)**) or under **Settings -> Servers**, to run the game's servers on your own PC instead of using ours (no Discord tester key needed). It needs the one-time network setup (below) and prepared game data. Everything in this section only applies then.
+Choose **This PC** on the Setup screen (**Play on this PC instead (no key needed)**) or under **Settings -> Servers**, to run the game's servers on your own PC instead of using ours (no Discord tester key needed). It needs prepared game data and nothing else: the game's network is private inside the emulator, so no network adapter, hosts file or firewall rule is set up and no administrator prompt appears. (Only an older emulator needs the one-time network setup below; its steps and checks then show as well.) Everything in this section only applies to This PC.
 
 1. Download `ProjectTiger-tester-<version>.zip` from the GitHub release and unzip it to a folder with a
    short path, on a normal drive (not a network or WSL path). `RELEASE.txt` inside lists the exact source
@@ -108,13 +108,13 @@ Choose **This PC** on the Setup screen (**Play on this PC instead (no key needed
 2. Run `Destiny.exe`. The first time, with no game dump set, the Setup window opens by itself ("Let's get your
    game ready"). The home screen has a **Setup** tile and a status pill at the top right ("Setup needed" or "Setup
    complete") to open it again. Until setup is done, the home screen's main button names the next step: **Find your
-   game**, **Prepare game data**, **Set up the network (needs admin once)** (or **Open Setup** if something that
+   game**, **Prepare game data** (or **Open Setup** if something that
    should come with the release is missing), then **Play**.
-3. In the Setup window, press the big button, **Set up everything**. A row of four marks under it shows where it
-   is: **Find your game**, **Prepare game data**, **Set up the network**, **Check everything**. The button reads
+3. In the Setup window, press the big button, **Set up everything**. A row of marks under it shows where it
+   is: **Find your game**, **Prepare game data**, **Check everything** (with an older emulator, **Set up the network** before the last). The button reads
    **Setting up...** while it works. After finding your game it runs the checks first and only does what they say is
-   missing: it prepares the game data only when `manifest` or `eboot_elf` fails, and sets up the network only when
-   `network` fails, then checks again. On a second run, or on a PC whose network is already set up, steps are skipped.
+   missing: it prepares the game data only when `manifest` or `eboot_elf` fails, and (older emulator) sets up the network only when
+   `network` fails, then checks again. On a second run steps are skipped.
    1. **Find your game.** It looks for your dump (see "Finding your dump" below). One supported dump is filled in
       for you. If several are found, it stops and asks you to pick one from the **Games found** list. Press **Use this**,
       then **Set up everything** again to carry on.
@@ -124,11 +124,11 @@ Choose **This PC** on the Setup screen (**Play on this PC instead (no key needed
       file that does not match is deleted. Both files are private to you: never post them. Your dump is not changed.
       This can take a while: keep the window open. The files are about 30 MB; the window warns when the data
       folder's drive has less than 1 GB free.
-   3. **Set up the network.** Windows asks for permission once (UAC). Setup waits up to ten minutes for it to
+   3. **Set up the network** (older emulator only). Windows asks for permission once (UAC). Setup waits up to ten minutes for it to
       finish, then checks again. It adds the virtual network adapter itself; see below for what it changes.
-   4. **Check everything.** It runs the twelve checks and shows one row each: `pwsh`, `game`,
+   4. **Check everything.** It runs the checks and shows one row each: `pwsh`, `game`,
       `eboot_pin`, `param_sfo`, `packages`, `modules`, `manifest`, `eboot_elf`, `emulator`, `emulator_config`,
-      `servers` and `network`. (`emulator_config` passes when the emulator has no settings file yet: it is created
+      `servers` (and `network` with an older emulator). (`emulator_config` passes when the emulator has no settings file yet: it is created
       the first time you press Play. If it fails, press **Play** once; see "What the launcher changes in the
       emulator's settings" below.)
    5. When every check passes, Setup shows "Everything is ready. Taking you to Play..." and opens the home screen with
@@ -147,7 +147,7 @@ Choose **This PC** on the Setup screen (**Play on this PC instead (no key needed
    it). Passing rows are listed below, one line each. Press **Check again** after a fix of your own.
 5. The manual route still works. Under the big button are the boxes **Game dump** (the CUSA00219 folder, or the
    folder that holds it) and **Data folder** (where game data and run files are kept), each with **Browse...**, and
-   four single-step buttons: **Find my game**, **Prepare data**, **Set up network** and **Check again**. Use them if
+   single-step buttons: **Find my game**, **Prepare data**, **Set up network** (older emulator only) and **Check again**. Use them if
    **Set up everything** stops, or to choose a dump yourself. Choosing a supported dump saves your paths and runs
    the checks. **Games found** and **Show checks** switch the right-hand panel between the list of dumps and the
    checks.
@@ -189,7 +189,7 @@ Controls and Keys. **Save** keeps your changes and **Cancel** leaves without sav
 
 If you run the project's local servers kit (see `ps4/hosting/README.md`), Play can use your relay instead of Our
 servers. Copy the kit's tester key to the place the launcher reads it from (the same file as for Our servers), then add one line to
-`%APPDATA%\d1reimagined\launcher.env`, with the address the kit prints (the kit's relay is `ws://127.0.0.1:8475/relay/v1`):
+`%APPDATA%\ProjectTiger\launcher.env`, with the address the kit prints (the kit's relay is `ws://127.0.0.1:8475/relay/v1`):
 
 ```
 D1_LOCAL_RELAY_URL=ws://127.0.0.1:8475/relay/v1
@@ -198,14 +198,14 @@ D1_LOCAL_RELAY_URL=ws://127.0.0.1:8475/relay/v1
 The address must be `ws://` or `wss://` to `127.0.0.1`, `localhost` or `[::1]` (a port and a path are as the kit prints them); a plain
 `ws://` to any other computer is refused, so your key never crosses a network in clear. While it is active, Home says "Servers: your own
 local servers (host:port)", Destiny asks the website for no address, notice or account (Settings > Change name is switched off), and a bug
-report is saved in `%LOCALAPPDATA%/d1reimagined/pending-reports/` instead of being sent: it is never uploaded, now or later, so hand it over
+report is saved in `%LOCALAPPDATA%/ProjectTiger/pending-reports/` instead of being sent: it is never uploaded, now or later, so hand it over
 yourself (the update check is unchanged). A wrong address, a key spelled in another letter case, or a `launcher.env` that is not saved as
 UTF-8 or cannot be read is shown on Home, and Play stops with "D1_LOCAL_RELAY_URL in launcher.env is not a local address: ...".
 Delete the line to go back to Our servers.
 
 ## What the network setup changes
 
-Our servers with the current emulator (its file holds the text `D1_NET_CONTAINED`) need none of this: the game's network is private inside
+Our servers and This PC with the current emulator (its file holds the text `D1_NET_CONTAINED`) need none of this: the game's network is private inside
 the emulator and nothing is added to Windows. If you ran the network setup earlier, its redirect lines are still in the Windows hosts file.
 Setup then shows an "Old network setup" note (a warning, it never stops you) with a **Remove it** button, and Play says the same in its log:
 the lines are no longer needed and can stop other games from signing in. **Remove it** runs `d1-lab-net-remove.cmd` (below) after Windows'
@@ -233,7 +233,7 @@ four things:
   and Windows Firewall judges each program by its exact path. For `d1-responder.exe`, `d1-activity-host.exe`
   and `shadnet-server.exe` in that folder (found from the setup script's own location, never from an
   environment variable; a network, subst or relative path is refused), the setup adds inbound **Allow** rules
-  named `D1 server - <name>` in the firewall group "D1 Reimagined servers" (TCP; the responder has a second
+  named `D1 server - <name>` in the firewall group "Project Tiger servers" (TCP; the responder has a second
   one for UDP). Each rule covers only that exact program, your lab address 10.77.0.2 (and 127.0.0.1), and
   connections from 10.77.0.0/24 (and 127.0.0.1): nothing else on your network can reach the servers.
   The setup also deletes the block rules Windows creates when its prompt for these servers is cancelled
@@ -276,7 +276,7 @@ It finds the hosts block whichever folder wrote it. It:
   `# <<< D1 local redirects`, including ones written by an older install folder; all other lines stay as they were,
   and a `hosts.d1-backup-<date>` copy is saved next to the file),
 - puts the firewall rule back to blocking all outbound traffic for the emulator,
-- deletes the firewall group "D1 Reimagined servers" (the allow rules for the servers).
+- deletes the firewall group "Project Tiger servers" (the allow rules for the servers).
 
 It does **not** delete the adapter or the emulator's firewall rule. To remove those too:
 
@@ -424,7 +424,7 @@ Open a [tester report](https://github.com/p3n1cillin/project-tiger-source/issues
 Fill in every field. Please attach:
 
 - the **bug report zip** (or, by hand: the **emulator log** of the run and the **launcher log**,
-  `%LOCALAPPDATA%\d1reimagined\destiny-launcher.log`).
+  `%LOCALAPPDATA%\ProjectTiger\destiny-launcher.log`).
 
 Keep the run folder, but never attach or post it. We may ask you for parts of it privately.
 
@@ -442,7 +442,7 @@ Reports with game material are removed.
 1. Run the undo steps above, including the optional ones.
 2. Delete the folder you unzipped.
 3. Delete the data folders the Setup window named (the prepared game data, and the launcher's
-   `%APPDATA%\d1reimagined` and `%LOCALAPPDATA%\d1reimagined`).
+   `%APPDATA%\ProjectTiger` and `%LOCALAPPDATA%\ProjectTiger`).
 4. Your dump was never changed. Keep it or delete it.
 
 ## Running the repository's checks yourself
@@ -454,9 +454,10 @@ The jobs and what they run:
 |---|---|---|
 | `python`, `python-windows` | unit tests of `server`, `scripts`, `tests`, `tools/content_capture` | `python -m pip install -r requirements.txt`, then `python -m unittest discover -s tests -p "test_*.py"` (once per folder) |
 | `rust-package-tools`, `rust-package-tools-windows` | package and platform tools, the tracer's synthetic tests | in `ps4/d1-server`: `cargo test --locked -p d1-pkg --bin d1-byte-scan --bin d1-platform --bin d1-pkg-header-audit` |
-| `rust-workspace`, `rust-workspace-windows` | the workspace tests (not `d1-activity-host`, `d1-pkg`, `d1-live`) | in `ps4/d1-server`: `cargo test --locked --no-fail-fast --workspace --exclude d1-activity-host --exclude d1-pkg --exclude d1-live`; on Windows `python tools/check.py --rust` (needs `protoc` and `LIBCLANG_PATH`) |
+| `rust-workspace`, `rust-workspace-windows` | the workspace tests (not `d1-pkg`, `d1-live`) | in `ps4/d1-server`: `cargo test --locked --no-fail-fast --workspace --exclude d1-pkg --exclude d1-live`; on Windows `python tools/check.py --rust` (needs `protoc` and `LIBCLANG_PATH`) |
 | `script-host` | the mission-script sidecar's Node tests | `D1_TIGER_DIR=<your tiger checkout> node --test` in `tools/script-host` |
 | `launcher-ui` | typecheck, tests and build of the React launcher | in `tools/launcher/ui`: `npm ci`, `npm run typecheck`, `npm test`, `npm run build` |
+| `website` | the website and Discord bot: build, tests, browser and performance checks (only when `website/` changes) | in `website` (Node 24): `npm ci`, `npm run check`, `npm run test:browser` |
 | `inputs` | no game files, keys or files over 5 MB are added | review `git diff --name-only --diff-filter=A origin/main...HEAD` |
 | `conventions` | title `area: summary`, no secrets or personal paths, no broken relative links | `python3 .github/scripts/check_pr.py --title "area: summary"` |
 | `lint` (hints only) | `ruff`, `rustfmt` and `clippy` findings on the lines you add | `ruff check <files>`, `rustfmt --check --edition 2021 <files>` |
@@ -465,6 +466,23 @@ The jobs and what they run:
 Tests that need game inputs skip in the pipeline; run them with `D1_EBOOT` and `D1_REPO` set, as
 [CONTRIBUTING.md](../CONTRIBUTING.md) describes. The `windows` jobs run on a Windows runner with the tools
 preinstalled; they fail at the start with a clear message if `protoc` or `LIBCLANG_PATH` is missing.
+
+### Rust checks on a shared machine
+
+The CI test jobs set both `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` to keep build
+artifacts small. This leaves debug assertions enabled. Use the same environment for a series of local
+checks if you can do without debugger symbols. Leave both unset when you need source locations in
+backtraces. Switching profiles mid-session makes Cargo rebuild dependencies.
+
+When several changes share a checkout, batch their tests in one Cargo invocation, for example
+`cargo test --locked -p d1-bap -p d1-responder` from `ps4/d1-server`. Concurrent builds sharing one
+target directory wait for its lock. Independent worktrees can build concurrently, but each compiles
+its own dependencies. Budget `CARGO_BUILD_JOBS` across the active builds and run the workspace checks
+above on the integrated change.
+
+Build jobs and running tests have separate limits. For the workspace test command, CI sets
+`TOKIO_WORKER_THREADS=2` because parallel relay tests each create their own multi-threaded runtime.
+Use `-- --test-threads=N` to limit the number of tests running at once within each test binary.
 
 ## Checking the scripts load (the deploy canary)
 

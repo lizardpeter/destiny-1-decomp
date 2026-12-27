@@ -68,6 +68,7 @@ act_mars_m01_valley_squadwait cw_8
 act_mars_m01_valley_squadwait cw_9
 act_mars_m01_valley_squadwait cw_10
 act_mars_m01_valley_squadwait cw_11
+encounter_handle bundle_11b7a83e  # recorded sequences
 
 # The wait on a squad (ours, see act_mars_m01_valley_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
 def carry_mark(sq):
@@ -145,6 +146,104 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_mars_m01_valley: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending():
+            if idle_after([sq_base_legionary_a, sq_base_legionary_b, sq_base_legionary_c, sq_base_phalanx, sq_backup_legionary_a, sq_backup_legionary_b, sq_anchor_centurion, sq_sand_legionary_a, sq_sand_legionary_b, sq_sand_legionary_c], []) > 0:
+                cw_0.give_up("sq_base_legionary_a", sq_base_legionary_a, true)
+                cw_1.give_up("sq_base_legionary_b", sq_base_legionary_b, true)
+                cw_2.give_up("sq_base_legionary_c", sq_base_legionary_c, true)
+                cw_3.give_up("sq_base_phalanx", sq_base_phalanx, true)
+                cw_4.give_up("sq_backup_legionary_a", sq_backup_legionary_a, true)
+                cw_5.give_up("sq_backup_legionary_b", sq_backup_legionary_b, true)
+                cw_7.give_up("sq_anchor_centurion", sq_anchor_centurion, true)
+                cw_8.give_up("sq_sand_legionary_a", sq_sand_legionary_a, true)
+                cw_9.give_up("sq_sand_legionary_b", sq_sand_legionary_b, true)
+                cw_10.give_up("sq_sand_legionary_c", sq_sand_legionary_c, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_base_legionary_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_base_legionary_b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_base_legionary_c:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_base_phalanx:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_backup_legionary_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_backup_legionary_b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_anchor_centurion:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sand_legionary_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sand_legionary_b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_sand_legionary_c:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_base_legionary_a:
+        return cw_0.still_for()
+    if sq == sq_base_legionary_b:
+        return cw_1.still_for()
+    if sq == sq_base_legionary_c:
+        return cw_2.still_for()
+    if sq == sq_base_phalanx:
+        return cw_3.still_for()
+    if sq == sq_backup_legionary_a:
+        return cw_4.still_for()
+    if sq == sq_backup_legionary_b:
+        return cw_5.still_for()
+    if sq == sq_anchor_centurion:
+        return cw_7.still_for()
+    if sq == sq_sand_legionary_a:
+        return cw_8.still_for()
+    if sq == sq_sand_legionary_b:
+        return cw_9.still_for()
+    if sq == sq_sand_legionary_c:
+        return cw_10.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -294,12 +393,17 @@ script lane_garage():
     o_sparrow_terminal_cage.set_device_position(1)
     sleep_until(sp_placement_control.used())
     sp_placement_control.disarm()
+    sp_placement_control.scan(0.1, 4)
     o_door.set_device_position(1)
     o_lights.set_device_position(1)
     garage_done = true
 
 def garage_opened():
     return garage_done
+
+# the live capture orders the door to 1 twice: with the control, and again as the way to the checkpoint opens
+def order_garage_door():
+    o_door.set_device_position(1)
 
 def arm_vent():
     sp_placement_vent.arm()
@@ -309,9 +413,18 @@ def vent_used():
 
 def vent_disarm():
     sp_placement_vent.disarm()
+    sp_placement_vent.scan(0.1, 3)
 
 def arm_control():
     sp_placement_control.arm()
 
 def control_used():
     return sp_placement_control.used()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sq_base_legionary_c.was_reported_alive())
+    sleep_until(sq_base_legionary_c.alive_count() == 0)
+    bundle_11b7a83e.seq_dialog_plains_base_arrive.cue_start()
+# end of recorded sequences

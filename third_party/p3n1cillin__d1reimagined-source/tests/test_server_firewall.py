@@ -21,7 +21,8 @@ WINDOWS = sys.platform == 'win32'
 
 LAB_NET = SETUP / 'd1-lab-net.ps1'
 EXES = ('d1-responder.exe', 'd1-activity-host.exe', 'shadnet-server.exe')
-GROUP = 'D1 Reimagined servers'
+GROUP = 'Project Tiger servers'
+OLD_GROUP = 'D1 Reimagined servers'
 BIN = 'C:\\b\\'
 PROGS = [BIN + e for e in EXES]
 
@@ -186,6 +187,8 @@ class RuleSelection(FakeRules, unittest.TestCase):
                  rule(PROGS[0], name='not ours', DisplayName='D1 server - d1-responder', Group='')]
         self.assertEqual(self.call('Select-D1ObsoleteOwnRules', rules, "@('new1','new2')"), ['old'])
         self.assertEqual(sorted(self.call('Select-D1ObsoleteOwnRules', rules, '@()')), ['new1', 'new2', 'old'])
+        rules.append(rule(PROGS[0], name='before the rename', Group=OLD_GROUP))
+        self.assertIn('before the rename', self.call('Select-D1ObsoleteOwnRules', rules, "@('new1','new2')"))
 
 
 @unittest.skipUnless(PWSH, 'pwsh is not installed')

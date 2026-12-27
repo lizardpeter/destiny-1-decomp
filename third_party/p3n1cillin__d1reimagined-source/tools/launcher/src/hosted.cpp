@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Project Tiger launcher - playing on the hosted servers (see d1l/hosted.h).
@@ -24,6 +24,11 @@ bool namesTheServers(std::string_view line) {
     return low.find("relay") != std::string::npos || low.find("hosted") != std::string::npos || low.find("vps") != std::string::npos;
 }
 
+// The starts of the two fixed refusals a player must see as they are (tools/ps4_setup/Start-D1ContainedBoot.ps1;
+// tests/test_blocked_start.py holds the script's text to diag_tests.cpp's).
+constexpr std::string_view kEmulatorStart = "The game's emulator ";
+constexpr std::string_view kBlockedStart = "Refusing: Windows would not start ";  // a security program blocked the program it names
+
 }  // namespace
 
 std::string windowLogLine(std::string_view line, bool hostedMode, const std::vector<std::string>& secrets) {
@@ -32,21 +37,22 @@ std::string windowLogLine(std::string_view line, bool hostedMode, const std::vec
 }
 
 std::string emulatorRefusalLine(std::string_view refused, const std::vector<std::string>& secrets) {
-    constexpr std::string_view kStart = "The game's emulator ";
     const std::string_view first = refused.substr(0, refused.find_first_of("\r\n"));
-    if (first.substr(0, kStart.size()) != kStart) return {};
-    // The boot script's wording is a sentence, a number of seconds and an exit code. Anything shaped like a path, an address or a key
+    const bool blocked = first.substr(0, kBlockedStart.size()) == kBlockedStart;
+    if (!blocked && first.substr(0, kEmulatorStart.size()) != kEmulatorStart) return {};
+    // The boot script's wording is fixed sentences and numbers. Anything shaped like a path, an address or a key
     // is not that wording: refuse the line rather than show it.
     if (first.find_first_of("\\/@") != std::string_view::npos || first.find("d1t_") != std::string_view::npos || first.find("://") != std::string_view::npos) return {};
-    std::string line(first.substr(0, 300));
+    const std::string_view fixed = first.substr(0, blocked ? 600 : 300);  // the security advice is long
+    std::string line(fixed);
     line = redactUserPaths(hideSecretsIn(line, secrets), Redaction());
-    return line == first.substr(0, 300) ? line : std::string();  // the redaction changed something: not the fixed wording
+    return line == fixed ? line : std::string();  // the redaction changed something: not the fixed wording
 }
 
 bool setupOpensAfterFailure(bool tester, std::string_view refused, std::string_view bootErr) {
     if (!tester || (refused.empty() && bootErr.empty())) return false;
     if (refused.substr(0, 3) == "\xEF\xBB\xBF") refused.remove_prefix(3);  // the same exact start as emulatorRefusalLine, after a byte order mark
-    return refused.substr(0, 20) != "The game's emulator ";
+    return refused.substr(0, kEmulatorStart.size()) != kEmulatorStart && refused.substr(0, kBlockedStart.size()) != kBlockedStart;
 }
 
 bool installStillRunningRefusal(std::string_view logTail) {
@@ -60,7 +66,9 @@ std::string windowFailureText(std::string_view refused, std::string_view bootErr
     if (const std::string why = fatalExplanation(emulatorLog); !why.empty()) return why;
     if (hostedMode) {
         if (installStillRunningRefusal(logTail)) return "This install's game or servers are still running. Close the game window, wait a few seconds and try again.";
-        if (const std::string line = emulatorRefusalLine(refused, secrets); !line.empty()) return line + "\nPlease send us a bug report, so we can see why.";
+        if (const std::string line = emulatorRefusalLine(refused, secrets); !line.empty()) {
+            return line.rfind(kBlockedStart, 0) == 0 ? line : line + "\nPlease send us a bug report, so we can see why.";
+        }
         return "Destiny could not start on our servers. Please send us a crash report, so we can see why.";
     }
     return hideSecretsIn(startFailureText(refused, bootErr, logTail, logPath, tester), secrets);
@@ -693,6 +701,38 @@ std::string linkStopText(const LinkPoll& p) {
     }
 }
 
+std::string guardianResetBody(bool test) { return test ? "{\"server\":\"test\"}" : "{\"server\":\"ours\"}"; }
+
+std::string guardianResetAsk(bool test) {
+    const std::string where = test ? "the Test server" : "Our servers";
+    return "Your Guardian's level, gear and progress on " + where +
+           " start again, and the next Play there opens character creation. Your name and friends stay. An operator can undo this.";
+}
+
+ResetResult guardianResetAnswer(bool test, int status, std::string_view body) {
+    const std::string where = test ? "the Test server" : "Our servers";
+    Json json;
+    std::string err, result;
+    long long retry = -1;
+    if (body.size() <= kRelayBodyMax && Json::parse(body, json, err) && json.isObject()) {
+        if (const Json* r = json.find("result"); r && r->isString()) result = r->asString();
+        if (const Json* r = json.find("retry"); r) retry = r->asInt(-1);
+    }
+    if (status == 200 && result == "ok") {
+        return {true, "Done. At your next sign-in on " + where + " the game opens character creation, and your old Guardian is set aside then. An operator can undo this."};
+    }
+    if (status == 0) return {false, "Can't reach " + where + ". Check your internet connection and try again."};
+    if (status == 401) return {false, relayDialog({RelayResult::KeyRefused, status}).text};
+    if (status == 409 && result == "session_open") return {false, "A game of yours is still connected to " + where + ". Close it, wait a minute and try again."};
+    if (status == 429 && result == "already_reset") {
+        const long long hours = retry >= 0 ? std::max(1LL, (retry + 3599) / 3600) : 24;
+        return {false, "You have already started over on " + where + " in the last 24 hours. Try again in " + std::to_string(hours) + (hours == 1 ? " hour." : " hours.")};
+    }
+    if (result == "failed") return {false, "The server could not start over. Your Guardian is unchanged. Try again later."};
+    if (status == 200 || status == 403 || status == 404 || status == 405 || status == 426) return {false, "Starting over is not available on this server yet."};
+    return {false, "The servers gave an answer Destiny does not understand (status " + std::to_string(status) + "). Try again in a little while."};
+}
+
 RelayDialog relayDialog(const RelayAnswer& a) {
     RelayDialog d;
     switch (a.result) {
@@ -756,12 +796,17 @@ std::string retryTitle(RetryKind) { return "Waiting for the servers"; }
 std::string retryText(RetryKind kind, int left) {
     const std::string tail = " Trying again in " + std::to_string(std::max(0, left)) + " s" + kEllipsis;
     if (kind == RetryKind::KeyNew) return "Your key is new, and the servers need about a minute to learn it." + tail;
-    return "The servers are full right now." + tail;
+    return "The servers are full or being updated right now." + tail;
 }
 
 std::string hostedWaitDetail(long long secondsSinceStart, bool emulatorStarted) {
     if (emulatorStarted || secondsSinceStart < kHostedSlowSeconds) return "";
     return "Waiting for our servers to get your session ready. When they are busy this can take up to 5 minutes. If they are full, Destiny says so and tries again by itself.";
+}
+
+std::string graphicsWaitDetail(std::string_view bootProgress) {
+    if (bootProgress.find("still preparing its graphics") == std::string_view::npos) return "";
+    return "The game is still preparing its graphics. This can take a few minutes.";
 }
 
 std::string keyNewGaveUpText() {
@@ -877,7 +922,7 @@ std::string sessionEndedText(SessionEnd kind) {
         case SessionEnd::UnknownKey:
             return "Our servers no longer accept your tester key, so the connection could not be made again. Please ask in the Discord.";
         case SessionEnd::ServerFull:
-            return "The connection to our servers was lost, and the servers were full when it tried to come back. Press Play to wait for a place.";
+            return "The connection to our servers was lost, and the servers were full or being updated when it tried to come back. Press Play to wait for a place.";
         case SessionEnd::Other:
             return "The connection to our servers ended and could not be made again. Press Play to start again.";
         case SessionEnd::Normal: break;

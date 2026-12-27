@@ -15,6 +15,7 @@
 
 @hard_wipe()
 act_venus_m01_engineering_objective pf_resist_vex
+nav_point ap_resist_vex
 act_venus_m01_engineering_watch watch_sq_def_center01
 act_venus_m01_engineering_watch watch_sq_def_center02
 act_venus_m01_engineering_watch watch_sq_right_ledge_sniper
@@ -74,6 +75,7 @@ script main():
     wait_right.restart()
     print("venus: waiting pf_resist_vex incoming line")
     pf_resist_vex.announce()
+    pf_resist_vex._player_objective.nav_point_activate(ap_resist_vex)  # waypoint: the live capture's
     if pf_resist_vex._incoming_sequence.is_done():
         print("venus: released pf_resist_vex incoming line done")
     else:
@@ -133,6 +135,7 @@ script main():
         sleep_until(confirmed_clear(), 0)
     print("venus: released entrance by confirmed defence fall")
     print("venus: waiting pf_kill_vex completion line")
+    get_outer().phase_entrance_vex_conflux.pf_kill_vex._player_objective.nav_point_clear()  # waypoint: the live capture's
     get_outer().phase_entrance_vex_conflux.pf_kill_vex.finish()
     if get_outer().phase_entrance_vex_conflux.pf_kill_vex._completion_sequence.is_done():
         print("venus: released pf_kill_vex completion line done")
@@ -142,6 +145,7 @@ script main():
     sleep(1)
     print("venus: released 1 s after entrance clearance")
     print("venus: waiting pf_resist_vex completion line")
+    pf_resist_vex._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_resist_vex.finish()
     if pf_resist_vex._completion_sequence.is_done():
         print("venus: released pf_resist_vex completion line done")

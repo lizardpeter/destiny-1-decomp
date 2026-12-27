@@ -238,6 +238,7 @@ function patchBoundInstance(BoundInstance) {
           if (read.kind === "squad" && forcing.mode.num === 0) forcing.reads.push({ method: invocation.method, self: this });
           if (read.kind === "squad" && forcing.mode.num > 0 && read.count === true) forcing.alives.push(this);
           if (this.row?.typeId === this.types.PlayerMonitor && invocation.method === "get_count") forcing.monitors.push(this);
+          if (read.kind === "interactable" && this.row?.typeId === this.types.Object) forcing.uses.push(this.row);
           return [read.count === "fraction" ? forcing.mode.frac : read.count ? forcing.mode.num : forcing.mode.bool];
         }
       }
@@ -290,6 +291,7 @@ export class Assist {
     this.alives = []; // squads read at a count above 0 under the released override
     this.reported = new Set(); // squads whose report calls the override answered
     this.monitors = [];
+    this.uses = [];
     this.monitorMarks = new Map(); // monitor row key -> the count the assist reported
     this.probe = undefined;
     patchBoundInstance(session.bs.BoundInstance);
@@ -311,7 +313,8 @@ export class Assist {
     for (const thread of this.session.runtime.scheduler.threads) {
       const gate = thread.gate;
       // a plain time gate (sleep) has a deadline: never assisted. A sleep_until_timeout is assisted as a sleep_until is.
-      if (!gate || gate.deadline !== undefined || !("phantomOnly" in gate) || this.gates.has(gate)) {
+      // a recorded sequence's cue only listens (tools/strike-gen/sequences.mjs): answering it would invent what the mission then sees
+      if (!gate || gate.deadline !== undefined || !("phantomOnly" in gate) || this.gates.has(gate) || /(^|\.)seq_cue_\d+$/.test(thread.name)) {
         continue;
       }
       this.gates.set(gate, { since: now });
@@ -391,6 +394,7 @@ export class Assist {
       };
       // A cleared squad is cleared for every later read too (the plain `if` after the wait).
       this.noteReports(forced);
+      for (const row of forced.uses) this.session.consoles?.used(row);
       const cleared = this.clearSquads(forced);
       entry.cleared = cleared;
       const occupied = this.reportMonitors(forced);
@@ -855,6 +859,7 @@ export class Assist {
       this.alives = [];
       this.reported = new Set();
       this.monitors = [];
+      this.uses = [];
       current = this;
       let results = [];
       try {
@@ -866,7 +871,7 @@ export class Assist {
         this.mode = undefined;
       }
       if (this.touched.size > 0 && truthy(results[0])) {
-        return { alives: this.alives, mode, monitors: this.monitors, reads: this.reads, reported: this.reported, touched: this.touched };
+        return { alives: this.alives, mode, monitors: this.monitors, reads: this.reads, reported: this.reported, uses: this.uses, touched: this.touched };
       }
     }
     return undefined;

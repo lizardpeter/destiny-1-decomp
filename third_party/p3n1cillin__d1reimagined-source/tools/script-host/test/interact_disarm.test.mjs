@@ -5,7 +5,7 @@
 // scan ends instead of looping, and a placement whose object row has no import identifier is bound to the identifier of the objective
 // listener the export pairs it with, not to a name of ours shared by the whole world.
 //   - script text (needs nothing private): every generated interaction class that has disarm() is disarmed by the script that arms it;
-//     the classes of the listener-bound worlds carry bind_listener; The Archive writes its vault door after the use;
+//     the classes of the listener-bound worlds carry bind_listener; The Archive opens its vault door after the use;
 //   - replay (needs the content export, D1_BUNDLES_DIR; skips with the reason without it): the flag is raised on arm under the listener's
 //     identifier, the use is reported on that identifier (the one message the activity host sends, an interaction), the flag is
 //     cleared, and the wait is released (the console, the door or the next phase follows the clear).
@@ -93,15 +93,14 @@ describe("listener-bound classes", () => {
 });
 
 describe("The Archive's vault door", () => {
-  it("is written after the open-door interaction is used and its flag cleared, before the objective finishes", () => {
+  it("stands shut from the start and opens after the open-door interaction is used and its flag cleared, before the objective finishes", () => {
     const t = read(ARCHIVE, `${ARCHIVE}_mission2.esp`);
     const at = (s) => t.indexOf(s);
     assert.ok(at("pf_ia_open_door.used()") > at("pf_ia_open_door.arm()"));
     assert.ok(at("pf_ia_open_door.disarm()") > at("pf_ia_open_door.used()"));
-    assert.ok(at("o_vault_door.create()") > at("pf_ia_open_door.disarm()"));
-    assert.ok(at("o_vault_door.set_device_position(1)") > at("o_vault_door.create()"));
+    assert.ok(at("o_vault_door.create()") > 0 && at("o_vault_door.create()") < at("pf_po_kill_fallen.announce()"));
+    assert.ok(at("o_vault_door.set_device_position(1)") > at("pf_ia_open_door.disarm()"));
     assert.ok(at("pf_po_open_door.finish()") > at("o_vault_door.set_device_position(1)"));
-    assert.match(t, /o_vault_door\.set_device_position\(1\)  # stand-in \(ours\)/);
   });
 });
 
@@ -207,10 +206,10 @@ describe("replay on the content export", { skip }, () => {
     const clears = steps.map((s) => cycle(r.events, s.ident, s.label));
     assert.deepEqual(clears.map((c) => c.tick), clears.map((c) => c.tick).sort((a, b) => a - b), "the steps run in order");
     const doors = r.events.filter((e) => e.kind === "device" && e.name === "o_vault_door");
-    assert.deepEqual(doors.map((d) => d.position), [1], "the vault door is written once, at position 1");
+    assert.deepEqual(doors.map((d) => d.position), [0, 1], "the vault door stands shut and is opened once");
     const use = r.events.find((e) => e.kind === "use" && e.hash === steps[0].ident);
-    assert.ok(doors[0].tick > use.tick && doors[0].tick >= clears[0].tick, "the vault door moves after the open-door use and with or after its flag clear");
-    assert.ok(doors[0].tick <= r.events.find((e) => e.kind === "flag" && e.active && e.hash === steps[1].ident).tick, "and before the vault core is armed");
+    assert.ok(doors[1].tick > use.tick && doors[1].tick >= clears[0].tick, "the vault door moves after the open-door use and with or after its flag clear");
+    assert.ok(doors[1].tick <= r.events.find((e) => e.kind === "flag" && e.active && e.hash === steps[1].ident).tick, "and before the vault core is armed");
   });
 
   for (const [world, phase, listener, wait] of [

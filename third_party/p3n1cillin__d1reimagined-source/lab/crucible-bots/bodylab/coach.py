@@ -31,7 +31,15 @@ from the team's average.
            star  'kept him here' / mark 'let him go'        the Templar's ring           -> slow_m -0.5 m, sprinting allowed
            mark  'seen'          a Gorgon saw it before it saw you                       -> trail_m +3 m (it stays further back)
            mark  'lost the pillar'  a Praetorian shut the way to the past                -> guard_r -1 m
+  shooting, after every SHOTS_N shots:
+           star  'sharp'      8 in 10 hit and 6 in 10 of those were critical  -> look_w +0.02 m (it may shoot a little sooner)
+           mark  'wild'       fewer than 6 in 10 hit, or 3 in 10 critical     -> look_w -0.03 m (it waits until the look is steadier)
   death    noted per bot (deaths, time alive) for the class report.
+  the class, every STUDY_S:
+           the one with the most stars less marks (damage counts for up to 4) since the last time leads the others by STUDY_LEAD or more
+           -> each of them takes over a quarter of the difference between his habits and its own. So one bot's lucky find becomes everybody's.
+           You teach as well: where your hits land shows them the weak spot (brain.py WeakSpot), where you stand while you hit something that
+           keeps its place is where they go first (raid.py taught, crota.py sight_spot).
 
 Log: bodylab/teacher/coach-<date-time>.csv (t, world, phase, bot, event, why, x, y, z, habit, value) and a COACH line in
 the brain log every minute. It is made from your game: keep it on your machine.
@@ -40,8 +48,8 @@ import math
 import os
 import time
 
-HABITS = {'slow_m': 3.0, 'chase_m': 40.0, 'sprint_hold': 1.0, 'guard_r': 8.0, 'near_m': 26.0, 'trail_m': 5.0, 'boss_m': 45.0}
-LIMITS = {'slow_m': (2.0, 8.0), 'chase_m': (15.0, 60.0), 'sprint_hold': (0.0, 1.0), 'guard_r': (4.0, 12.0), 'near_m': (12.0, 34.0),
+HABITS = {'look_w': 0.18, 'slow_m': 3.0, 'chase_m': 40.0, 'sprint_hold': 1.0, 'guard_r': 8.0, 'near_m': 26.0, 'trail_m': 5.0, 'boss_m': 45.0}
+LIMITS = {'look_w': (0.10, 0.40), 'slow_m': (2.0, 8.0), 'chase_m': (15.0, 60.0), 'sprint_hold': (0.0, 1.0), 'guard_r': (4.0, 12.0), 'near_m': (12.0, 34.0),
           'trail_m': (4.0, 20.0), 'boss_m': (30.0, 70.0)}
 HELD_STAR_S = 30.0
 LEFT_M = 2.0
@@ -53,6 +61,10 @@ WITH_YOU_S = 60.0
 IDLE_S = 20.0
 ENEMY_NEAR_M = 35.0
 REPORT_S = 60.0
+SHOTS_N = 30
+STUDY_S = 300.0         # s between two lessons from the best of the class
+STUDY_LEAD = 4.0        # points he has to be ahead of the others' average
+STUDY_PART = 0.25       # of the difference
 
 
 class Coach:
@@ -72,6 +84,7 @@ class Coach:
         self.t0 = time.time()
         self.last_tick = 0.0
         self.last_report = time.time()
+        self.studied, self.then = None, {}
         self.f = None
         self.path = None
         try:
@@ -106,6 +119,30 @@ class Coach:
         if abs(h[key] - old) > 1e-6:
             self.say(f'COACH: bot {i} {event} ({why}): {key} {old:.1f} -> {h[key]:.1f}')
 
+    def study(self, now):
+        """The class learns from its best: see above. Returns who taught, or None."""
+        was, self.then = self.then, {i: (c['stars'] - c['marks'], c['dmg']) for i, c in self.cls.items()}
+        if len(self.then) < 3 or any(i not in was for i in self.then):
+            return None
+        most = max(d - was[i][1] for i, (_, d) in self.then.items()) or 1.0
+        score = {i: s - was[i][0] + 4.0 * (d - was[i][1]) / most for i, (s, d) in self.then.items()}
+        best = max(score, key=score.get)
+        others = [i for i in score if i != best]
+        if score[best] - sum(score[i] for i in others) / len(others) < STUDY_LEAD:
+            return None
+        his, learnt = self.habits(best), []
+        for i in others:
+            mine = self.habits(i)
+            for k in HABITS:
+                gap = his.get(k, HABITS[k]) - mine.get(k, HABITS[k])
+                if abs(gap) > 1e-3:
+                    mine[k] = mine.get(k, HABITS[k]) + STUDY_PART * gap
+                    learnt.append(k)
+        self.log(now, best, 'taught', f'{score[best]:.0f} points; the others {sum(score[i] for i in others) / len(others):.0f}', None)
+        self.say(f'COACH: the class learns from bot {best} ({score[best]:.0f} points, the others {sum(score[i] for i in others) / len(others):.0f}): '
+                 + (', '.join(f'{k} {his.get(k, HABITS[k]):.2f}' for k in HABITS if k in learnt) or 'they do it his way already'))
+        return best
+
     def tally(self, i):
         return self.cls.setdefault(i, {'stars': 0, 'marks': 0, 'held_s': 0.0, 'overshot': 0, 'fell': 0, 'late': 0,
                                        'wandered': 0, 'idle': 0, 'stuck': 0, 'truant': 0, 'off_s': 0.0, 'deaths': 0, 'kills': 0, 'dmg': 0.0})
@@ -136,6 +173,40 @@ class Coach:
         st_['dmg'].append((now, float(dmg)))
         del st_['dmg'][:-200]
         self.tally(i)['dmg'] += float(dmg)
+
+    # what became of its shots (rounds that left the magazine, hits as the game reports them)
+    def on_shot(self, i, n, now):
+        if i is None or n <= 0:
+            return
+        c = self.tally(i)
+        c['shots'] = c.get('shots', 0) + n
+        w = self.state(i).setdefault('range', [0, 0, 0])
+        w[0] += n
+        if w[0] >= SHOTS_N:
+            shots, hits, crits = w
+            self.state(i)['range'] = [0, 0, 0]
+            hit, crit = hits / shots, crits / max(1, hits)
+            why = f'{hits} of {shots} shots hit, {crits} critical'
+            if hit >= 0.8 and crit >= 0.6:
+                c['stars'] += 1
+                self.adjust(i, 'look_w', 0.02, now, None, 'star sharp', why)
+            elif hit < 0.6 or crit < 0.3:
+                c['marks'] += 1
+                self.adjust(i, 'look_w', -0.03, now, None, 'mark wild', why)
+
+    def on_hit(self, i, crit, now):
+        if i is None:
+            return
+        c = self.tally(i)
+        c['hits'], c['crits'] = c.get('hits', 0) + 1, c.get('crits', 0) + int(bool(crit))
+        w = self.state(i).setdefault('range', [0, 0, 0])
+        w[1] += 1
+        w[2] += int(bool(crit))
+
+    @staticmethod
+    def aim_line(c):
+        n, h = c.get('shots', 0), c.get('hits', 0)
+        return f' shots {n}, {100 * h / n:.0f}% hit, {100 * c.get("crits", 0) / max(1, h):.0f}% critical' if n else ''
 
     def on_kill(self, i, now):
         if i is not None:
@@ -175,6 +246,9 @@ class Coach:
             return
         dt = 0.5 if self.last_tick == 0.0 else min(2.0, now - self.last_tick)
         self.last_tick = now
+        if self.studied is None or now - self.studied >= STUDY_S:
+            self.studied = now
+            self.study(now)
         B = self.B
         you = poses.get(0)
         holds = B.HOLD_JOB.get('spots', {})
@@ -188,8 +262,11 @@ class Coach:
                 continue
             st_.pop('gone_t', None)
             spot = holds.get(b.i)
+            post = B.RAID.post(b.i) if spot is None and getattr(B, 'RAID', None) is not None and hasattr(B.RAID, 'post') else None
             if spot is not None:
                 self.hold_tick(b, st_, me, spot, boxes.get(spot), now, dt)
+            elif post is not None:               # a plate or a totem of Crota's End (raid.py's own orders): the same rule as for the Vault's plates
+                self.hold_tick(b, st_, me, post[0], post[1], now, dt)
             else:
                 st_['spot'] = None
                 self.follow_tick(b, st_, me, you, now)
@@ -198,7 +275,7 @@ class Coach:
             self.last_report = now
             self.say('COACH: ' + '; '.join(
                 f'bot {i}: {c["stars"]}* {c["marks"]}x held {c["held_s"]:.0f}s chase {self.habit(i, "chase_m"):.0f}m '
-                f'slow {self.habit(i, "slow_m"):.1f}m' for i, c in sorted(self.cls.items())))
+                f'slow {self.habit(i, "slow_m"):.1f}m{self.aim_line(c)}' for i, c in sorted(self.cls.items())))
 
     def hold_tick(self, b, st_, me, spot, box, now, dt):
         if st_['spot'] != spot:
@@ -301,7 +378,7 @@ class Coach:
             lines.append(f'  bot {i}: {c["stars"]} stars, {c["marks"]} marks (overshot {c["overshot"]}, fell {c["fell"]}, '
                          f'late {c["late"]}, stuck {c["stuck"]}, off plate {c["truant"]}x {c["off_s"]:.0f} s, wandered {c["wandered"]}, idle {c["idle"]}), held {c["held_s"]:.0f} s, '
                          f'kills {c["kills"]}, damage {c["dmg"]:.0f}, deaths {c["deaths"]}; habits slow {h["slow_m"]:.1f} m, '
-                         f'chase {h["chase_m"]:.0f} m, sprint to holds {"yes" if h["sprint_hold"] >= 0.5 else "no"}'
+                         f'chase {h["chase_m"]:.0f} m, sprint to holds {"yes" if h["sprint_hold"] >= 0.5 else "no"}{self.aim_line(c)}'
                          + (', raid: ' + ', '.join(f'{k} {n}x' for k, n in sorted(c['jobs'].items())) if c.get('jobs') else ''))
         return lines
 

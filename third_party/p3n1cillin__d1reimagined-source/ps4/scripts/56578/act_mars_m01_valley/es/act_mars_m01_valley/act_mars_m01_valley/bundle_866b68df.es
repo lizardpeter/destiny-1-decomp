@@ -18,6 +18,7 @@ static_array<object, 3> patrol_beacons
 act_mars_m01_valley_specopsgate scp_specops_gate
 act_mars_m01_valley_overload scp_specops_overload
 act_mars_m01_valley_interact scp_placement_monitor
+object o_m01_monitor_cage
 
 def place_group(squads):
     for sq in squads:
@@ -74,3 +75,13 @@ def console_used():
 
 def disarm_console():
     scp_placement_monitor.disarm()
+    if scp_placement_monitor.used():
+        scp_placement_monitor.scan_standing(0.1, 14.5)
+
+# recorded opening orders: made as the phase starts, opened at the step below
+def make_recorded_6():
+    o_m01_monitor_cage.create()
+
+# recorded opening orders: the rows and that the original opens them are recorded; the moment (this step) is ours
+def open_recorded_6():
+    o_m01_monitor_cage.set_device_position(1)

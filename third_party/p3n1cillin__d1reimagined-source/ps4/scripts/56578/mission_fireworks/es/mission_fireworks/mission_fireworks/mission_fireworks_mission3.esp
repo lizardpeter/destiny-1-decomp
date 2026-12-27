@@ -11,9 +11,10 @@
 # placed in that order, each once the one before is dead; ours). Each has an incoming and a
 # completion line and no trigger of its own. The activity is completed after it: the phase waits a
 # short time and completes the activity, and the lifetime then ends the game after the results (30
-# follows the #506 scripts' usage, unverified). The nav point and the sequences are not written.
+# follows the #506 scripts' usage, unverified). The sequences are not written.
 
 mission_fireworks_objective pobj_gjallarhorn
+nav_point nav_gjallarhorn
 mission_fireworks_objective pobj_finale
 object o_gjallarhorn_interactable
 interactable _use_horn
@@ -29,10 +30,12 @@ def user_import():
 
 script main():
     pobj_gjallarhorn.announce()
+    pobj_gjallarhorn._player_objective.nav_point_activate(nav_gjallarhorn)  # waypoint: by analogy (ours)
     bundle_5a332d63.raise_horn()
     o_gjallarhorn_interactable.create()
     _use_horn.enable_all_players()
     sleep_until(_use_horn.is_active())
+    pobj_gjallarhorn._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_gjallarhorn.finish()
     pobj_finale.announce()
     bundle_5a332d63.begin_finale()

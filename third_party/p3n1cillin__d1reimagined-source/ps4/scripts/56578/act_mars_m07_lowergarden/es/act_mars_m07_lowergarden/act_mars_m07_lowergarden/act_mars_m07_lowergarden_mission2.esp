@@ -17,9 +17,12 @@
 
 act_mars_m07_lowergarden_goto_nav sp_objective_goto
 act_mars_m07_lowergarden_objective sp_objective_kill
+nav_point np_gate
 act_mars_m07_lowergarden_goto_nav sp_objective_gate
 encounter_handle enc_checkpoint_amb1
 encounter_handle bundle_866b68df
+encounter_handle enc_catacombs_m07
+encounter_handle bundle_e44359c7  # recorded sequences
 
 script init(): pass
 
@@ -32,8 +35,19 @@ script main():
     bundle_866b68df.begin_gate()
     sp_objective_goto.finish()
     sp_objective_kill.announce()
-    sleep_until(bundle_866b68df.gate_cleared())
+    sp_objective_kill._player_objective.nav_point_activate(np_gate)  # waypoint: the live capture's
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_866b68df.gate_cleared() or enc_catacombs_m07.passed())
+    sp_objective_kill._player_objective.nav_point_clear()  # waypoint: the live capture's
     sp_objective_kill.finish()
     sp_objective_gate.announce()
-    sleep_until(sp_objective_gate.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(sp_objective_gate.reached() or enc_catacombs_m07.entered())
     sp_objective_gate.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_gate.seq_is_done())
+    bundle_e44359c7.seq_dialog_valley_gate.cue_stop()
+# end of recorded sequences

@@ -57,7 +57,20 @@ def wait_fall(boss):
     sleep_until(not boss.is_alive())
 
 def arm_objects():
+    explosive_objects[0].create()
+    explosive_objects[1].create()
+    explosive_objects[2].create()
+    explosive_objects[3].create()
+    explosive_objects[4].create()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
     dynamic_objects[0].create()
+    dynamic_objects[10].create()
+    dynamic_objects[11].create()
+    dynamic_objects[12].create()
+    dynamic_objects[13].create()
+    dynamic_objects[14].create()
     dynamic_objects[1].create()
     dynamic_objects[2].create()
     dynamic_objects[3].create()
@@ -67,13 +80,7 @@ def arm_objects():
     dynamic_objects[7].create()
     dynamic_objects[8].create()
     dynamic_objects[9].create()
-    dynamic_objects[10].create()
-    dynamic_objects[11].create()
-    dynamic_objects[12].create()
-    dynamic_objects[13].create()
-    dynamic_objects[14].create()
-    explosive_objects[0].create()
-    explosive_objects[1].create()
-    explosive_objects[2].create()
-    explosive_objects[3].create()
-    explosive_objects[4].create()
+
+@startup()
+script sc_area():
+    make_area()

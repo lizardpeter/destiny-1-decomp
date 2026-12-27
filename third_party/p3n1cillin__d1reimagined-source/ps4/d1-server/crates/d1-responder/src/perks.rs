@@ -22,6 +22,8 @@ pub const REQUIREMENT_TABLE_TAG: u32 = 0x80A5_E242;
 pub const NO_SET: u32 = 0x811C_9DC5;
 pub const NO_ABILITY: u8 = 0xFF;
 pub const ABILITY_SLOTS: usize = 5;
+/// The entries of the peer view's "every ability" option array (`+0x194`).
+pub const EVERY_ABILITY_OPTIONS: usize = 32;
 pub const TAG_ABILITY_LIST: u32 = 0x8080_18E8;
 pub const TAG_STEP_LIST: u32 = 0x8080_16DE;
 pub const TAG_STAT_LIST: u32 = 0x8080_1787;
@@ -70,6 +72,9 @@ pub struct DerivedPerks {
     /// `(slot_index, ability_row, [16 option hashes])`.
     pub rows: Option<Vec<(usize, u8, [u32; 16])>>,
     pub char_perks: Vec<u16>,
+    /// Options whose target is every ability, in equipment then node order, repeats kept; `None` leaves
+    /// the array as it is.
+    pub every_ability: Option<Vec<u32>>,
     pub primary: Option<Vec<u16>>,
     pub special: Option<Vec<u16>>,
     pub heavy: Option<Vec<u16>>,
@@ -545,7 +550,7 @@ fn ability_options_from_parsed(d: &[u8], nodes: &[GridNode], active: &[usize]) -
                 }
                 let option = u32_le(d, e).unwrap_or(NO_SET);
                 let target = d[e + 4];
-                if option != NO_SET && target != NO_ABILITY {
+                if option != NO_SET {
                     out.push((option, target));
                 }
             }
@@ -557,7 +562,8 @@ fn ability_options_from_parsed(d: &[u8], nodes: &[GridNode], active: &[usize]) -
 fn merge_item_options(slots: &mut [(usize, u8, Vec<u32>)], pairs: &[(u32, u8)]) {
     for (_, row, opts) in slots.iter_mut() {
         for &(option, target) in pairs {
-            if target == *row && !opts.contains(&option) && opts.len() < 16 {
+            // An empty row's number is the "every ability" target too.
+            if target == *row && target != NO_ABILITY && !opts.contains(&option) && opts.len() < 16 {
                 opts.push(option);
             }
         }
@@ -772,6 +778,9 @@ pub fn derive_native(
 
     let mut slots: Option<Vec<(usize, u8, Vec<u32>)>> = None;
     let mut char_perks_raw: Vec<u16> = Vec::new();
+    let mut every_ability: Vec<u32> = Vec::new();
+    let for_every_ability =
+        |pairs: &[(u32, u8)]| pairs.iter().filter(|p| p.1 == NO_ABILITY).map(|p| p.0).collect::<Vec<_>>();
 
     if let SlotInput::Ready(sub) = &specs.subclass {
         if sub.grid != 0xFFFF {
@@ -779,6 +788,7 @@ pub fn derive_native(
             let active_idx: Vec<usize> = sub.active.iter().map(|&(i, _)| i).collect();
             slots = Some(abilities_from_parsed(d, nodes, &active_idx)?);
             char_perks_raw.extend(perks_from_parsed(d, nodes, sub, 32)?);
+            every_ability.extend(for_every_ability(&ability_options_from_parsed(d, nodes, &active_idx)));
         }
     }
 
@@ -788,9 +798,10 @@ pub fn derive_native(
             let (d, nodes) = cache.get(item.grid.grid)?;
             char_perks_raw.extend(perks_from_parsed(d, nodes, &item.grid, 32)?);
             if armor_ability_options {
+                let active_idx: Vec<usize> = item.grid.active.iter().map(|&(i, _)| i).collect();
+                let pairs = ability_options_from_parsed(d, nodes, &active_idx);
+                every_ability.extend(for_every_ability(&pairs));
                 if let Some(s) = slots.as_mut() {
-                    let active_idx: Vec<usize> = item.grid.active.iter().map(|&(i, _)| i).collect();
-                    let pairs = ability_options_from_parsed(d, nodes, &active_idx);
                     merge_item_options(s, &pairs);
                 }
             }
@@ -862,7 +873,10 @@ pub fn derive_native(
         Vec::new()
     };
 
+    every_ability.truncate(EVERY_ABILITY_OPTIONS);
+
     Ok(DerivedPerks {
+        every_ability: armor_ability_options.then_some(every_ability),
         rows,
         char_perks: dedup_perks(&char_perks_raw, 32),
         primary,
@@ -1046,6 +1060,97 @@ mod tests {
         assert_eq!(stats[&2], 2, "Subclass Armor stat +2");
     }
 
+    /// An option whose target is 0xFF goes to the "every ability" list and into no row, an empty one
+    /// included; taking the item off empties the list and the row it had added to.
+    #[test]
+    fn options_for_every_ability_are_listed_and_join_no_row() {
+        let mut sub_step = vec![0u8; 0x18];
+        append_ability_list(&mut sub_step, &[(0x1122_3344, 7, 7, 0)]);
+        let mut arm_step = vec![0u8; 0x18];
+        append_ability_list(&mut arm_step, &[(0xAAAA_0001, NO_ABILITY, NO_ABILITY, u32::MAX), (0x5566_7788, 7, NO_ABILITY, u32::MAX)]);
+        let loader = MemLoader(HashMap::from([
+            (GRID_TABLE_TAG, Arc::new(make_grid_table(&[(1, 0x80AA_0001), (2, 0x80AA_0002)]))),
+            (0x80AA_0001, Arc::new(make_grid_def(&[(&sub_step, 1, None)]))),
+            (0x80AA_0002, Arc::new(make_grid_def(&[(&arm_step, 1, None)]))),
+        ]));
+        let on = |grid| ItemGridInput { grid, active: vec![(0, 1)], roll: [0; 8] };
+        let piece = |eq_idx| (eq_idx, SlotInput::Ready(StatItemInput { eq_idx, grid: on(2), level: 40, curve_off: 0 }));
+        let mut specs = NativePerkSpecs {
+            subclass: SlotInput::Ready(on(1)),
+            primary: SlotInput::Empty,
+            special: SlotInput::Empty,
+            heavy: SlotInput::Empty,
+            armor: vec![piece(16), piece(1)],
+        };
+        let out = derive_native(&specs, &loader, true).unwrap();
+        assert_eq!(out.every_ability, Some(vec![0xAAAA_0001, 0xAAAA_0001]), "repeats kept");
+        let rows = out.rows.unwrap();
+        assert_eq!(rows[0].2[..3], [0x1122_3344, 0x5566_7788, 0]);
+        assert!(rows[1..].iter().all(|(_, row, words)| *row == NO_ABILITY && *words == [0; 16]));
+
+        specs.armor = (0..40).map(piece).collect();
+        assert_eq!(derive_native(&specs, &loader, true).unwrap().every_ability.unwrap().len(), EVERY_ABILITY_OPTIONS);
+        assert_eq!(derive_native(&specs, &loader, false).unwrap().every_ability, None);
+
+        specs.armor = vec![(1, SlotInput::Empty)];
+        let off = derive_native(&specs, &loader, true).unwrap();
+        assert_eq!(off.every_ability, Some(Vec::new()));
+        assert_eq!(off.rows.unwrap()[0].2[..2], [0x1122_3344, 0], "no option stays behind in the row");
+    }
+
+    /// Walks every item grid of the owned game: each "every ability" option on an active node comes out
+    /// of `derive_native`. Needs `D1_PKGDIR`, `D1_ORACLE` and `D1_EBOOT`, or a filled `D1_CONTENT_CACHE`.
+    #[test]
+    fn every_grids_options_for_every_ability_are_derived() {
+        let set = |k: &str| std::env::var_os(k).is_some();
+        let cached = std::env::var_os("D1_CONTENT_CACHE").is_some_and(|d| Path::new(&d).join(format!("{GRID_TABLE_TAG:08x}.bin")).is_file());
+        if !cached && !["D1_PKGDIR", "D1_ORACLE", "D1_EBOOT"].into_iter().all(set) {
+            eprintln!("SKIP: set D1_CONTENT_CACHE, or D1_PKGDIR, D1_ORACLE and D1_EBOOT, to read the game's talent grids");
+            return;
+        }
+        let table = ContentCacheLoader.load_entry(GRID_TABLE_TAG).unwrap();
+        let (mut grids, mut with, mut nodes_with, mut options) = (0, 0, 0, 0);
+        for line in include_str!("../../../../fixtures/56578/items/talent-grid-index.tsv").lines() {
+            let Some(grid) = line.split_whitespace().next().and_then(|g| g.parse::<u16>().ok()) else { continue };
+            let blob = ContentCacheLoader.load_entry(definition_tag(&table, grid).unwrap()).unwrap();
+            let nodes = parse_grid_nodes(&blob).unwrap();
+            let mut want = Vec::new();
+            // An element has a state byte for 36 nodes.
+            for n in &nodes {
+                let before = want.len();
+                for (tag, at, count) in lists_in(&blob, n.steps, n.end) {
+                    for e in (0..count).map(|k| at + 16 * k).filter(|&e| tag == TAG_ABILITY_LIST && e + 5 <= blob.len()) {
+                        let option = u32_le(&blob, e).unwrap();
+                        if option != NO_SET && blob[e + 4] == NO_ABILITY {
+                            want.push(option);
+                        }
+                    }
+                }
+                if want.len() > before {
+                    assert!(n.index < 36, "grid {grid}: node {} cannot be active", n.index);
+                    nodes_with += 1;
+                }
+            }
+            let active = (0..nodes.len().min(36)).map(|i| (i, 1)).collect();
+            let item = StatItemInput { eq_idx: 1, grid: ItemGridInput { grid, active, roll: [0; 8] }, level: 40, curve_off: 0 };
+            let specs = NativePerkSpecs {
+                subclass: SlotInput::Empty,
+                primary: SlotInput::Empty,
+                special: SlotInput::Empty,
+                heavy: SlotInput::Empty,
+                armor: vec![(1, SlotInput::Ready(item))],
+            };
+            let got = derive_native(&specs, &ContentCacheLoader, true).unwrap().every_ability.unwrap();
+            assert_eq!(got, want[..want.len().min(EVERY_ABILITY_OPTIONS)], "grid {grid}");
+            grids += 1;
+            with += usize::from(!want.is_empty());
+            options += want.len();
+            assert!(want.len() <= EVERY_ABILITY_OPTIONS, "grid {grid} has {} options", want.len());
+        }
+        eprintln!("every ability: {grids} grids walked, {with} with such options, {nodes_with} nodes, {options} options");
+        assert!(nodes_with > 0, "the walk was vacuous");
+    }
+
     #[test]
     fn a_failed_extraction_leaves_no_file_and_a_bad_file_is_extracted_again() {
         let dir = std::env::temp_dir().join(format!("d1-entry-{}", std::process::id()));
@@ -1186,7 +1291,7 @@ for args in json.load(sys.stdin):
             let parsed = parse_grid_nodes(&blob).unwrap();
             let all: Vec<usize> = every.active.iter().map(|&(i, _)| i).collect();
             let has_rows = abilities_from_parsed(&blob, &parsed, &all).unwrap().iter().any(|(_, row, _)| *row != NO_ABILITY);
-            let targets: HashSet<u8> = ability_options_from_parsed(&blob, &parsed, &all).iter().map(|&(_, row)| row).collect();
+            let targets: HashSet<u8> = ability_options_from_parsed(&blob, &parsed, &all).iter().map(|&(_, row)| row).filter(|&row| row != NO_ABILITY).collect();
             if has_rows {
                 subclasses.push(every.clone());
             } else if !targets.is_empty() {
@@ -1287,8 +1392,9 @@ for args in json.load(sys.stdin):
             }
             let stats: serde_json::Map<String, serde_json::Value> =
                 native.stats.iter().map(|(k, v)| (k.to_string(), serde_json::json!(v))).collect();
-            let got = serde_json::json!([rows, native.char_perks, native.primary, native.special, native.heavy, stats, native.derived]);
-            let want = serde_json::json!([py_rows, py["char_perks"], py["primary_perks"], py["special_perks"], py["heavy_perks"],
+            let every: Option<Vec<String>> = native.every_ability.as_ref().map(|v| v.iter().map(|w| format!("{w:#010x}")).collect());
+            let got = serde_json::json!([every, rows, native.char_perks, native.primary, native.special, native.heavy, stats, native.derived]);
+            let want = serde_json::json!([py["every_ability"], py_rows, py["char_perks"], py["primary_perks"], py["special_perks"], py["heavy_perks"],
                                           py["char_stats"], py["derived_items"]]);
             if got != want {
                 differ.push(format!("{args:?}: native {got} tool {want}"));

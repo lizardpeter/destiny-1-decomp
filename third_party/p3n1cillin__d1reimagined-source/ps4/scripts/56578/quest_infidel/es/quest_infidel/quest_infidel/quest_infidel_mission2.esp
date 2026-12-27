@@ -10,12 +10,26 @@
 # trigger never fires. The public instance's content in slice 96 is not ours and is not written.
 
 quest_infidel_goto_nav cliff_trigger_volume_objective
+encounter_handle bundle_bd3354e6
+encounter_handle bundle_4e11ec55
+encounter_handle quest_infidel  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_4e11ec55.open_recorded_2()
     cliff_trigger_volume_objective.announce()
-    sleep_until(cliff_trigger_volume_objective.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(cliff_trigger_volume_objective.reached() or bundle_bd3354e6.entered())
     cliff_trigger_volume_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(cliff_trigger_volume_objective.seq_is_up())
+    quest_infidel.escape_dialog.cue_start()
+    quest_infidel.highway_enter_dialog.cue_start()
+    quest_infidel.traps_dialog.cue_start()
+# end of recorded sequences

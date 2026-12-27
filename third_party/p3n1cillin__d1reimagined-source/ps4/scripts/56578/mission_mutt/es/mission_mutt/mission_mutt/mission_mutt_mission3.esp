@@ -13,11 +13,13 @@
 # from their names, the pit's and the thunderdome's from the walk the phase's name asks).
 
 mission_mutt_objective mutt_fortress_goto_generic_objective
+nav_point mutt_fortress_goto_nav_point
 location fortress
 player_trigger mutt_fortress_goto_trigger
 encounter_handle bundle_87934d52
 encounter_handle bundle_e1dfab35
 encounter_handle bundle_d13d9c8f
+encounter_handle bundle_eff29b22
 
 script init(): pass
 
@@ -28,9 +30,12 @@ def user_import():
 
 script main():
     mutt_fortress_goto_generic_objective.announce()
+    mutt_fortress_goto_generic_objective._player_objective.nav_point_activate(mutt_fortress_goto_nav_point)  # waypoint: by analogy (ours)
     bundle_87934d52.begin_fortress()
     bundle_e1dfab35.begin_pit()
     bundle_d13d9c8f.begin_dome()
     mutt_fortress_goto_trigger.reset()
-    sleep_until(mutt_fortress_goto_trigger.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(mutt_fortress_goto_trigger.is_triggered() or bundle_eff29b22.entered())
+    mutt_fortress_goto_generic_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     mutt_fortress_goto_generic_objective.finish()

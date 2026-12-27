@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_accel_com01\patrol_accel_com01_scan_placement.esu
+#
+# What a scan mission is about (row <name>._placement._object). Ours: it is there, for every player, while the mission runs.
+
+object _object
+interactable _use
+
+def user_import():
+    _use.import_only_bind(_object)
+
+def put_out():
+    _object.create()
+    _use.enable_all_players()
+
+def used():
+    return _use.is_active()
+
+def take_away():
+    _use.disable_all_players()
+    _object.delete_object()

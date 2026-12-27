@@ -11,4 +11,5 @@ pub mod peer;
 pub mod ports;
 pub mod server;
 pub mod sets;
+pub mod status;
 pub mod ws;

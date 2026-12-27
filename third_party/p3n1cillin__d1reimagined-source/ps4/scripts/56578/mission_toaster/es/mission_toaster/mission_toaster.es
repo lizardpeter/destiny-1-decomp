@@ -23,8 +23,9 @@
 # The encounters are the mission's own bundles; none has a name found, so each is a file named for
 # its group id. Which phase and objective a squad belongs to is ours; that one run of the live
 # capture serves it, and in which order, is capture (see the README). Public-instance content that
-# the same slices serve is not part of the mission script and is not written. The dialogue and
-# trigger bundle (0x24360d4c) is not written.
+# the same slices serve is not part of the mission script and is not written, but for the landing
+# zone device. Doors that are device rows (type 22) are sent only with
+# D1_AH_SCRIPTS_DEVICE_ROWS=1. The dialogue and trigger bundle (0x24360d4c) is not written.
 
 @activity_bundle("mission_toaster")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes: breech is
@@ -47,8 +48,17 @@ mission_toaster_mission2 assassinate_hold_phase
 mission_toaster_mission3 infiltrate_deck_phase
 mission_toaster_mission4 defend_deck_phase
 mission_toaster_mission5 phase_toaster_outro
+encounter_handle bundle_24360d4c  # recorded sequences
 
 @startup()
 script ss_mission_toaster():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    sleep(2.3)
+    bundle_24360d4c.tos0020_dialogue.cue_start()
+# end of recorded sequences

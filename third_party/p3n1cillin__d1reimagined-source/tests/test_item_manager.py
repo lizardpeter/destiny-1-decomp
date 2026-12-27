@@ -384,6 +384,37 @@ class ItemManagerTests(unittest.TestCase):
                 im.PUSH = old_push
 
 
+class PackageFolderTests(unittest.TestCase):
+    """The oracle gets the base's packages and the update's, whatever an older run was given."""
+
+    def test_a_split_dump_and_an_older_run(self):
+        m = load_item_manager()
+        with tempfile.TemporaryDirectory() as tmp:
+            base, update, elsewhere = (os.path.join(tmp, d, "packages") for d in ("CUSA1", "CUSA1-UPDATE", "other"))
+            for d in (base, elsewhere):
+                os.makedirs(d)
+            game = os.path.dirname(base)
+            self.assertEqual(m._pkgdir(game, None), base)
+            self.assertEqual(m._pkgdir(game, os.pathsep.join([base, elsewhere])), os.pathsep.join([base, elsewhere]))
+            os.makedirs(update)
+            both = os.pathsep.join([base, update])
+            self.assertEqual(m._pkgdir(game, base), both)  # the run of a launcher that knew the base alone
+            self.assertEqual(m._pkgdir(game + os.sep, os.pathsep.join([base, os.path.join(tmp, "gone")])), both)
+            self.assertEqual(m._pkgdir("", base), base)
+            self.assertEqual(m._pkgdir("", os.path.join(tmp, "gone")), "")
+
+    def test_a_grid_table_from_another_package_is_not_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            grids = load_tool_module("grids")
+            table = Path(tmp) / "table.bin"
+            with mock.patch.object(grids, "TABLE", str(table)):
+                self.assertIsNone(grids.table_rows())
+                table.write_bytes(struct.pack("<QQQ", 356, 2166136261, 1) + bytes(332))
+                self.assertIsNone(grids.table_rows())
+                table.write_bytes(struct.pack("<QQQQ", 0, 2, 0, 0) + struct.pack("<I20x", 7) + struct.pack("<I20x", 9))
+                self.assertEqual(grids.table_rows(), {7: 0, 9: 1})
+
+
 class ReleaseLayoutTests(unittest.TestCase):
     """The launcher's This PC layout: staging/full-game/<stamp>-play-<stamp>/server.env."""
 
@@ -711,11 +742,12 @@ class LazyIconTests(unittest.TestCase):
         from http.server import ThreadingHTTPServer
         from unittest import mock
         im = self.im
-        with tempfile.TemporaryDirectory() as tmp:
+        # Windows: the server's thread may still hold the picture when the folder goes.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             self._env(tmp)
             os.environ["D1_ITEM_MANAGER_NO_FETCH"] = "1"
             server = ThreadingHTTPServer(("127.0.0.1", 0), im.Handler)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
             item = {"content": 7, "hash": "", "name": "Test Rifle", "bucket": 2, "slot": "Primary Weapons", "tier": 5,

@@ -10,6 +10,9 @@
 
 @activity_bundle(0xc4e501ec)
 act_moon_m1_launchtubes_interact pf_placement_m1_terminal
+object o_m01_guardian_cage
+static_array<object, 10> dynamics
+encounter_handle bundle_d66ce681  # recorded sequences
 
 def arm_squad(sq):
     pass
@@ -64,3 +67,42 @@ def console_used():
 
 def disarm_console():
     pf_placement_m1_terminal.disarm()
+    if pf_placement_m1_terminal.used():
+        pf_placement_m1_terminal.scan_standing(0.3, 10)
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return pf_placement_m1_terminal._object.area_passed()
+
+# recorded opening orders: made as the phase starts, opened at the step below
+def make_recorded_3():
+    o_m01_guardian_cage.create()
+
+# recorded opening orders: the rows and that the original opens them are recorded; the moment (this step) is ours
+def open_recorded_3():
+    o_m01_guardian_cage.set_device_position(1)
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    dynamics[0].create()
+    dynamics[1].create()
+    dynamics[2].create()
+    dynamics[3].create()
+    dynamics[4].create()
+    dynamics[5].create()
+    dynamics[6].create()
+    dynamics[7].create()
+    dynamics[8].create()
+    dynamics[9].create()
+
+@startup()
+script sc_area():
+    make_area()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_placement_m1_terminal.used())
+    sleep(2.1)
+    bundle_d66ce681.seq_d_o2_s05.cue_start()
+# end of recorded sequences

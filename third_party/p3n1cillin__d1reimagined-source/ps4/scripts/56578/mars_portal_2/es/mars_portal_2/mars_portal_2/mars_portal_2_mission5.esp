@@ -8,6 +8,7 @@
 
 mars_portal_2_goto_area_nav pf_obj_tank_goto
 location tank
+encounter_handle bundle_83f52850  # recorded sequences
 
 script init(): pass
 
@@ -20,3 +21,11 @@ script main():
     pf_obj_tank_goto.announce()
     sleep_until(pf_obj_tank_goto.reached())
     pf_obj_tank_goto.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_obj_tank_goto.seq_is_up())
+    sleep(0.9)
+    bundle_83f52850.mss02_020_050_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

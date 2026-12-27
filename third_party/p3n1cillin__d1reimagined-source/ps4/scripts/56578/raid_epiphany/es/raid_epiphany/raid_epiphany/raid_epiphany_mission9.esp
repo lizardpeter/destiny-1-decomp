@@ -3,11 +3,12 @@
 #
 # es\raid_epiphany\raid_epiphany\raid_epiphany_mission9.esp
 #
-# Phase 9, oryx_boss_phase: Oryx. When he falls the raid is complete; the
-# lifetime ends the game and the chest rows appear. Hard wipe armed (retail's
-# flag is unknown).
+# Phase 9, oryx_boss_phase: Oryx, in the Daughters' arena, and the raid is complete some seconds
+# after his chest stands there.
+#
+# From one run of the original (one run is an example): the order and the seconds, open values.
+# The second chest (rows chest_reward_alt_win) never stood there in it and is left out.
 
-# our guess: retail's flag is unknown
 @hard_wipe()
 raid_epiphany_objective po_defeat_boss
 raid_epiphany_chest chest_reward
@@ -19,9 +20,13 @@ script complete():
     c_lifetime_script_utilities.get_lifetime_sensor().end_game(30)  # convention from the #506 scripts, unverified
 
 script main():
-    po_defeat_boss.announce()
     raid_epiphany_oryx_boss.begin()
-    sleep_until(raid_epiphany_oryx_boss.cleared())
+    sleep(1.8)                 # open value
+    po_defeat_boss.announce()
+    sleep_until(raid_epiphany_oryx_boss.cleared(), 0.25)
+    sleep(1)
     po_defeat_boss.finish()
-    set_activity_complete()
+    sleep(3)                   # open value
     chest_reward.reveal()
+    sleep(11)                  # open value
+    set_activity_complete()

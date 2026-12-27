@@ -47,8 +47,28 @@ mission_pursuit_mission2 phase_dock_main
 mission_pursuit_mission3 phase_thieves_den_main
 mission_pursuit_mission4 phase_thieves_den_boss
 mission_pursuit_mission5 phase_thieves_den_end
+sequence baby_exit_dialog  # recorded sequences
+sequence block_dialog  # recorded sequences
+sequence cove_dialog  # recorded sequences
+sequence landing_dialog  # recorded sequences
+sequence music_cue1  # recorded sequences
+sequence skolas_flee_dialog  # recorded sequences
+sequence skolas_intro_dialog  # recorded sequences
+sequence tank_dialog  # recorded sequences
+sequence tank_done_dialog  # recorded sequences
+sequence mesa_dialog  # recorded sequences
 
 @startup()
 script ss_mission_pursuit():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    landing_dialog.cue_start()
+    music_cue1.cue_mask(1)
+    music_cue1.cue_start()
+    tank_dialog.cue_start()
+# end of recorded sequences

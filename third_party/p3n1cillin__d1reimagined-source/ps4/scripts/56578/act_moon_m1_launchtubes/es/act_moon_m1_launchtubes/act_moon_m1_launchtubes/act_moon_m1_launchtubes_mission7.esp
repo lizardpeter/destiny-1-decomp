@@ -3,17 +3,19 @@
 #
 # es\act_moon_m1_launchtubes\act_moon_m1_launchtubes\act_moon_m1_launchtubes_mission7.esp
 #
-# Phase 7, phase_door_launchtubes: the gate, once the cinematic has played. The gate locks come
-# off and the gate's Knights and first thrall come out on their tasks (the bundle bundle_43f9e8c0,
-# as the 56578 reference notes have it: the locks are deleted, not created); four seconds on the
-# phase's combat trigger group goes on and the wave is announced (seq_wave_announce), three
-# seconds on the objective pf_gen_obj_kill_all begins, and it is done two seconds after a player
-# enters the court (pt_spawn_court_interior), not when the gate squads are dead; the trigger group
-# goes off with it.
+# Phase 7, phase_door_launchtubes: the gate, once the cinematic has played (its locks are already
+# gone and it stands open, see the phase before the cinematic). The gate's Knights and first
+# thrall come out on their tasks (the bundle bundle_43f9e8c0, as the 56578 reference notes have
+# it); four seconds on the phase's combat trigger group goes on and the wave is announced
+# (seq_wave_announce), three seconds on the objective pf_gen_obj_kill_all begins, and it is done
+# two seconds after a player enters the court (pt_spawn_court_interior), not when the gate squads
+# are dead; the trigger group goes off with it.
 
 @hard_wipe()
 act_moon_m1_launchtubes_objective pf_gen_obj_kill_all
-trigger_group tg_moon_m1_door_so
+nav_point ap_kill_all
+trigger_volume sv_moon_m1_door_so
+trigger_group tg_moon_m1_door_so bind(sv_moon_m1_door_so)
 encounter_handle bundle_43f9e8c0
 sequence seq_wave_announce
 
@@ -28,7 +30,9 @@ script main():
     seq_wave_announce.start()
     sleep(3)
     pf_gen_obj_kill_all.announce()
+    pf_gen_obj_kill_all._player_objective.nav_point_activate(ap_kill_all)  # waypoint: the live capture's
     sleep_until(bundle_43f9e8c0.court_interior_reached())
     sleep(2)
+    pf_gen_obj_kill_all._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_gen_obj_kill_all.finish()
     tg_moon_m1_door_so.deactivate()

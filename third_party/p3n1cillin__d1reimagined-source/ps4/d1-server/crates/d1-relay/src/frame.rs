@@ -17,6 +17,11 @@ pub const T_UDP: u8 = 0x10;
 pub const T_PEER: u8 = 0x11;
 pub const T_PING: u8 = 0x20;
 pub const T_PONG: u8 = 0x21;
+/// Server to client only, and only to a client whose Hello asked (`status`): the player's Discord
+/// status as JSON (`d1_status::Status`), id 0.
+pub const T_STATUS: u8 = 0x30;
+/// Largest STATUS payload.
+pub const MAX_STATUS: usize = 2048;
 
 /// Largest DATA payload in one frame.
 pub const MAX_DATA: usize = 65536;
@@ -40,6 +45,7 @@ pub enum Frame {
     Peer { peer: u8, sport: u16, port: u16, data: Vec<u8> },
     Ping(u64),
     Pong(u64),
+    Status(Vec<u8>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +120,11 @@ impl Frame {
                 v.extend_from_slice(&n.to_be_bytes());
                 v
             }
+            Frame::Status(json) => {
+                let mut v = head(T_STATUS, 0, json.len());
+                v.extend_from_slice(json);
+                v
+            }
         }
     }
 
@@ -185,6 +196,12 @@ impl Frame {
                 let n = if p.is_empty() { 0 } else { u64::from_be_bytes(p.try_into().unwrap()) };
                 Ok(if t == T_PING { Frame::Ping(n) } else { Frame::Pong(n) })
             }
+            T_STATUS => {
+                if p.len() > MAX_STATUS {
+                    return Err(FrameError::BadLength("STATUS"));
+                }
+                Ok(Frame::Status(p.to_vec()))
+            }
             other => Err(FrameError::UnknownType(other)),
         }
     }
@@ -212,6 +229,7 @@ mod tests {
         rt(Frame::Peer { peer: 3, sport: 2001, port: 3074, data: vec![] });
         rt(Frame::Ping(u64::MAX));
         rt(Frame::Pong(5));
+        rt(Frame::Status(b"{}".to_vec()));
     }
 
     #[test]
@@ -250,5 +268,8 @@ mod tests {
         let mut big = vec![T_DATA, 0, 0, 0, 1];
         big.extend(vec![0u8; MAX_DATA + 1]);
         assert!(Frame::decode(&big).is_err());
+        let mut big_status = vec![T_STATUS, 0, 0, 0, 0];
+        big_status.extend(vec![0u8; MAX_STATUS + 1]);
+        assert!(Frame::decode(&big_status).is_err());
     }
 }

@@ -18,6 +18,7 @@ raid_promise_chest chest_rewards
 trigger_volume tv_spawn_loot
 player_monitor pm_spawn_loot bind(tv_spawn_loot)
 encounter_handle raid_promise_horizon
+encounter_handle raid_promise_guard
 
 script init(): pass
 
@@ -27,6 +28,7 @@ script main():
     po_horizon.announce()
     raid_promise_horizon.begin()
     sleep_until(raid_promise_horizon.cleared())
-    sleep_until(pm_spawn_loot.test_any_inside())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pm_spawn_loot.test_any_inside() or raid_promise_guard.entered())
     chest_rewards.reveal()
     po_horizon.finish()

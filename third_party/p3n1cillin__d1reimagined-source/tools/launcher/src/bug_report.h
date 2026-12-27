@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - "Copy bug report": the zip of the check results and the last run's logs (core: d1l/report.h).
@@ -76,7 +76,7 @@ std::wstring previousLogPath(const std::wstring& launcherLog);
 // The "game" folder of paths.json ("" without one).
 std::wstring gameFolderFromPathsJson();
 
-// The folder that holds the launcher's own logs (%LOCALAPPDATA%\d1reimagined).
+// The folder that holds the launcher's own logs (%LOCALAPPDATA%\ProjectTiger).
 std::wstring launcherLogFolder();
 
 // Opens a folder in Explorer.

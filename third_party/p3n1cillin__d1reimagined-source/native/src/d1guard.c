@@ -20,19 +20,39 @@
 //   cast out       0x20F34F mov rax,[rbx+8]; test rax,rax; je: such a late job's result store. When
 //                  the pointer is neither 0 nor the record's own field (rbx+0x16C), the store is
 //                  skipped.
+//   stale node     0x935322 / 0x935341: the per-frame cull loop reads a flag byte (+0x28) of nodes that can
+//                  dangle after slice-set changes. 0x30 bytes unreadable: a zeroed node instead, so the
+//                  code takes its own "no node" path.
+//   handle unhook  0x7D6AA6 mov r11d,[rax+r10*8+0x14]: after a world change an object's id array can point
+//                  at nothing. Unreadable: the invalid handle 0xFFFFFFFF, and r8 (the loop's count) ends it.
+//   slice mask     0x3458D3 and rdi,[rsi+rax+8]: a slice set with no registered record gives a null page
+//                  (load crashes). Null: an empty mask (rax = rdx = 0), continue at 0x3458E8.
+//   stack walk     0x5D2EF..0x6494E: the game's call-stack capture follows rbp links without checking them.
+//                  A fault on a link read is taken as the end of the stack (d1_guard_fault, from the
+//                  crash handler).
+//   hitch halt     0x92A875 je 0x92AC1B: the thread BLOCK_DETECT ends the game when a watched job stands longer than its
+//                  limit (a disk or a driver on a PC can). The je becomes a jmp: the game's own report-only path, and the
+//                  game carries on when the job does. D1_HITCH_HALT=1 keeps the halt.
+//   device orders  eleven jae after bt ecx,eax: an order to a device group, to one device or object, a device's whole state, and
+//                  the check for a door that opens for who comes near all skip a device whose bit in the active-entity
+//                  table is clear. A map-placed door (the Exclusion Zone's garage, the first door of The Coming War)
+//                  stays shut for good that way. The jumps become nops: the order reaches every device.
+//                  D1_DEVICE_ORDERS_ALL=0 keeps the skip.
 // D1_CRASH_GUARDS=0 leaves them all out. Each logs the first time and every 100th time it catches one.
 #define _GNU_SOURCE
 #include <stdlib.h>
 #include <string.h>
 
 #include "d1.h"
+#include "d1rules.h"
 
 static u64* g_counts;  // near the eboot (the stubs count with rip-relative increments)
-#define NGUARDS 5
+#define NGUARDS 9
 static u64 g_seen[NGUARDS];
 static const char* k_names[NGUARDS] = {"entity bucket (eboot+0x4cd7ea)", "handle slot loop (eboot+0x336b67)",
                                        "handle slot object (eboot+0xd2348)", "ground-probe result store (eboot+0x20f34f)",
-                                       "render object lookup (eboot+0x833411)"};
+                                       "render object lookup (eboot+0x833411)", "stale render node (eboot+0x935322)",
+                                       "handle unhook (eboot+0x7d6aa6)", "slice mask (eboot+0x3458d3)", "stack walk (eboot+0x5d2ef)"};
 
 // 56578: the job dispatched at 0x83943C walks handles at [rbx+0x18C].
 // The -1 branch skips empty entries, but during world cleanup a queued
@@ -63,12 +83,109 @@ static int guard_render_object(u64* count) {
                             load, sizeof load, site + sizeof load, NULL, 0, reload, count);
 }
 
+static void count(int i) { __atomic_add_fetch(&g_counts[i], 1, __ATOMIC_RELAXED); }
+static _Alignas(16) u8 g_node_sink[0x40];               // a node whose flag byte (+0x28) is not 1
+static _Alignas(16) u32 g_unhook_sink = 0xFFFFFFFF;     // the handle the function itself rejects
+// regs: rflags, r15 ... r8, rdi, rsi, rbp, rbx, rdx, rcx, rax (detour.c)
+static void stale_node(u64* reg) {
+    if (d1_mem_valid(*reg, 0x30)) return;
+    *reg = (u64)g_node_sink;
+    count(5);
+}
+static void on_stale_first(u64* r, float* x) { (void)x; stale_node(&r[15]); }  // rax
+static void on_stale_second(u64* r, float* x) { (void)x; stale_node(&r[1]); }  // r15
+static void on_unhook(u64* r, float* x) {
+    (void)x;
+    u64 r10 = r[6];
+    if (d1_mem_valid(r[15] + r10 * 8 + 0x14, 4)) return;
+    r[15] = (u64)&g_unhook_sink - r10 * 8 - 0x14;  // the displaced load then reads the sink
+    r[8] = (r10 + 1) & 0xFFFFFFFF;                 // and the loop ends after this pass
+    count(6);
+}
+
+// The stack walk guard: a link read that faulted reads two zero words, and the capture's own end test stops it.
+static int g_walk;
+static const u64 g_end_of_chain[2];
+int d1_guard_fault(u64 rip, u64* rax) {
+    if (!g_walk || rip < 0x400000 + 0x5D2EF || rip >= 0x400000 + 0x6494E || !d1_is_link_read((const u8*)rip)) return 0;
+    *rax = (u64)g_end_of_chain;
+    count(8);
+    return 1;
+}
+
+// the render guards: the fork's sites and byte checks; returns the bits for the log line
+static int render_guards(void) {
+    int ok = 0;
+    {   // stale node: both sites or neither
+        static const u8 a[5] = {0x8A, 0x48, 0x28, 0x31, 0xDB}, an[8] = {0x80, 0xF9, 0x01, 0xBF, 0x00, 0x00, 0x00, 0x00};
+        static const u8 b[5] = {0x41, 0x80, 0x7F, 0x28, 0x01}, bn[8] = {0x75, 0x08, 0x49, 0x0F, 0xBE, 0x5F, 0x20, 0x4C};
+        if (!memcmp((void*)(0x400000 + 0x935322), a, 5) && !memcmp((void*)(0x400000 + 0x935327), an, 8) &&
+            !memcmp((void*)(0x400000 + 0x935341), b, 5) && !memcmp((void*)(0x400000 + 0x935346), bn, 8) &&
+            d1_detour(0x935322, a, 5, on_stale_first) && d1_detour(0x935341, b, 5, on_stale_second))
+            ok |= 1;
+    }
+    {   // handle unhook
+        static const u8 span[5] = {0x46, 0x8B, 0x5C, 0xD0, 0x14}, next[6] = {0x44, 0x89, 0xD8, 0xC1, 0xE8, 0x07};
+        if (!memcmp((void*)(0x400000 + 0x7D6AAB), next, 6) && d1_detour(0x7D6AA6, span, 5, on_unhook)) ok |= 2;
+    }
+    {   // slice mask
+        static const u8 span[5] = {0x48, 0x23, 0x7C, 0x06, 0x08};
+        static const u8 next[16] = {0x48, 0x01, 0xC6, 0x48, 0x29, 0xFE, 0x48, 0x8B, 0x44, 0x31, 0x04, 0x48, 0x8B, 0x54, 0x31, 0x0C};
+        static const u8 skip[4] = {0x31, 0xC0, 0x31, 0xD2};  // xor eax,eax; xor edx,edx
+        if (!memcmp((void*)(0x400000 + 0x3458D8), next, 16) &&
+            d1_pointer_guard(0x3458D3, span, 5, D1_GUARD_RSI, NULL, 0, span, 5, 0x3458D8, skip, 4, 0x3458E8, &g_counts[7]))
+            ok |= 4;
+    }
+    {   // stack walk: the capture's known fault site says the code is there
+        static const u8 code[4] = {0x48, 0x8B, 0x40, 0x08};
+        if (!memcmp((void*)(0x400000 + 0x5D3C0), code, 4)) { g_walk = 1; ok |= 8; }
+    }
+    return ok;
+}
+
+// -1: other bytes there, 1: kept, 0: left out
+static int hitch_halt(void) {
+    static const u8 test[12] = {0x48, 0x8B, 0x84, 0x24, 0xF0, 0, 0, 0, 0xF6, 0x40, 0x01, 0x01};  // mov rax,[rsp+0xF0]; test byte [rax+1],1
+    static const u8 je[6] = {0x0F, 0x84, 0xA0, 0x03, 0, 0}, jmp[6] = {0x90, 0xE9, 0xA0, 0x03, 0, 0};
+    u8* site = (u8*)(0x400000 + 0x92A875);
+    if (memcmp(site - sizeof test, test, sizeof test) || memcmp(site, je, sizeof je)) return -1;
+    const char* e = getenv("D1_HITCH_HALT");
+    if (e && *e == '1') return 1;
+    memcpy(site, jmp, sizeof jmp);
+    d1_detour_track_code((u64)site, sizeof jmp);
+    return 0;
+}
+
+// -1: other bytes there, 1: kept, 0: left out
+static int device_skip(void) {
+    static const u8 test[3] = {0x0F, 0xA3, 0xC1};  // bt ecx,eax
+    static const struct { u32 site; u8 n, jae[6]; } s[] = {
+        {0x5D18C4, 2, {0x73, 0x26}}, {0x5D1924, 2, {0x73, 0x26}}, {0x5D1984, 2, {0x73, 0x26}},  // device groups: position, power, lock
+        {0x5D2CA6, 6, {0x0F, 0x83, 0x0C, 1, 0, 0}}, {0x5D2E48, 2, {0x73, 0x4B}}, {0x5D2F4B, 6, {0x0F, 0x83, 0x21, 1, 0, 0}},  // doors that open for who comes near
+        {0x5D3DBA, 2, {0x73, 0x39}}, {0x5D3E4A, 2, {0x73, 0x39}}, {0x5D3EDA, 2, {0x73, 0x39}},  // one device: position, power, lock
+        {0x404178, 6, {0x0F, 0x83, 0x8B, 0, 0, 0}},  // an object's own order
+        {0x5D33CE, 6, {0x0F, 0x83, 0x6C, 1, 0, 0}},  // a device's whole state
+    };
+    enum { N = sizeof s / sizeof *s };
+    const char* e = getenv("D1_DEVICE_ORDERS_ALL");
+    if (e && *e == '0') return 1;
+    for (int i = 0; i < N; i++) {
+        const u8* code = (u8*)(u64)(0x400000 + s[i].site);
+        if (memcmp(code - 3, test, 3) || memcmp(code, s[i].jae, s[i].n)) return -1;
+    }
+    for (int i = 0; i < N; i++) {
+        memset((u8*)(u64)(0x400000 + s[i].site), 0x90, s[i].n);
+        d1_detour_track_code(0x400000 + s[i].site, s[i].n);
+    }
+    return 0;
+}
+
 void d1_guards_install(void) {
     const char* e = getenv("D1_CRASH_GUARDS");
-    if (e && *e == '0') { d1_log("[guard] D1_CRASH_GUARDS=0: entity-bucket and handle-slot guards left out"); return; }
-    g_counts = (u64*)d1_near_alloc(0x400000 + 0x4CD7EA, 64);
+    if (e && *e == '0') { d1_log("[guard] D1_CRASH_GUARDS=0: the crash guards are left out"); return; }
+    g_counts = (u64*)d1_near_rw_alloc(0x400000 + 0x4CD7EA, 128);
     if (!g_counts) return;
-    memset(g_counts, 0, 64);
+    memset(g_counts, 0, 128);
     int ok = 0;
     {   // entity bucket
         static const u8 span[5] = {0x48, 0x23, 0x5C, 0x07, 0x08};
@@ -101,6 +218,7 @@ void d1_guards_install(void) {
         if (gi && *gi == '0') ok |= 16;
         else if (!memcmp((void*)(0x400000 + 0x4D14FD), cmp, 7) && !memcmp((void*)(0x400000 + 0x4D1504), je, 2)) {
             memcpy((void*)(0x400000 + 0x4D1504), nops, 2);
+            d1_detour_track_code(0x400000 + 0x4D1504, 2);
             ok |= 8;
         }
     }
@@ -136,14 +254,22 @@ void d1_guards_install(void) {
             u8 j[7] = {0xE9, 0, 0, 0, 0, 0x90, 0x90};
             d = (s32)((s64)(u64)t - (s64)(site + 5)); memcpy(j + 1, &d, 4);
             memcpy((void*)site, j, 7);
+            d1_detour_track_code(site, 7);
             ok |= 32;
         }
     }
     if (guard_render_object(&g_counts[4])) ok |= 64;
+    int dv = device_skip();
+    d1_log("[guard] device orders: %s", dv < 0 ? "NOT FOUND" : dv ? "doors that are not active are skipped (D1_DEVICE_ORDERS_ALL=0)" : "reach every door");
+    int h = hitch_halt();
+    d1_log("[guard] the game's halt on a long pause: %s", h < 0 ? "NOT FOUND" : h ? "kept (D1_HITCH_HALT=1)" : "left out");
     d1_log("[guard] crash guards: entity bucket %s, handle slot loop %s, handle slot object %s, ground probes %s, probe result store %s, render object lookup %s (D1_CRASH_GUARDS=0 to leave them out)",
            ok & 1 ? "on" : "NOT FOUND", ok & 2 ? "on" : "NOT FOUND", ok & 4 ? "on" : "NOT FOUND",
            ok & 8 ? "cast at once" : ok & 16 ? "background jobs (D1_GROUND_CAST_INLINE=0)" : "NOT FOUND", ok & 32 ? "on" : "NOT FOUND",
            ok & 64 ? "on" : "NOT FOUND");
+    int r = render_guards();
+    d1_log("[guard] render guards: stale node %s, handle unhook %s, slice mask %s, stack walk %s",
+           r & 1 ? "on" : "NOT FOUND", r & 2 ? "on" : "NOT FOUND", r & 4 ? "on" : "NOT FOUND", r & 8 ? "on" : "NOT FOUND");
 }
 
 void d1_guards_poll(void) {

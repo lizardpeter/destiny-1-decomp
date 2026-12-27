@@ -13,19 +13,27 @@ strike_pandora_multi_interact pf_multi_interact_tower
 strike_pandora_objective pf_obj_open_door
 strike_pandora_objective pf_obj_cleanup
 encounter_handle enc_tower_pandora
+encounter_handle enc_gates_pandora
+encounter_handle enc_cell_pandora
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    enc_gates_pandora.open_tower()
+    enc_tower_pandora.close_ways()
     pf_obj_open_door.announce()
     pf_multi_interact_tower.arm()
     enc_tower_pandora.begin_door()
+    sleep_until(pf_multi_interact_tower.one_used())
+    enc_tower_pandora.arena_first()
     sleep_until(pf_multi_interact_tower.used())
+    enc_tower_pandora.arena_second()
     sleep_until(enc_tower_pandora.door_cleared())
     pf_obj_open_door.finish()
     pf_obj_cleanup.announce()
     enc_tower_pandora.begin_cleanup()
-    sleep_until(enc_tower_pandora.cleanup_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_tower_pandora.cleanup_cleared() or enc_cell_pandora.passed())
     pf_obj_cleanup.finish()

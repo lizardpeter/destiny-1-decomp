@@ -13,6 +13,8 @@
 
 mission_darksnow_goto_nav enter_base_trigger_volume_objective
 encounter_handle bundle_b38f4748
+encounter_handle bundle_0e747941
+encounter_handle bundle_1702136e  # recorded sequences
 
 script init(): pass
 
@@ -22,6 +24,15 @@ script main():
     bundle_b38f4748.begin_stronghold()
     sleep(2)  # the 56578 reference notes: 1 s, the takeoff, 1 s, then the objective
     enter_base_trigger_volume_objective.announce()
-    sleep_until(enter_base_trigger_volume_objective.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(enter_base_trigger_volume_objective.reached() or bundle_0e747941.entered())
     sleep(3)
     enter_base_trigger_volume_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(enter_base_trigger_volume_objective.seq_is_done())
+    bundle_1702136e.phm_dks_990_050_dialogue_sequence.cue_start()
+    bundle_1702136e.phm_dks_990_050_dialogue_sequence.cue_stop()
+# end of recorded sequences

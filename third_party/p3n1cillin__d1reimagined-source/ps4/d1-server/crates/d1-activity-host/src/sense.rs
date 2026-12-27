@@ -121,6 +121,9 @@ pub struct SquadTally {
     pub at_area: i32,
     pub engaged: bool,
     pub lost: Vec<i32>,
+    /// The last squad its members were told to put down (`+0x14`: the drop's number, 0 for none) and whether they are still
+    /// at it (`+0x18`, 1).
+    pub drop: (i32, bool),
 }
 
 /// The squads' bookkeeping in a decoded frame, new or changed.
@@ -140,6 +143,7 @@ pub fn squad_tallies(frame: &d1_oracle::sensor_sense::SenseFrame) -> Vec<SquadTa
                 at_area: int(LIVE_COUNT_AT)?,
                 engaged: e.image.get(0x1A)? & 1 == 1,
                 lost: (0..cells).map(|i| int(0x20 + 4 * i)).collect::<Option<_>>()?,
+                drop: (int(0x14)?, *e.image.get(0x18)? == 1),
             })
         })
         .collect()

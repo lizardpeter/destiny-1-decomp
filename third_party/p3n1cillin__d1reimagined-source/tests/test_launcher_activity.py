@@ -79,8 +79,8 @@ class SessionActivity(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
         self.appdata = self.tmp / 'localappdata'
-        (self.appdata / 'd1reimagined').mkdir(parents=True)
-        (self.appdata / 'd1reimagined' / 'tester-key.txt').write_text(SECRET + '\n')
+        (self.appdata / 'ProjectTiger').mkdir(parents=True)
+        (self.appdata / 'ProjectTiger' / 'tester-key.txt').write_text(SECRET + '\n')
         self.lab = self.tmp / 'lab'
         self.lab.mkdir()
 

@@ -4,22 +4,30 @@
 # es\moon_raid_1\moon_raid_1\moon_raid_1_mission2.esp
 #
 # Phase 2, raid1_abyss_maze_phase: the Abyss. The encounter runs; the phase
-# ends at pt_phase_complete, the trigger the phase row keeps for it (the
-# capture reports none for this stretch, so what fires it is open).
+# ends at pt_phase_complete, the trigger the phase row keeps for it, or at the
+# encounter's pt_finale_finished, whichever the party reaches (the capture
+# reports neither for this stretch, so what fires them is open).
 
 moon_raid_1_objective raid1_abyss_maze_obj
 trigger_volume tv_phase_complete
 player_trigger pt_phase_complete bind(tv_phase_complete)
 encounter_handle raid1_abyss_maze
+encounter_handle raid1_lens_bridge
+encounter_handle moon_raid_1_audio
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    # Every trigger of the phase is armed here, once, before anything waits: a
+    # tester's party reported them in places the script had not got to yet.
+    pt_phase_complete.reset()
+    raid1_abyss_maze.arm()
     raid1_abyss_maze_obj.announce()
     raid1_abyss_maze.begin()
-    sleep_until(raid1_abyss_maze.cleared())
-    pt_phase_complete.reset()
-    sleep_until(pt_phase_complete.is_triggered())
+    # Either end volume: a party already there counts.
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_phase_complete.is_triggered() or raid1_abyss_maze.cleared() or raid1_lens_bridge.entered())
+    moon_raid_1_audio.abyss_done()
     raid1_abyss_maze_obj.finish()

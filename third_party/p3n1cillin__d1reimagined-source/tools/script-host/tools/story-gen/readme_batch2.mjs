@@ -100,19 +100,20 @@ const SIEGE = {
   activity: 209,
   spec: "siege.mjs",
   extraClass: "",
-  encLayout: "| `es/act_cosmo_m6_rasputin/act_cosmo_m6_rasputin/*.es` | one file per encounter bundle (the two named ones by their name, the two unnamed ones `bundle_<group id>.es`) |\n",
+  encLayout: "| `es/act_cosmo_m6_rasputin/act_cosmo_m6_rasputin/*.es` | one file per encounter bundle (the two named ones by their name, the unnamed ones `bundle_<group id>.es`) |\n",
   provenance: `**The start slice is \`capture\`: slice set 48**, which matches the activity table's start. It is a public slice whose region name was not found, so the script writes its region hash \`0x6AA103C6\`.
 
 **The slice sequence is \`capture\`:** one run of the live capture shows 48, 88, 144, 136. The objective order in that run is \`capture\`: the vendor goto (\`phase_rasputin_vendor_main\`) is active from 48 and completes around the entry to 144; the intro's terminal goto (\`phase_rasputin_intro\`) is active in 144 and then 136; the boss kill (\`phase_rasputin_boss\`, sparse frames) is served in 136. The phase order vendor_main, intro, boss is \`capture\`.
 
 **The fourth phase is inferred.** The bundle has a fourth phase row, \`phase_rasputin_final\` (a goto to the end, trigger \`pt_end\`), whose objective the capture NEVER shows: in that run the activity completes after the boss phase. The script keeps the phase last, announces no objective in it and completes the activity after a short wait (ours). Ending at the boss phase would be equally consistent with the capture; the final objective is listed open.
 
-**The squads are the ones one run of the live capture serves.** The two hall troopers (\`enc_rasputin_m6_hall\`), the two boss wizards \`sq_omnigul\` and \`sq_omnigul_watch\` (\`enc_rasputin_m6\`) and, until slice 136 loads, the tank, the dropship tank, the Fallen road squad and the Hive road squad of the two road bundles. Where and when each is placed is ours.`,
+**The squads are the ones one run of the live capture serves.** The two hall troopers (\`enc_rasputin_m6_hall\`), the boss fight's squads (\`enc_rasputin_m6\`, order from one recording of the original: \`sq_omnigul\`, \`sq_omnigul_watch\`, the minion waves, the Ultra Ogre \`sq_boss\`) and, until slice 136 loads, the tank, the dropship tank, the Fallen road squad and the Hive road squad of the two road bundles. Where and when each is placed is ours.`,
   names: "The phase bundle is the world's own name; two encounters matched a name (`enc_<region>_m6`); the two road bundles and the others hold no name found, so their scripts are files named for their group id.",
   bundles: [
     ["`act_cosmo_m6_rasputin`", "`0xa303830e`", "the four phase rows (type 60), their objectives, triggers and volumes (37 rows)"],
     ["`enc_rasputin_m6_hall`", "`0x698062d6`", "the hall: troopers, knights, thralls, the control room squads, the core door (75 rows)"],
-    ["`enc_rasputin_m6`", "`0x60aa1f18`", "the boss: the two wizards, the minion waves, the enforcers (451 rows)"],
+    ["`enc_rasputin_m6`", "`0x60aa1f18`", "the boss fight: Omnigul, the minion waves, the Ultra Ogre, the enforcers (451 rows)"],
+    ["`bundle_bc9a36c7`", "`0xbc9a36c7`", "the bunker door at the start of the way to the hall (4 rows; no name found)"],
     ["`bundle_51f665ba`", "`0x51f665ba`", "the road's tank and dropship tank, ambient squads (85 rows; no name found)"],
     ["`bundle_6071a5f0`", "`0x6071a5f0`", "the road's Fallen and Hive squads, the Hive sea squads (62 rows; no name found)"],
   ],
@@ -121,18 +122,18 @@ const SIEGE = {
   phases: [
     ["1", "`phase_rasputin_vendor_main`", "start slice (48)", "goto", "road bundles", "ready, then the goto to the vendor; the road squads are placed"],
     ["2", "`phase_rasputin_intro`", "slice 144", "goto the terminal", "`enc_rasputin_m6_hall`", "the hall troopers are placed, then the terminal goto"],
-    ["3", "`phase_rasputin_boss`", "`rasputin` (136)", "kill", "`enc_rasputin_m6`", "the two boss wizards; the kill is done once both are dead"],
+    ["3", "`phase_rasputin_boss`", "`rasputin` (136)", "kill", "`enc_rasputin_m6`", "Omnigul appears, leaves and watches unhurt, two waves, the Ultra Ogre; done once he is dead"],
     ["4", "`phase_rasputin_final`", "`rasputin` (136)", "none (inferred)", "none", "a 3 s wait (ours), then `set_activity_complete()` and the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: the first phase plays in the start slice (48), the intro in 144 (a public slice with no name found, written by its region hash `0xB909C7B2`), the boss and the last phase in `rasputin` (136). Slice 88 is passed through and has no phase of its own.",
-  replay: "`phase_rasputin_vendor_main` begins at 0 s, `phase_rasputin_intro` 23, `phase_rasputin_boss` 46, `phase_rasputin_final` 69, `activity_complete` at about 72 s with 3 assists",
-  members: 27,
-  openValues: "- 3 s: the wait before the activity completes (`phase_rasputin_final`). Ours.\n- Which of the hall and road squads must die, and where each is placed, are ours (one run of the live capture serves them and says no more).\n",
-  openList: "Open: the fourth phase's objective (`sp_objective_goto_terminal`, trigger `pt_end`), which one run of the live capture never shows; the minion waves and enforcers of the boss; when the invulnerability hop-on turns off.",
+  replay: "`phase_rasputin_vendor_main` begins at 0 s, `phase_rasputin_intro` 23, `phase_rasputin_boss` 46, `phase_rasputin_final` 170, `activity_complete` at about 174 s with 5 assists",
+  members: 77,
+  openValues: "- 3 s: the wait before the activity completes (`phase_rasputin_final`). Ours.\n- Which of the hall and road squads must die, and where each is placed, are ours (one run of the live capture serves them and says no more).\n- The boss fight: 0.5 of Omnigul's health or 12 s before she leaves, the pauses between the steps and the 180 s without any change in a wave (no loss, no new body) after which the next one comes anyway. Ours.\n",
+  openList: "Open: the fourth phase's objective (`sp_objective_goto_terminal`, trigger `pt_end`), which one run of the live capture never shows; whether the enforcers of the boss bundle come.",
   notWritten: [
     "The mission's dialogue and music sequences (the audio bundle) and the objectives' own incoming and completion lines beyond waiting on them.",
     "The final phase's objective and trigger (`phase_rasputin_final.sp_objective_goto_terminal`, `pt_end`), the boss phase's volume and nav point (`tv_core`, `np_core`) and its location row's use beyond a declaration.",
-    "The rest of the hall bundle (knights, thralls, control room squads, the core door and its monitor, the hall triggers), the boss bundle's minions, enforcers, spawn objects, invulnerability hop-on and filter and vestige prefab, and the road bundles' ambient content.",
+    "The rest of the hall bundle (knights, thralls, control room squads, the core door and its monitor, the hall triggers), the boss bundle's squads the recording does not place (among them the enforcers), its spawn objects and vestige prefab, and the road bundles' ambient content.",
     "The other slice bundles (patrols, chests, thorium, events, ambient squads of the world).",
     "Checkpoints and rewards: not in the rows.",
   ],
@@ -218,13 +219,13 @@ const DREAD = {
     ["6", "`phase_touchdown_outro`", "`breech` (8)", "none", "none", "a 3 s wait (ours), then `set_activity_complete()` and the lifetime's `end_game(30)` (inferred last)"],
   ],
   regionNote: "Regions: the first two phases play in `shroud`, the disable-core phase in `core` (72) and the last three in `breech` (8).",
-  replay: "`phase_touchdown_cinematic_landing` begins at 0 s, `phase_touchdown_infiltrate_shroud` 21, `phase_touchdown_disable_core` 90, `phase_touchdown_goto_breech` 252, `phase_touchdown_secure_breech` 369, `phase_touchdown_outro` 440, `activity_complete` at about 458 s with 16 assists",
+  replay: "`phase_touchdown_cinematic_landing` begins at 0 s, `phase_touchdown_infiltrate_shroud` 21, `phase_touchdown_disable_core` 90, `phase_touchdown_goto_breech` 263, `phase_touchdown_secure_breech` 311, `phase_touchdown_outro` 381, `activity_complete` at about 399 s with 17 assists",
   members: 122,
   openValues: "- Squad tasks, their triggers and the gaps between steps follow the 56578 reference notes (values and order only; the code and words are ours). A wait on a trigger or a health reading that could hang is capped (the caps are ours). Not seen in game yet.\n- 60 s: how long a main objective is held before its fallback follows (infiltrate and disable-core phases). Open value, ours.\n- 18 s and 47 s: how long after the passage and breech nodes are reached their shells go (the wall's goes at once): the 56578 reference notes' holds.\n- 90 s: how long the deploy link placement is waited on before the mission goes on (ours).\n- 3 s: the wait before the activity completes. Ours.\n",
-  openList: "Open: what completes the disable objective, whether the deploy link is a use or a timed hold, what opens the doors of the Dreadnaught's slices and which squads eliminate_cabal counts; the dustoff cinematic (\`lz_dustoff_cinematic\`) of the secure phase.",
+  openList: "Open: what completes the disable objective, whether the deploy link is a use or a timed hold, what opens the other doors of the Dreadnaught's slices and which squads eliminate_cabal counts; the dustoff cinematic (\`lz_dustoff_cinematic\`) of the secure phase.",
   notWritten: [
     "The mission's dialogue (the ghost dialogue sequences) and the objectives' own incoming and completion lines beyond waiting on them; the secure phase's dustoff cinematic.",
-    "The infiltrate phase's other triggers and volumes (platforms, caves, exploring, the ghost prompt), the disable-core phase's devices, ghost links, turret squads, stun hop-on and filter, look triggers and loot, the breech phases' caches, every nav point and every door.",
+    "The infiltrate phase's other triggers and volumes (platforms, caves, exploring, the ghost prompt), the ghost links, turret squads, stun hop-on and filter, look triggers and loot, the breech phases' caches, every nav point and the deck's other doors (the doors, bridges, shells, lights and conduits that one run of the live capture orders are ordered as device rows, D1_AH_SCRIPTS_DEVICE_ROWS=1).",
     "The rest of the five scripted encounter bundles (the courtyard's mezzanine, shard and blight squads, the breech defence's gateway, passage, wall and transept squads, the assault's Hive squads, cutters and goliath), the squadless bundles and the other slice bundles.",
     "Checkpoints and rewards: not in the rows.",
   ],
@@ -263,14 +264,14 @@ const TURING = {
     ["6", "`open_door_mind_a_phase`", "`mind_a` (128)", "goto the elevator", "none", "the goto, a 3 s wait (ours), then `set_activity_complete()` and the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: the first phase plays in the start slice (its goto is done around the entry to 136); the others in `mind_a` (128), the slice the mission ends in.",
-  replay: "`goto_rasputin_phase` begins at 0 s, `goto_mind_a_phase` 23, `chase_echo_mind_a_phase` 46, `chase_echo_checkpoint_mind_a_phase` 68, `clear_taken_mind_a_phase` 91, `open_door_mind_a_phase` 115, `activity_complete` at about 141 s with 6 assists",
+  replay: "`goto_rasputin_phase` begins at 0 s, `goto_mind_a_phase` 24, `chase_echo_mind_a_phase` 47, `chase_echo_checkpoint_mind_a_phase` 69, `clear_taken_mind_a_phase` 98, `open_door_mind_a_phase` 121, `activity_complete` at about 147 s with 6 assists",
   members: 37,
   openValues: "- 3 s: the wait before the activity completes. Ours.\n- Which squads each phase counts, and where and when each is placed, are ours (one run of the live capture serves them and says no more).\n",
   openList: "Open: the last phase's `goto_door` and `malice_objective` (never seen); what `clear_taken` counts; the echo and the checkpoint; the rest of the mind bundle.",
   notWritten: [
     "The mission's dialogue sequences (`cdm_tur_*`) and the objectives' own incoming and completion lines beyond waiting on them.",
-    "The last phase's `goto_door` and `malice_objective`, its vault trigger, ghost links and door device; the clear-taken volume and every nav point.",
-    "The rest of the four encounter bundles (the hall's back snipers, anchors and thralls, the mind's hall, elevator, depths and malice squads, the doors' devices and every spawn trigger) and the other slice bundles.",
+    "The vendor's, the crypt's and the mind bundle's strike doors are ordered as device rows (D1_AH_SCRIPTS_DEVICE_ROWS=1); not written: the last phase's `goto_door` and `malice_objective`, its vault trigger, ghost links and door device; the clear-taken volume and every nav point.",
+    "The rest of the four encounter bundles (the hall's back snipers, anchors and thralls, the mind's hall, elevator, depths and malice squads, the elevator device and every spawn trigger) and the other slice bundles.",
     "Checkpoints and rewards: not in the rows.",
   ],
 };

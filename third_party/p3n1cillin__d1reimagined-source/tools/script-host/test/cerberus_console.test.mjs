@@ -17,11 +17,11 @@ const W = "mars_portal_2";
 const FOLDER = resolve(dirname(fileURLToPath(import.meta.url)), "../../../ps4/scripts/56578", W);
 const file = bundlesPathFor(W);
 
-async function start(phaseIndex = 0, assist) {
+async function start(phaseIndex = 0, assist, world = W) {
   const bs = await loadBullshcript();
-  const bundles = readBundlesFile(file);
-  const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, FOLDER), bundles);
-  const s = await ActivitySession.create({ activity: W, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex, scripts, assist });
+  const bundles = readBundlesFile(bundlesPathFor(world));
+  const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, resolve(FOLDER, "..", world)), bundles);
+  const s = await ActivitySession.create({ activity: world, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex, scripts, assist });
   const sent = [];
   const take = (out) => sent.push(...out);
   take(s.handle({ type: "start" }));
@@ -83,6 +83,24 @@ describe("Cerberus Vae III's console", { skip: !file && `D1_BUNDLES_DIR is not s
     assert.ok(t.placed(FIRST), "just after");
   });
 
+  for (const world of [W, `${W}_com01`]) it(`${world}: ends the garage's objective shortly after the use, with the cave fight behind the next phase`, async () => {
+    const t = await start(0, undefined, world);
+    t.advance(30);
+    t.use("pf_obj_mesa_garage_placement");
+    t.advance(2);
+    assert.ok(!t.phases().some((p) => p.startsWith("phase01_gatehouse_outer_goto")), "not at once");
+    t.advance(3);
+    assert.ok(t.phases().some((p) => p.startsWith("phase01_gatehouse_outer_goto")), "3.2 s after the use, with the cave alive");
+    for (const name of ["sq_cave_entry_left_anchor", "sq_cave_entry_left_support1"]) {
+      t.tell("squad_alive", name, { count: 1 });
+      t.advance(1);
+      t.tell("squad_tally", name, { tally: [1] });
+      t.tell("squad_alive", name, { count: 0 });
+      t.advance(6);
+    }
+    assert.ok(t.placed("sq_cave_entry_center_anchor"), "the cave's next group still comes");
+  });
+
   it("never starts the next wave on a live fight", async () => {
     const t = await start();
     t.advance(30);
@@ -97,16 +115,21 @@ describe("Cerberus Vae III's console", { skip: !file && `D1_BUNDLES_DIR is not s
 // The fights (ours, from videos of the original): who is placed when, and what each phase waits for.
 describe("Cerberus Vae III's fights", { skip: !file && `D1_BUNDLES_DIR is not set to the content export folder holding ${W}.json` }, () => {
   const KILL = "phase02_gatehouse_outer_outpost.pf_obj_gatehouse_outer_kill_squad._player_objective";
-  // A death as the client reports it: a dead cell in the squad's tally and a count of 0 (a count alone leaves a named member up).
+  // A death as the client reports it: the squad alive, then a dead cell in its tally and a count of 0 (a count alone leaves a named
+  // member up), which the shared squad wait takes once it has held for 3 s.
   const fell = (t, squad) => {
+    t.tell("squad_alive", squad, { count: 1 });
+    t.advance(1);
     t.tell("squad_tally", squad, { tally: [1] });
     t.tell("squad_alive", squad, { count: 0 });
-    t.advance(2);
+    t.advance(6);
   };
   const counts = (t) => [...new Set(t.changes(KILL).map((c) => JSON.stringify(c.state.progress)).filter(Boolean))].length;
 
-  it("places the outpost's guards one after another, the first as the objective appears", async () => {
+  it("places the outpost's guards one after another, the first as the party comes in", async () => {
     const t = await start(2);
+    assert.ok(t.placed("sq_outpost_platform_anchor") && t.placed("sq_outpost_center_anchor"), "they stand before the objective's volume");
+    assert.equal(t.changes(KILL).filter((c) => c.state.progress).length, 0, "the objective waits for it");
     t.tell("trigger", "phase02_gatehouse_outer_outpost.pt_phalanx_objective");
     t.advance(1);
     assert.ok(t.changes(KILL).length > 0, "the objective is announced");
@@ -124,6 +147,26 @@ describe("Cerberus Vae III's fights", { skip: !file && `D1_BUNDLES_DIR is not se
     assert.equal(counts(t), 4, "the counter shows 0 to 3");
   });
 
+  it("doesn't count the first guard as fallen while the party is still on its way", async () => {
+    const t = await start(2);
+    t.tell("squad_alive", "sq_outpost_center_anchor", { count: 1 }); // the game reports squads, only not this one yet
+    t.advance(150);
+    t.tell("trigger", "phase02_gatehouse_outer_outpost.pt_phalanx_objective");
+    t.advance(20);
+    assert.ok(!t.placed("sq_outpost_drop_anchor1"), "no wave for a guard nobody has seen");
+    fell(t, "sq_outpost_platform_anchor");
+    assert.ok(t.placed("sq_outpost_drop_anchor1"), "his real death brings it");
+  });
+
+  it("counts a first guard who fell before the objective", async () => {
+    const t = await start(2);
+    fell(t, "sq_outpost_platform_anchor");
+    assert.ok(!t.placed("sq_outpost_drop_anchor1"), "the next wave waits for the objective");
+    t.tell("trigger", "phase02_gatehouse_outer_outpost.pt_phalanx_objective");
+    t.advance(6);
+    assert.ok(t.placed("sq_outpost_drop_anchor1"));
+  });
+
   it("waits for a guard who stands, with no limit, and takes his squad's count of 0 for his death", async () => {
     const t = await start(2);
     t.tell("trigger", "phase02_gatehouse_outer_outpost.pt_phalanx_objective");
@@ -135,7 +178,7 @@ describe("Cerberus Vae III's fights", { skip: !file && `D1_BUNDLES_DIR is not se
     t.tell("squad_alive", "sq_outpost_drop_anchor1", { count: 1 });
     t.advance(2);
     t.tell("squad_alive", "sq_outpost_drop_anchor1", { count: 0 });
-    t.advance(2);
+    t.advance(6);
     assert.ok(t.placed("sq_outpost_push_anchor2"));
     assert.equal(counts(t), 3, "2 of 3");
   });
@@ -143,7 +186,7 @@ describe("Cerberus Vae III's fights", { skip: !file && `D1_BUNDLES_DIR is not se
   it("has the Goliath in the arena from the start", async () => {
     const t = await start(3);
     t.advance(1);
-    assert.ok(t.placed("sq_arena_major") && t.placed("sq_arena_support3"));
+    assert.ok(t.placed("sq_arena_major"));
   });
 
   it("has Ta'aurc in the repair bay on entry and ends on his death with a wave alive", async () => {

@@ -37,6 +37,13 @@ pub const HEADER_SIZE: usize = 15;
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_PACKET_SIZE: u32 = 0x0080_0000; // 8 MiB
 pub const DEFAULT_PORT: u16 = 31313;
+/// The mods' message, both ways (chat is one). Ours: shadPS4's enums have no such value, so it stays out of [`Command`] and
+/// [`Notification`], which the controls hold to the client's own text. Payload: `u32` length, then UTF-8 JSON.
+pub const MOD_MESSAGE_COMMAND: u16 = 500;
+pub const MOD_MESSAGE_NOTIFICATION: u16 = 50;
+/// Largest JSON a client may send, and the largest it is sent.
+pub const MOD_REQUEST_MAX: usize = 4096;
+pub const MOD_NOTIFICATION_MAX: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -351,6 +358,7 @@ impl Packet {
     pub fn command_name(&self) -> String {
         Command::from_u16(self.command)
             .map(|c| c.as_str().to_string())
+            .or_else(|| (self.command == MOD_MESSAGE_COMMAND).then(|| "ModMessage".to_string()))
             .unwrap_or_else(|| format!("UNKNOWN({})", self.command))
     }
 }
@@ -398,6 +406,11 @@ pub fn encode_reply(command: u16, packet_id: u64, error: ErrorType, proto: &[u8]
 /// Build a notification. These carry no error byte - the proto blob starts immediately.
 pub fn encode_notification(kind: Notification, proto: &[u8]) -> Vec<u8> {
     framed(PacketType::Notification, kind as u16, 0, &length_prefixed(proto))
+}
+
+/// A mod's message to its client. A client that never sent one is never sent one.
+pub fn encode_mod_message(json: &[u8]) -> Vec<u8> {
+    framed(PacketType::Notification, MOD_MESSAGE_NOTIFICATION, 0, &length_prefixed(json))
 }
 
 /// Build a `WebApiPushEvent`: the one notification whose fields follow the header directly, with no outer

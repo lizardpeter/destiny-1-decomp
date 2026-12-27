@@ -5,7 +5,7 @@
 //! | Service | What | Gate | Module |
 //! |---|---|---|---|
 //! | 406 | the item's state flags (bit 0: the lock) | `D1_SOCIAL=1` | [`item_lock`] |
-//! | 402 on a package stack or ammo synthesis | one taken from the stack, its contents given | `D1_SOCIAL=1` + `D1_STACK_ITEM_USE=1` | [`packages`] |
+//! | 402 on a package stack, ammo synthesis or Mote of Light | one taken from the stack, its contents or experience given | `D1_SOCIAL=1` + `D1_STACK_ITEM_USE=1` | [`packages`] |
 //! | 402 action 1 on a bounty | the bounty turn-in (gear's 402 stays the dismantle) | `D1_SOCIAL=1` | [`bounties`] |
 //! | 801 | activate a talent node (upgrades) | `D1_REWARDS=1` | [`talents`] |
 //! | 802 | change a node's step | `D1_REWARDS=1` | [`talents`] |
@@ -128,11 +128,11 @@ impl Served {
 enum Job {
     Request(Request),
     TurnIn(ops::ItemSelector),
-    /// `D1_STACK_ITEM_USE`: an ammo synthesis or a package, one taken from its stack.
+    /// `D1_STACK_ITEM_USE`: an ammo synthesis, a Mote of Light or a package, one taken from its stack.
     Consume(ops::ItemSelector),
 }
 
-/// `D1_STACK_ITEM_USE` (only `1` is on): a 402 on an ammo synthesis or package takes one from its stack (see [`stack_use`]).
+/// `D1_STACK_ITEM_USE` (only `1` is on): a 402 on an ammo synthesis, Mote of Light or package takes one from its stack (see [`stack_use`]).
 fn stack_use_knob() -> bool {
     std::env::var("D1_STACK_ITEM_USE").is_ok_and(|v| v.trim() == "1")
 }
@@ -141,12 +141,18 @@ fn stack_use_knob() -> bool {
 /// using one must not take it.
 const SYNTHESES: [i16; 3] = [714, 716, 718];
 
+/// Mote of Light (hash 937555249), and the experience one use gives: its definition's action in the 56578 packages pays
+/// 1000 on progression 117, `character_level`. That the equipped gear gets it too is the item's own text; how much of
+/// it is the bounties' rule (`XP_SHARE_PER_MILLE`, ours).
+const MOTE: i16 = 889;
+const MOTE_XP: u32 = 1000;
+
 /// A 402 on a STACK item (no instance: `{instanced 0, instance 0, content, n}`) is the use of a consumable, e.g. Heavy
 /// Ammo Synthesis, or the opening of a package (seen in a 56578 lab run: a Treasure of Ages sent the synthesis form and
 /// its armor piece arrived). `n` is how many the client holds (native runs: 1 held 1, 5 held 5, then 4), not an action. Stock
 /// answers it through the dismantle path, which needs an instance: OK, and nothing changes. Off: as before.
 fn stack_use(item: &ops::ItemSelector, n: i32, on: bool) -> bool {
-    on && !item.instanced && item.instance == 0 && (SYNTHESES.contains(&item.index) || packages::is_bag(item.index as u16)) && n > 0
+    on && !item.instanced && item.instance == 0 && (SYNTHESES.contains(&item.index) || item.index == MOTE || packages::is_bag(item.index as u16)) && n > 0
 }
 
 /// One of `item`'s content taken from its stack; refused (nothing changes) when the stack is empty.
@@ -211,6 +217,10 @@ fn answer(service: u16, job: Job, version: u32) -> Served {
             Job::Request(r) => handle(&mut after, r, &template)?,
             Job::TurnIn(item) => bounties::turn_in(&mut after, *item, store_io::curves().as_ref(), &template)?,
             Job::Consume(item) if packages::is_bag(item.index as u16) => packages::open(&mut after, item.index as u16, &template)?,
+            Job::Consume(item) if item.index == MOTE => {
+                let used = use_one(&mut after, item)?;
+                format!("{used}, {}", bounties::mote_xp(&mut after, store_io::curves().as_ref())?)
+            }
             Job::Consume(item) => use_one(&mut after, item)?,
         };
         if after.log.is_empty() && after.attributes == before.attributes {
@@ -223,8 +233,14 @@ fn answer(service: u16, job: Job, version: u32) -> Served {
     let who = crate::players::current();
     let result = tokio::task::block_in_place(|| {
         crate::players::run_as(who, || {
-            let _turn = crate::vendor::save_turn().map_err(|e| Refusal::new(Status::NotAvailable, format!("{e:#}")))?;
-            run()
+            let turn = crate::vendor::save_turn().map_err(|e| Refusal::new(Status::NotAvailable, format!("{e:#}")))?;
+            let level = crate::player_store::level_now();
+            let done = run();
+            if let Err(e) = crate::player_store::cards_follow_level(level) {
+                tracing::warn!("the cards' level not changed: {e:#}");
+            }
+            drop(turn);
+            done
         })
     });
     let account = crate::env_soid("D1_ACCOUNT_SOID", 0xD100_0000_0000_0001);
@@ -283,6 +299,7 @@ mod tests {
             use_one(&mut s, &synthesis).unwrap();
             assert_eq!(s.quantity(content), 2, "synthesis {content}");
         }
+        assert!(stack_use(&ops::ItemSelector { index: 889, ..stack }, 7, true), "a Mote of Light");
         assert!(!stack_use(&ops::ItemSelector { index: 715, ..stack }, 1, true), "another consumable is left alone");
         assert!(stack_use(&ops::ItemSelector { index: 7458, ..stack }, 3, true), "a Treasure of Ages");
         assert!(!stack_use(&gear, 1, true), "an instance stays the dismantle path");
@@ -301,6 +318,23 @@ mod tests {
         let m: &'static _ = Box::leak(Box::new(std::sync::Mutex::new(store)));
         TEST_STORE.with(|t| t.set(Some(m)));
         Some(m)
+    }
+
+    /// The whole request: one Mote is gone and its experience is in the save.
+    #[test]
+    fn a_mote_is_used_and_its_experience_saved() {
+        if test_store().is_none() { return }
+        let before = store_io::load(&[], 0).unwrap();
+        let mut seeded = before.clone();
+        seeded.give(MOTE as u16, 2, 99).unwrap();
+        store_io::commit(&before, &seeded, "seed").unwrap();
+        let served = answer(402, Job::Consume(ops::ItemSelector { instanced: false, instance: 0, index: MOTE }), 5);
+        assert!(served.committed.is_some(), "{}", served.what);
+        let after = store_io::load(&[], 0).unwrap();
+        assert_eq!(after.quantity(MOTE as u16), 1);
+        let mut spent = seeded.clone();
+        spent.take(MOTE as u16, 1).unwrap();
+        assert_ne!(after.profile, spent.profile, "more than the Mote's removal: {}", served.what);
     }
 
     /// A purchase, a claim or a kill works on a copy of the save and writes it back: a request that arrives meanwhile

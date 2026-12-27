@@ -3,25 +3,186 @@
 #
 # es\raid_epiphany\raid_epiphany_platforms.esu
 #
-# The platform field the Daughters (scepter_platforms) and Oryx (platforms)
-# share: four relics and receptacles, the darkness-mode object and monitor,
-# four ziggurats and four rings of floating platforms. The same rows appear
-# under both names, so one script serves both. Our name for it.
+# The platform field the Daughters (scepter_platforms) and Oryx (platforms) share: four plates,
+# a ring of floating platforms that climbs from one to the next, and above each plate the place
+# of a relic. The same rows appear under both names, so one script serves both. Our name for it.
+#
+# In a round the relic is over one of the plates. Somebody is torn out of the world, and only he
+# finds the platforms: whoever steps on one of the other three plates makes its stretch of them
+# appear, the first the lowest. He takes the six orbs on his way up, with the last of them the
+# relic is there, and with the relic in his hands he is back in the world. Whoever leaves a plate
+# makes all platforms fade.
+#
+# From two runs of the original (Daughters and Oryx, nine rounds: one party is an example): the
+# rows, their order, the seconds (open values). The stretches came in their order in all of them;
+# whether they would in another is not known, and here they do. Not seen: a plate that is left
+# before the relic is there (here everything fades, and the orbs lie there again). The row
+# o_darkness_mode stayed empty in them.
 
 static_array<object, 4> o_relic
 static_array<object, 4> o_receptacle
 object o_darkness_mode
+object_filter of_darkness_mode
+object_filter of_darkness_mode_checker
+hop_on ho_darkness_mode
 player_monitor pm_darkness_mode
 static_array<raid_epiphany_ziggurat, 4> ziggurat
 static_array<raid_epiphany_floating_platforms, 4> floating_platforms
+incident_listener orbs
+incident_listener feed
+int over = 0
+int orbs_taken = 0
+int fades = 0
+bool open = false
+bool begun = false
+bool relic_out = false
+bool relic_taken = false
+string bearer = ""
 
-def raise_ziggurat(n):
-    ziggurat[n].raise()
-    o_relic[n].create()
+def begin():
+    of_darkness_mode_checker.add_status("0x4E640E15")
+    pm_darkness_mode.set_filter(of_darkness_mode_checker)
+    ho_darkness_mode.set_filter(of_darkness_mode)
+    orbs.listen_for("0x6F7CF072")
+    for n in range(0, 4):
+        ziggurat[n].raise()
+        floating_platforms[n].build()
+    for routine in [sc_plate_0, sc_plate_1, sc_plate_2, sc_plate_3, sc_orbs]:
+        routine.restart()
+
+# The relic will be over plate n.
+def start_round(n):
+    put_away()
+    for k in range(0, 4):
+        floating_platforms[k].clear_orbs()
+    over = n
+    orbs_taken = 0
+    begun = false
+    relic_taken = false
+    bearer = ""
     o_receptacle[n].create()
+    o_receptacle[n].show_marker(-1)
+    open = true
+    sc_relic.restart()
 
-def build_ring(n):
-    floating_platforms[n].build()
+# Somebody has stepped on a plate in this round.
+def is_begun():
+    return begun
 
-def light_ring(n):
-    floating_platforms[n].light_orbs()
+def tear(player):
+    of_darkness_mode.clear()
+    of_darkness_mode.add_player(player)
+
+def mend():
+    of_darkness_mode.clear()
+
+def somebody_is_torn():
+    return pm_darkness_mode.test_any_inside()
+
+def is_down(player):
+    return pm_darkness_mode.is_down(player)
+
+# One of the party who is on his feet, by lot.
+def somebody():
+    return pm_darkness_mode.standing_player(mathlib.random_int_inclusive(0, 59))
+
+def relic_is_taken():
+    return relic_taken
+
+def last_bearer():
+    return bearer
+
+# Nothing of the relic is left; a plate still held keeps its light until it is left.
+def put_away():
+    open = false
+    relic_out = false
+    sc_relic.kill()
+    for k in range(0, 4):
+        o_relic[k].delete_object()
+        o_receptacle[k].delete_object()
+
+def go():
+    for routine in [sc_plate_0, sc_plate_1, sc_plate_2, sc_plate_3, sc_orbs]:
+        routine.kill()
+    put_away()
+    mend()
+    o_darkness_mode.delete_object()
+    for n in range(0, 4):
+        ziggurat[n].go()
+        floating_platforms[n].go()
+
+# --- The plates ---
+
+def plate(n):
+    while true:
+        sleep_until(open and n != over and ziggurat[n].held(), 0.1)
+        ziggurat[n].light()
+        begun = true
+        appear(n)
+        sleep_until(not ziggurat[n].held(), 0.25)
+        ziggurat[n].go_dark()
+        feed.announce("0x8B61A247")            # "The platforms fade from existence"
+        fades = fades + 1
+        for k in range(0, 4):
+            floating_platforms[k].fade()
+        if not relic_out:
+            orbs_taken = 0
+
+# Two by the first plate after the one under the relic, two by the second, three by the last.
+def appear(n):
+    stretch = (n + 4 - over) % 4
+    before = fades
+    last = 2 * stretch
+    if stretch == 3:
+        last = 7
+    for i in range(2 * stretch - 2, last):
+        if fades == before:
+            floating_platforms[n].appear(i)
+            sleep(1)
+
+script sc_plate_0():
+    plate(0)
+
+script sc_plate_1():
+    plate(1)
+
+script sc_plate_2():
+    plate(2)
+
+script sc_plate_3():
+    plate(3)
+
+# --- The orbs and the relic ---
+
+# The client says it when somebody takes an orb, and some seconds later the orb is gone.
+script sc_orbs():
+    while true:
+        while orbs.next_player() != "":
+            orbs_taken = orbs_taken + 1
+        sleep(0.5)
+
+def all_orbs_are_taken():
+    gone = 0
+    for n in range(0, 4):
+        gone = gone + floating_platforms[n].orbs_gone()
+    return orbs_taken >= 6 or gone >= 6
+
+script sc_relic():
+    sleep_until(all_orbs_are_taken(), 0.1)
+    relic_out = true
+    o_relic[over].make_carryable()
+    o_relic[over].create()
+    sc_orbs_go.restart()
+    sleep_until(o_relic[over].holder() != "", 0.1)
+    bearer = o_relic[over].holder()
+    relic_taken = true
+    feed.announce("0x53E17805")
+    o_receptacle[over].delete_object()
+    sleep(1)                                   # open value
+    mend()
+
+# (the last of them are gone a little later)
+script sc_orbs_go():
+    for i in range(0, 12):
+        all_orbs_are_taken()
+        sleep(0.5)

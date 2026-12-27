@@ -6,6 +6,8 @@
 #include <assert.h>
 #include "../src/render.c"
 
+void d1_log(const char* fmt, ...) { (void)fmt; }
+
 static ShaderEnt* remember(u64 a, u64 f, int s, u64 k, u64 l) {
     ShaderEnt* e = lookup(a, f, s, k, l);
     assert(e && !e->addr);

@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -67,7 +67,10 @@ export function HomeScreen({ info, friends, releaseLabel, testerMode = true, onA
   ];
   return (
     <main className="min-h-screen bg-background p-6 text-foreground">
-      <h1 className="mb-4 text-xl font-semibold">Project Tiger</h1>
+      <h1 className="mb-4 flex items-center gap-3 text-xl font-semibold">
+        <img src="/assets/mark.png" alt="" className="h-10 w-10" />
+        Project Tiger
+      </h1>
       <nav aria-label="Launcher" className="mb-6 flex flex-wrap gap-2">
         {tools.filter((t) => testerMode || !t.tester).map((t) => (
           <Button key={t.target} size="sm" variant="outline" onClick={() => open(t.target)}>{t.label}</Button>
@@ -119,9 +122,10 @@ export function HomeScreen({ info, friends, releaseLabel, testerMode = true, onA
                     onChange={(e) => onAction({ type: "tools/teleport", payload: { enabled: e.target.checked } })}
                     className="h-4 w-4 accent-[#d7b56d]"
                   />
-                  F10 test teleport
+                  Test teleport ({info.teleportKey})
                 </label>
                 <Button size="sm" variant="outline" onClick={() => onAction({ type: "tools/open-items" })}>Open item manager</Button>
+                <Button size="sm" variant="outline" onClick={() => onAction({ type: "tools/open-sandbox" })}>Mission sandbox</Button>
               </div>
             </fieldset>
             <Button size="sm" variant="outline" disabled={info.activitiesWhy !== ""} aria-describedby={info.activitiesWhy ? "activities-why" : undefined} onClick={() => open("activities")}>Missions &amp; strikes</Button>

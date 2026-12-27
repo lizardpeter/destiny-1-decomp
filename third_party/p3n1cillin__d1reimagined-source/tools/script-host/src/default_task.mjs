@@ -9,7 +9,7 @@
 // squad change that places bodies (bodies > 0 after none) on a squad that has an objective and no task is given one. THIS IS OURS, a
 // stand-in for whatever the original game chose, never the original's choice. A script's own set_task always wins (a change that
 // already carries a task is never touched). Rules, in order:
-//   known    D1_SCRIPTS_KNOWN_ORDERS: the objective and task the 56578 reference notes place this squad with (known-orders.tsv; needs no
+//   known    D1_SCRIPTS_KNOWN_ORDERS: the objective and task the 56578 reference notes or a live capture place this squad with (known-orders.tsv; needs no
 //            other knob). A squad placed there with none (-1) is left as its script placed it: no later rule runs for it. A script
 //            that names another objective than the table's falls to the rules below.
 //   name     the squad's row name (last dotted part, trailing [i] dropped, a leading sq_ removed; failing that, trailing digits and
@@ -145,7 +145,12 @@ export class DefaultTask {
   // orders: parseOrders() of the nearest-orders table (D1_SCRIPTS_NEAREST_ORDERS), or undefined.
   // known: parseOrders() of the known-orders table (D1_SCRIPTS_KNOWN_ORDERS), or undefined.
   // first false: rule "first" is not used (the session's setting); a squad it would have settled keeps exactly what its script gave it.
-  constructor({ bundles, types, fnv1, log, geometry, objectiveMode, tasks = true, first = true, orders, known }) {
+  // publicArea true: a public area's ambient world. Its bundles that neither table names (0x8CC31436, whose rows differ between worlds: on
+  // Venus, the Ishtar Commons; and 0x8A6309EE, Mars region 128) take rule "first" after all, or their squads stand where they are placed
+  // (seen in the Ishtar Commons on This PC, 24 December 2026).
+  // Ours, a stand-in: of the 289 recorded orders of ambient squads 178 are the first task, and the nearest one agrees no more often.
+  constructor({ bundles, types, fnv1, log, geometry, objectiveMode, tasks = true, first = true, orders, known, publicArea = false }) {
+    this.tabled = publicArea && orders?.size ? new Set([...orders.keys(), ...(known?.keys() ?? [])].map((key) => Number(key.split(":")[0]))) : undefined;
     this.orders = orders;
     this.known = known;
     this.first = first;
@@ -255,8 +260,9 @@ export class DefaultTask {
       mem.given = undefined;
     }
     mem.on = on;
-    // The table names rows of the squad's own bundle only.
-    const ordered = objective.bundle >>> 0 === item.bundle >>> 0 ? this.orders?.get(key)?.get(objective.typeIndex) : undefined;
+    // The table names rows of the squad's own bundle only, and stays out where the squad is known to be placed with none.
+    const placedWithNone = known !== undefined && known.keys().next().value < 0;
+    const ordered = !placedWithNone && objective.bundle >>> 0 === item.bundle >>> 0 ? this.orders?.get(key)?.get(objective.typeIndex) : undefined;
     if (!this.tasksForAll && !mem.givenObjective && ordered === undefined) return change;
     if (!mem.decided) {
       mem.decided = true;
@@ -359,8 +365,8 @@ export class DefaultTask {
       rule = "nearest, table";
     } else if ((hit = pickNearestTask(tasks, row, bodies, this.geometry))) {
       rule = "nearest";
-    } else if (!this.first) {
-      this.log(`default-task: ${row.name} left as placed (rule first is off in this world)`);
+    } else if (!this.first && this.tabled?.has(objective.bundle >>> 0) !== false) {
+      this.log(`default-task: ${row.name} left as placed (no recorded order, and no rule finds one)`);
     } else if ((hit = pickFirstTask(tasks))) {
       rule = hit.noOptionData ? "first, export has no option data" : "first";
     }

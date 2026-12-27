@@ -4,11 +4,42 @@
 # es\raid_epiphany\raid_epiphany_chest.esu
 #
 # A raid chest as the bundles carry it: the chest object and the effect beside
-# it (rows <encounter>.chest_reward.o_chest and .o_chest_fx). Our name for it.
+# it (rows <encounter>.chest_reward.o_chest and .o_chest_fx). It stays shut until
+# somebody opens it, and then it is open for all. The two positions are the ones
+# of the one run of the original seen. Our name for it.
+# (Where another fight comes to the same place it shuts again and goes: conceal().)
 
 object o_chest_fx
 object o_chest
+interactable _open
+bool opened = false
+
+def user_import():
+    _open.import_only_bind(o_chest)
 
 def reveal():
     o_chest_fx.create()
     o_chest.create()
+    sc_chest.restart()
+
+script sc_chest():
+    sleep_until(o_chest.next_user() != "" or _open.is_active(), 0.25)
+    opened = true
+    o_chest.set_device_position(1)
+    o_chest_fx.snap_device_position(0.6)
+
+def is_open():
+    return opened
+
+def conceal():
+    sc_chest.kill()
+    sc_conceal.restart()
+
+script sc_conceal():
+    o_chest.set_device_position(0)
+    sleep(1.2)                 # open value
+    o_chest_fx.set_device_position(0)
+    sleep(0.7)
+    o_chest.delete_object()
+    sleep(2)
+    o_chest_fx.delete_object()

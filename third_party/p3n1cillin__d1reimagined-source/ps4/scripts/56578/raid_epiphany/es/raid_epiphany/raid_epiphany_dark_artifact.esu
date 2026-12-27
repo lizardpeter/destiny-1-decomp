@@ -4,13 +4,25 @@
 # es\raid_epiphany\raid_epiphany_dark_artifact.esu
 #
 # The dark artifact and its six runes (rows ogre_boss_phase.dark_artifact.* and
-# dark_artifact_scoreboard.* in the Transept's bundle). Our name for it.
+# dark_artifact_scoreboard.* in the Transept's bundle): all there from the start, dark. Our
+# name for it.
 
 static_array<object, 6> o_rune
 object o_dark_artifact
 
 def raise():
     o_dark_artifact.create()
+    o_dark_artifact.set_device_position(0)
+    for rune in o_rune:
+        rune.create()
+        rune.set_device_position(0)
 
+# The artifact goes up by a tenth with each of its runes, as with the first one in the one run of the original seen.
 def light_rune(n):
-    o_rune[n].create()
+    o_dark_artifact.set_device_position(0.1 * (n + 1))
+    o_rune[n].set_device_position(1)
+
+def rest():
+    o_dark_artifact.set_device_position(0)
+    for rune in o_rune:
+        rune.set_device_position(0)

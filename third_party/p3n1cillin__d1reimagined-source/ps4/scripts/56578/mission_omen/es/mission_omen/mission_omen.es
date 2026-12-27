@@ -23,7 +23,8 @@
 # The encounters are the mission's own bundles; none has a name found, so each is a file named for
 # its group id. Which phase and objective a squad belongs to is ours; that one run of the live
 # capture serves it, and in which order, is capture (see the README). The sequence bundle
-# (0x9368148a) is not written.
+# (0x9368148a) is not written. Doors that are device rows (type 22) are sent only with
+# D1_AH_SCRIPTS_DEVICE_ROWS=1.
 
 @activity_bundle("mission_omen")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes: hold is slice
@@ -50,7 +51,20 @@ mission_omen_mission4 activate_rupture_phase
 mission_omen_mission5 contain_rupture_phase
 mission_omen_mission6 kill_gatekeeper_phase
 
+# flags every player holds for the whole activity (recorded; no name found for them)
+activity_flag player1_activity_flag
+encounter_handle bundle_9368148a  # recorded sequences
+
 @startup()
 script ss_mission_omen():
     print("script startup")
+    player1_activity_flag.import_only_bind("0x4DB745E9")
+    player1_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_9368148a._seq_mission_complete.cue_start()
+# end of recorded sequences

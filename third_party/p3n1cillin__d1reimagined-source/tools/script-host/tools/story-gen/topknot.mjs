@@ -13,6 +13,10 @@ const TOWER = "bundle_9caeadd0";
 const SHROUD = "bundle_efe9269e";
 const ORB = "bundle_d07a6888";
 const ORYX = "bundle_a8d24bcb";
+const SHIP = "bundle_6c4aec54";
+const CATACOMB = "bundle_92fe2532";
+const ARENA = "bundle_e57d6be6";
+const OUTER = "bundle_e617722b";
 
 // The patrol prefabs of the first bundle each keep their squads in rows <name>._squad[i] (and a dropship squad <name>._dropship_squad):
 // a class per shape, the instance named for the prefab. Our names for the classes.
@@ -36,7 +40,7 @@ const CLASSES = [
 #
 # es\\${W}\\${W}_gateway.esu
 #
-${comment("The wall gateway prefab as the bundle keeps it (rows <name>.gateway_object and .startup_fx_object). That the object stands from the start of the assault, and that activating it creates the effect and sets the object's device position to 1, is read from the row names; the value is ours (the sibling missions' open). The prefab's device row (gateway_device) is not written, as nothing is sent for one; nor are its two push objects. Our name for the class.")}
+${comment("The wall gateway prefab as the bundle keeps it (rows <name>.gateway_object and .startup_fx_object). That the object stands from the start of the assault, and that activating it creates the effect and sets the object's device position to 1, is read from the row names; the value is ours (the sibling missions' open). The prefab's device row (gateway_device) is not written: one run of the live capture shows it only at 0, never open, so that nobody is shut out. Nor are its two push objects. Our name for the class.")}
 
 object gateway_object
 object startup_fx_object
@@ -47,6 +51,17 @@ def place():
 def activate():
     startup_fx_object.create()
     gateway_object.set_device_position(1)
+`],
+  [`${W}_gate`, `${HDR.trim()}
+#
+# es\\${W}\\${W}_gate.esu
+#
+${comment("The device row of the tower's gateway prefab (row <name>.gateway_device). Our name for the class.")}
+
+device gateway_device
+
+def move(position):
+    gateway_device.set_device_position(position)
 `],
   [`${W}_cutscene`, CUTSCENE_CLASS(W)],
 ];
@@ -79,7 +94,7 @@ export const spec = {
   generic: true, // the gateway's device position must not switch off the squad arming and door stand-ins of every bundle
   binds: { 1: [["gateway_activate_trigger", "gateway_activate_volume"]] },
   extraClasses: CLASSES,
-  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). The patrol bundle (0x4e8d6ed0) is a public-style set of patrol encounters that one run of the live capture serves on the mission host; it is written as that run shows it. The other slice bundles (0xabd45f37, 0x41b37e9c, 0x92fe2532, 0x50e92c05, 0x6c4aec54 and the rest) are not written.`,
+  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). The patrol bundle (0x4e8d6ed0) is a public-style set of patrol encounters that one run of the live capture serves on the mission host; it is written as that run shows it. The other slice bundles (0xabd45f37, 0x41b37e9c, 0x50e92c05 and the rest) are not written. Doors that are device rows (type 22) are sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1.`,
   rootComment: `Regicide (world ${W}; activity 273 and the activities that name the same world). The root starts nothing of its own: it declares the ten phase rows of its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the place of the outro phase (phase_topknot_cri_outro) is inferred; the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its cinematics (but the outro's) and checkpoints are not written.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: breech is slice set 8, wall 152, block 0, tower 136, shroud 128, and orb slice sets 104 and 105, which share one hash). One run of the live capture (Xbox 360, build 51539; label capture) shows the party start in slice 8 (the fixture's) and move 8, 152, 0, 136, 128, 104, 105 (the completion). A phase's region here is the slice its first objective is served in: the walk to the wall in breech (8), the wall assault in wall (152), the walk to the tower in block (0), the tower phases and the walks to the shroud and the orb in tower (136) and the Dead King's two stages and the outro in orb (104). The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
   sliceNote: "# slices: one run of the live capture (Xbox 360, build 51539); test targets, not constants",
@@ -91,8 +106,12 @@ export const spec = {
       comment: `the start, so once the party is ready the activity goes live here. One objective, goto_volume_wall (a volume with its own trigger), active in slice 8 and then in 152: that it is done when the party is in the volume is inferred from the row names. The patrol bundle (${PATROLS}, served on the entry to slice 8) places its squads in the order one run of the live capture shows them change, as the objective starts (ours: which objective they belong to is not observed; they are not waited on). The phase's navigation point is not written.`,
       objectives: ["goto_volume_wall"],
       encs: [PATROLS],
+      handles: [SHIP],
       body: `${READY}
 goto_volume_wall.announce()
+# one run of the live capture creates both of these at position 1 as the party arrives
+${SHIP}.open_stern_door()
+${PATROLS}.open_landing_zone()
 ${PATROLS}.place_patrols()
 sleep_until(goto_volume_wall.reached())
 goto_volume_wall.finish()`,
@@ -105,15 +124,18 @@ goto_volume_wall.finish()`,
       objectives: ["assault_gateway", "enter_gateway"],
       decls: [["trigger_volume", "gateway_activate_volume"], ["player_trigger", "gateway_activate_trigger"]],
       encs: [WALL],
+      handles: [CATACOMB, TOWER],
       body: `assault_gateway.announce()
 ${WALL}.begin_assault()
 sleep_until(${WALL}.assault_cleared())
 assault_gateway.finish()
 enter_gateway.announce()
+${CATACOMB}.open_gate()  # one run of the live capture creates it at 1 as this objective starts
 sleep_until(gateway_activate_trigger.is_triggered() or enter_gateway.reached())  # ours: inferred from the row names
 ${WALL}.activate_gateway()
 sleep_until(enter_gateway.reached())
-enter_gateway.finish()`,
+enter_gateway.finish()
+${TOWER}.rest_lures()  # ours: at 0 before the phase that moves them; the run shows them at 0 before it raises them`,
     },
     {
       name: "phase_topknot_goto_tower",
@@ -122,7 +144,10 @@ enter_gateway.finish()`,
       comment: `the way to the tower. One objective, goto_volume_tower (a volume with its own trigger), active in slice 0 and then in 136: that it is done when the party is in the volume is inferred from the row names. The courtyard's bundle (${COURT}, served on the entry to slice 0) places the six squads that run shows change (the three summoners and the first, second and fourth sentries) as the objective starts (ours). The phase's tower trigger is not written.`,
       objectives: ["goto_volume_tower"],
       encs: [COURT],
+      handles: [TOWER],
       body: `goto_volume_tower.announce()
+# one run of the live capture raises it during this walk, at the door anchor squad; this script places that squad later, so the order comes here (inferred)
+${TOWER}.open_entrance_lure()
 ${COURT}.place_courtyard()
 sleep_until(goto_volume_tower.reached())
 goto_volume_tower.finish()`,
@@ -131,10 +156,13 @@ goto_volume_tower.finish()`,
       name: "phase_topknot_assault_tower",
       region: "tower",
       short: "assault the tower",
-      comment: `the tower. One objective, kill_ai (no trigger of its own), active in slice 136. The tower's bundle (${TOWER}, served on the entry to slice 136) places its door squads in the four steps that run shows them change, each once the one before is dead (ours), and the objective is done once the last is dead (ours: what counts is not observed). The phase's tower trigger and door point are not written.`,
+      comment: `the tower. One objective, kill_ai (no trigger of its own), active in slice 136. The tower's bundle (${TOWER}, served on the entry to slice 136) places its door squads in the order that run shows them change, and the objective is done once the last is dead (ours: what counts is not observed). The phase's tower trigger and door point are not written.`,
       objectives: ["kill_ai"],
       encs: [TOWER],
+      handles: [ARENA],
       body: `kill_ai.announce()
+${TOWER}.open_encounter_lure()  # one run of the live capture shows it as this objective starts
+${ARENA}.open_arena_door()  # one run of the live capture opens it once these are dead; here as the phase starts, so it is never in the way
 ${TOWER}.begin_door()
 sleep_until(${TOWER}.door_cleared())
 kill_ai.finish()`,
@@ -146,12 +174,19 @@ kill_ai.finish()`,
       comment: `the henchmen. Two objectives, pursue_oryx_tower and kill_henchmen (no trigger of its own), both in slice 136. One run of the live capture shows the tower objectives overlap in time; here they run one after the other (ours). The first is announced and done once the Oryx spawn line trigger (oryx_spawn_line_trigger, with its volume; the bundle ${ORYX}) has fired (inferred from the name; trigger firing is never on the wire) after the visage squad is placed (ours). The second is announced in that run but never shown active: it is scripted as reached, labelled so; its squads (the gladiator and ogre, then the arena anchors and minion, in the order that run shows them change) are placed one step at a time, each once the one before is dead (ours). The phase's quarantine monitor and trigger and the look trigger and points are not written.`,
       objectives: ["pursue_oryx_tower", "kill_henchmen"],
       encs: [TOWER, ORYX],
+      handles: [ARENA],
       body: `pursue_oryx_tower.announce()
+${ARENA}.open_arena_door()  # again, for a start at this phase (one run of the live capture shows it as this objective starts)
+${ARENA}.rest_gateway()
 ${TOWER}.place_visage()
-sleep_until(${ORYX}.oryx_line_crossed())
+sleep_until_timeout(${ORYX}.oryx_line_crossed(), 180)  # ours: the waypoint is outside this volume
+# One run of the live capture shuts the arena door again after the visage appears; not written, so that nobody is shut out.
 pursue_oryx_tower.finish()
 kill_henchmen.announce()
 ${TOWER}.begin_henchmen()
+# one run of the live capture opens the tower gateway as the gladiator appears
+${ARENA}.open_gateway()
+# That run shuts it again as the arena anchor appears and after the henchmen; not written, so that nobody is shut out.
 sleep_until(${TOWER}.henchmen_cleared())
 kill_henchmen.finish()`,
     },
@@ -161,7 +196,11 @@ kill_henchmen.finish()`,
       short: "go to the shroud",
       comment: `the way to the shroud. One objective, goto_volume_shroud (a volume with its own trigger), active in slice 136: that it is done when the party is in the volume is inferred from the row names. The phase's teleport trigger and volume, the shroud trigger and the nav point are not written.`,
       objectives: ["goto_volume_shroud"],
-      body: `goto_volume_shroud.announce()
+      handles: [SHROUD, OUTER],
+      body: `# one run of the live capture opens the outer door and raises the bridge during the walk to the orb; here as this walk starts, so that neither can lie before a volume the party must reach
+${OUTER}.open_outer_door()
+${SHROUD}.raise_bridge()
+goto_volume_shroud.announce()
 sleep_until(goto_volume_shroud.reached())
 goto_volume_shroud.finish()`,
     },
@@ -169,10 +208,18 @@ goto_volume_shroud.finish()`,
       name: "phase_topknot_goto_orb",
       region: "tower",
       short: "go to the orb",
-      comment: `the way to the orb. One objective, goto_volume_orb (a volume with its own trigger), active in slice 136 and then in 128: that it is done when the party is in the volume is inferred from the row names. The shroud door's squads (the bundle ${SHROUD}, served on the entry to slice 128, the next slice) are placed once it is done (ours). The phase's bridge kickoff trigger and volume, the flame look trigger, the suppress waypoint volume and the orb flame door are not written.`,
+      comment: `the way to the orb. One objective, goto_volume_orb (a volume with its own trigger), active in slice 136 and then in 128: that it is done when the party is in the volume is inferred from the row names. The shroud door's squads (the bundle ${SHROUD}, served on the entry to slice 128, the next slice) are placed once it is done (ours). The orb flame door, the outer door and the bridge are ordered here. The phase's bridge kickoff trigger and volume, the flame look trigger and the suppress waypoint volume are not written.`,
       objectives: ["goto_volume_orb"],
       encs: [SHROUD],
+      handles: [ORB, OUTER],
+      instances: [["device", "orb_flame_door_device"]], // a row of the phase bundle with no phase prefix
       body: `goto_volume_orb.announce()
+# one run of the live capture opens these two as this objective ends; where its volume lies is not known, so they open as it starts
+orb_flame_door_device.set_device_position(0.1)  # recorded value
+${ORB}.open_inner_door()
+# again, for a start at this phase (that run opens them during this walk, at the shroud door's minions)
+${OUTER}.open_outer_door()
+${SHROUD}.raise_bridge()
 sleep_until(goto_volume_orb.reached())
 goto_volume_orb.finish()
 ${SHROUD}.place_door()`,
@@ -186,6 +233,8 @@ ${SHROUD}.place_door()`,
       encs: [ORB],
       body: `opening_stage.announce()
 ${ORB}.begin_opening()
+${ORB}.open_inner_door()  # again, for a start at this phase
+# One run of the live capture shuts the inner door again as this stage starts; not written, so that nobody is shut out.
 sleep_until(${ORB}.opening_cleared())
 opening_stage.finish()`,
     },
@@ -218,13 +267,17 @@ sleep_until(pf_190_swd.done())`,
     {
       bundle: PATROLS,
       id: 0x4e8d6ed0,
-      header: `The patrols: the bundle 0x4e8d6ed0 (slice set 8; no name found for it), a public-style set of patrol encounters that one run of the live capture serves on the mission host. Written: the prefabs one run of the live capture shows change on the entry to slice 8, in that order (the Cabal power patrols a and then ribs a, the Hive plateau patrol a, the Cabal ribs patrol a with its dropship, the Cabal power patrol b, the Cabal plateau patrol a's squads 0, 2 and 1, then the power ribs patrol a's dropship). Which squads of the Hive plateau patrol changed is not stated: all four are placed (open). Not written: every other prefab of the bundle (the other patrols, the champion encounters, the Taken blight sets, the objectives and monitors, the beacons and screens, the champion summon terminals, the landing zone device): one run of the live capture does not show them change and what places them is not in the rows.`,
+      header: `The patrols: the bundle 0x4e8d6ed0 (slice set 8; no name found for it), a public-style set of patrol encounters that one run of the live capture serves on the mission host. Written: the prefabs one run of the live capture shows change on the entry to slice 8, in that order (the Cabal power patrols a and then ribs a, the Hive plateau patrol a, the Cabal ribs patrol a with its dropship, the Cabal power patrol b, the Cabal plateau patrol a's squads 0, 2 and 1, then the power ribs patrol a's dropship). Which squads of the Hive plateau patrol changed is not stated: all four are placed (open). Not written: every other prefab of the bundle (the other patrols, the champion encounters, the Taken blight sets, the objectives and monitors, the beacons and screens, the champion summon terminals): one run of the live capture does not show them change and what places them is not in the rows.`,
       extraDecls: [
         `${W}_patrol1 sp_pow_ca_ent_a`, `${W}_patrol1_ship sp_pow_ca_ribs_a`, `${W}_patrol4 sp_enc_hi_plateau_a`,
         `${W}_patrol1_ship sp_enc_ca_ribs_a`, `${W}_patrol1 sp_pow_ca_ent_b`, `${W}_patrol3 sp_enc_ca_plateau_a`,
       ],
-      body() {
-        return `def place_patrols():
+      body(e) {
+        e.decl("device", "lz_device");
+        return `def open_landing_zone():
+    lz_device.set_device_position(1)
+
+def place_patrols():
     sp_pow_ca_ent_a.place_squad()
     sp_pow_ca_ribs_a.place_squad()
     sp_enc_hi_plateau_a.place_all()
@@ -240,7 +293,7 @@ sleep_until(pf_190_swd.done())`,
     {
       bundle: WALL,
       id: 0x71a2d9c5,
-      header: `The wall: the bundle 0x71a2d9c5 (slice set 152; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 152, in eight steps in that order (the Cabal minion, the two Hive minions and anchor together; then one Hive minion at a time; then the Taken minion and anchor, the first turret and summoner, the second minion and the second turret). Not written: the second Cabal anchor, the fifth Hive minion, the Taken major, the second anchor and summoner, the blight spawners, the gateway prefab's device row and push objects, the approach triggers and the assault objective: one run of the live capture does not show them change and what places them is not in the rows. The gateway prefab is written although that run does not show it change (ours).`,
+      header: `The wall: the bundle 0x71a2d9c5 (slice set 152; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 152, in that order (the Cabal minion, the Hive minions and anchor; then the Taken minion and anchor, the first turret and summoner, the second minion and the second turret). Not written: the second Cabal anchor, the fifth Hive minion, the Taken major, the second anchor and summoner, the blight spawners, the gateway prefab's device row and push objects, the approach triggers and the assault objective: one run of the live capture does not show them change and what places them is not in the rows. The gateway prefab is written although that run does not show it change (ours).`,
       extraDecls: [`${W}_gateway wall_gateway`],
       body(e) {
         e.bools.push("assault_done = false");
@@ -251,7 +304,7 @@ sleep_until(pf_190_swd.done())`,
 def activate_gateway():
     wall_gateway.activate()
 
-# The squads in the eight steps one run of the live capture shows them change; the placement and the wait between steps are ours, the order is capture.
+# The squads in the order one run of the live capture shows them change; when each is placed follows recordings of the original where they show it (tools/strike-gen/waves.tsv); the waits are ours.
 script sc_assault():
 ${steps(e, WALL_STEPS)}
     assault_done = true
@@ -272,13 +325,25 @@ def assault_cleared():
     {
       bundle: TOWER,
       id: 0x9caeadd0,
-      header: `The tower: the bundle 0x9caeadd0 (slice set 136; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 136, in that order (the first three door minions, then the sixth and seventh, the first door anchor, the fourth and fifth door minions; the visage; the gladiator and the ogre; then the first arena anchor, the first arena minion and the fourth arena anchor). The split into the door steps, the visage and the henchmen steps is ours. Not written: the other door and arena squads, the portal blight, the lure, the immune hop-ons and filters, the performances, the monitors, the triggers and the objectives: one run of the live capture does not show them change and what places them is not in the rows.`,
+      header: `The tower: the bundle 0x9caeadd0 (slice set 136; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 136, in that order (the first three door minions, then the sixth and seventh, the first door anchor, the fourth and fifth door minions; the visage; the gladiator and the ogre; then the first arena anchor, the first arena minion and the fourth arena anchor). The split into the door steps, the visage and the henchmen steps is ours. Not written: the other door and arena squads, the portal blight, the immune hop-ons and filters, the performances, the monitors, the triggers and the objectives: one run of the live capture does not show them change and what places them is not in the rows.`,
       body(e) {
         e.bools.push("door_done = false", "henchmen_done = false");
-        return `def begin_door():
+        e.decl("device", "entrance_lure_device");
+        e.decl("device", "encounter_lure_device");
+        return `def rest_lures():
+    entrance_lure_device.set_device_position(0)
+    encounter_lure_device.set_device_position(0)
+
+def open_entrance_lure():
+    entrance_lure_device.set_device_position(1)
+
+def open_encounter_lure():
+    encounter_lure_device.set_device_position(1)
+
+def begin_door():
     sc_door.wake()
 
-# The door squads in the four steps one run of the live capture shows them change; the placement and the wait between steps are ours, the order is capture.
+# The door squads in the order one run of the live capture shows them change; when each is placed follows recordings of the original where they show it (tools/strike-gen/waves.tsv); the waits are ours.
 script sc_door():
 ${steps(e, DOOR_STEPS)}
     door_done = true
@@ -304,19 +369,33 @@ def henchmen_cleared():
     {
       bundle: SHROUD,
       id: 0xefe9269e,
-      header: `The shroud door: the bundle 0xefe9269e (slice set 128; no name found for it). Written: the three door minions one run of the live capture shows change after the party enters slice 128. Not written: the door defenders, the bridge objects, the Taken effect object, the shroud objective and the triggers: one run of the live capture does not show them change and what places them is not in the rows.`,
+      header: `The shroud door: the bundle 0xefe9269e (slice set 128; no name found for it). Written: the three door minions one run of the live capture shows change after the party enters slice 128. The five bridge objects are ordered as that run orders them. Not written: the door defenders, the Taken effect object, the shroud objective and the triggers: one run of the live capture does not show them change and what places them is not in the rows.`,
       body(e) {
+        e.obj("bridge00", "bridge01", "bridge02", "bridge03", "bridge04");
+        const bridge = [0, 1, 2, 3, 4];
         return `def place_door():
-    ${e.P(...SHROUD_SQUADS)}`;
+    ${e.P(...SHROUD_SQUADS)}
+
+def raise_bridge():
+${bridge.map((i) => `    bridge0${i}.create()`).join("\n")}
+    sc_bridge.wake()
+
+# One after another, about half a second apart, as one run of the live capture has them.
+script sc_bridge():
+${bridge.map((i) => `    bridge0${i}.set_device_position(1)`).join("\n    sleep(0.5)\n")}`;
       },
     },
     {
       bundle: ORB,
       id: 0xd07a6888,
-      header: `The orb: the bundle 0xd07a6888 (slice set 104; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 104, in that order (the first stage's first two minions with two turrets, the Dead King's squad, the first anchor; the second stage's minion and anchor; the third stage's two minions and anchor; three nodes of the fourth stage's first minion). Which turret squads the first stage's turrets are is read from the names (the first two minions'): open. Not written: the other minions, anchors and nodes, the blight spawners, the veil, the Dead King's camouflage and teleport destinations, the intro prefab, the hop-ons and filters, the inner door device, the monitor, the kickoff trigger and the objectives: one run of the live capture does not show them change and what places them is not in the rows.`,
+      header: `The orb: the bundle 0xd07a6888 (slice set 104; no name found for it). Written: the squads one run of the live capture shows change after the party enters slice 104, in that order (the first stage's first two minions with two turrets, the Dead King's squad, the first anchor; the second stage's minion and anchor; the third stage's two minions and anchor; three nodes of the fourth stage's first minion). Which turret squads the first stage's turrets are is read from the names (the first two minions'): open. Not written: the other minions, anchors and nodes, the blight spawners, the veil, the Dead King's camouflage and teleport destinations, the intro prefab, the hop-ons and filters, the monitor, the kickoff trigger and the objectives: one run of the live capture does not show them change and what places them is not in the rows.`,
       body(e) {
         e.bools.push("opening_done = false", "closing_done = false");
-        return `def begin_opening():
+        e.decl("device", "orb_inner_door_device");
+        return `def open_inner_door():
+    orb_inner_door_device.set_device_position(1)
+
+def begin_opening():
     sc_opening.wake()
 
 # The first stage in the order one run of the live capture shows it change; the placement and the wait between steps are ours, the order is capture.
@@ -341,6 +420,53 @@ ${steps(e, CLOSING_STEPS)}
 
 def closing_cleared():
     return closing_done`;
+      },
+    },
+    {
+      bundle: SHIP,
+      id: 0x6c4aec54,
+      header: `The ship's stern door: the bundle 0x6c4aec54 (no name found for it). Written: its one device row, which one run of the live capture creates at position 1 as the party arrives.`,
+      body(e) {
+        e.decl("device", "stern_door_device");
+        return `def open_stern_door():
+    stern_door_device.set_device_position(1)`;
+      },
+    },
+    {
+      bundle: CATACOMB,
+      id: 0x92fe2532,
+      header: `The catacomb gate: the bundle 0x92fe2532 (no name found for it). Written: the catacomb gate device. Not written: the tower door device (that run does not show it ordered).`,
+      body(e) {
+        e.decl("device", "catacomb_gate_device");
+        return `def open_gate():
+    catacomb_gate_device.set_device_position(1)`;
+      },
+    },
+    {
+      bundle: ARENA,
+      id: 0xe57d6be6,
+      header: `The tower arena's doors: the bundle 0xe57d6be6 (no name found for it). Written: the arena door device and the tower gateway prefab's device row. Not written: the cell door and the gateway objects: one run of the live capture does not show them ordered as doors.`,
+      extraDecls: [`${W}_gate tower_gateway`],
+      body(e) {
+        e.decl("device", "tower_arena_door_device");
+        return `def open_arena_door():
+    tower_arena_door_device.set_device_position(1)
+
+def rest_gateway():
+    tower_gateway.move(0)
+
+def open_gateway():
+    tower_gateway.move(1)`;
+      },
+    },
+    {
+      bundle: OUTER,
+      id: 0xe617722b,
+      header: `The outer door of the orb: the bundle 0xe617722b (no name found for it). Written: its door device.`,
+      body(e) {
+        e.decl("device", "orb_outter_door_device");
+        return `def open_outer_door():
+    orb_outter_door_device.set_device_position(1)`;
       },
     },
     {

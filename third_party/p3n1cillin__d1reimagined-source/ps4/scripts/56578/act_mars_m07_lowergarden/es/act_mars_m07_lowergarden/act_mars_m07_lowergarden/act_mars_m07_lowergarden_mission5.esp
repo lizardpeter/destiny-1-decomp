@@ -18,6 +18,7 @@ act_mars_m07_lowergarden_objective_nav sp_objective_glyphs
 act_mars_m07_lowergarden_objective_nav sp_objective_kiosk
 act_mars_m07_lowergarden_goto_nav sp_objective_heart_goto
 encounter_handle enc_lowergarden_m07
+encounter_handle bundle_e44359c7  # recorded sequences
 
 script init(): pass
 
@@ -39,4 +40,13 @@ script main():
     sp_objective_heart_goto.announce()
     sleep_until(sp_objective_heart_goto.reached())
     sleep_until(enc_lowergarden_m07.heart_door_opened())
+    enc_lowergarden_m07.door_control_done()
     sp_objective_heart_goto.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_glyphs.seq_is_done())
+    sleep(0.9)
+    bundle_e44359c7.seq_dialog_lowergarden_glyph_b_scan.cue_start()
+# end of recorded sequences

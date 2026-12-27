@@ -18,6 +18,7 @@ members = [
     "crates/d1-responder",
     "crates/d1-rsat",
     "crates/d1-run",
+    "crates/d1-status",
     "crates/shadnet-proto",
     "crates/shadnet-wire",
     "crates/shadnet-server",

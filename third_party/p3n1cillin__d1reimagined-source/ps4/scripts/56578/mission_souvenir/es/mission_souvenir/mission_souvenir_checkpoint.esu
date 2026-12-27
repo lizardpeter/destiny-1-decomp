@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_souvenir\mission_souvenir_checkpoint.esu
+#
+# A checkpoint as the bundle keeps it (rows checkpoints[i].checkpoint_trigger, .checkpoint_volume
+# and .checkpoint_nav_point). The script arms the trigger (ours); what the original does when it
+# fires, and where a Guardian then comes back, is not written. Our name for the class.
+
+trigger_volume checkpoint_volume
+player_trigger checkpoint_trigger bind(checkpoint_volume)
+
+def arm():
+    checkpoint_trigger.reset()

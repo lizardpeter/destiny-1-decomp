@@ -1,26 +1,70 @@
 # SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# Phase 1, phase_hypogeum: the way to the gate. Once the party is ready the
-# activity goes live; the phase's one objective (pf_objective_gate) ends in its own
-# volume. The Hypogeum's entry squads, the Vex warped in, the bouncers and the
-# sacrifice squads come while the party goes there (ours: the phase has no kill
-# objective of its own, so the fights ride with the walk).
-mars_portal_3_com01_goto_nav pf_objective_gate
-encounter_handle enc_hypogeum_portal3_com01
+# Phase 1, phase_lowergarden. Once the party is ready the activity goes live. Six objectives, in the order of their names: the
+# first (pf_objective_lower) and the gate (pf_objective_lower_gate) with the Vex
+# and the harpies, then the Taken kill, the Taken polyps and the Taken blight
+# bosses, then the way to the upper garden (pf_objective_upper, a trigger with no
+# volume of its own, bound to the phase's location uppergarden). Which squads go
+# with which objective is ours.
+mars_portal_3_com01_objective pf_objective_lower
+mars_portal_3_com01_objective pf_objective_lower_gate
+mars_portal_3_com01_objective pf_objective_lower_taken_kill
+mars_portal_3_com01_objective pf_objective_lower_taken_polyps
+mars_portal_3_com01_objective pf_objective_lower_taken_boss
+mars_portal_3_com01_goto_area_nav pf_objective_upper
+location uppergarden
+encounter_handle enc_lowergarden_portal3_com01
+encounter_handle enc_uppergarden_portal3_com01
+encounter_handle bundle_9c8b7f92  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
-# Ends at its place (ours: inferred from the objective ending in a trigger row and from a tester's
-# run, where the fight beside it was never reported cleared and the phase never ended): the place
-# trigger is armed first and the phase ends on it alone; the encounter keeps running on its own thread.
+def user_import():
+    pf_objective_upper.bind_area(uppergarden)
+
 script main():
+    enc_lowergarden_portal3_com01.make_recorded_1()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
-    pf_objective_gate.announce()
-    enc_hypogeum_portal3_com01.begin_entry()
-    # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
-    sleep_until(pf_objective_gate.reached() or enc_hypogeum_portal3_com01.entry_cleared())
-    pf_objective_gate.finish()
+    pf_objective_lower.announce()
+    enc_lowergarden_portal3_com01.begin_lower()
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_lowergarden_portal3_com01.lower_cleared() or enc_uppergarden_portal3_com01.passed())
+    pf_objective_lower.finish()
+    pf_objective_lower_gate.announce()
+    sleep_until_timeout(enc_lowergarden_portal3_com01.at_gate(), 120)  # open value: ours
+    pf_objective_lower_gate.finish()
+    pf_objective_lower_taken_kill.announce()
+    enc_lowergarden_portal3_com01.open_recorded_1()
+    enc_lowergarden_portal3_com01.begin_taken_kill()
+    sleep_until(enc_lowergarden_portal3_com01.taken_kill_cleared() or enc_uppergarden_portal3_com01.passed())
+    pf_objective_lower_taken_kill.finish()
+    pf_objective_lower_taken_polyps.announce()
+    enc_lowergarden_portal3_com01.begin_taken_polyps()
+    sleep_until(enc_lowergarden_portal3_com01.taken_polyps_cleared() or enc_uppergarden_portal3_com01.passed())
+    pf_objective_lower_taken_polyps.finish()
+    pf_objective_lower_taken_boss.announce()
+    enc_uppergarden_portal3_com01.open_recorded_1()
+    enc_lowergarden_portal3_com01.begin_taken_boss()
+    sleep_until(enc_lowergarden_portal3_com01.taken_boss_cleared())
+    pf_objective_lower_taken_boss.finish()
+    pf_objective_upper.announce()
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_objective_upper.reached() or enc_uppergarden_portal3_com01.entered())
+    pf_objective_upper.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_lower.seq_is_up())
+    sleep(1.2)
+    bundle_9c8b7f92.mss03_010_020_trigger._dialog_sequence.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_objective_lower.seq_is_up())
+    bundle_9c8b7f92.seq_mars_portal3_cue1.cue_start()
+# end of recorded sequences

@@ -5,26 +5,37 @@
 #
 # Phase 2, phase_moonthrone_main: the moon throne. The crews fight from the start and advanced
 # volumes; the teleporter's objects are placed with them. Then the ketch objective, done at its
-# volume once the ships' crews are down, or after 180 s with either still open (stand-in: the
-# teleporter has not been seen to work, issue #952), and the boss, at the ketch volume or after
-# 180 s.
+# volume once the ships' crews are down, or at once when a player is at the ketch (the teleporter
+# stands from the start; issue #952), and the boss, at the ketch volume or after 180 s.
 
 strike_vampire_goto_nav ketch_trigger_volume_objective
 encounter_handle bundle_b4046ff3
+encounter_handle bundle_9f24395b
 trigger_volume tv_to_moonthrone
 player_trigger pt_to_moonthrone bind(tv_to_moonthrone)
+encounter_handle strike_vampire  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_b4046ff3.arm_ketch()
     pt_to_moonthrone.reset()
-    sleep_until(pt_to_moonthrone.is_triggered())
+    sleep_until(pt_to_moonthrone.is_triggered() or bundle_b4046ff3.ketch_reached())
     bundle_b4046ff3.begin_guard()
     ketch_trigger_volume_objective.announce()
-    sleep_until(bundle_b4046ff3.guard_cleared())
-    sleep_until_timeout(ketch_trigger_volume_objective.reached() and bundle_b4046ff3.ships_cleared(), 180)  # open value: ours
+    # the teleporter stands from the start: a party already aboard the ketch is not held by the ground fights (ours)
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_b4046ff3.guard_cleared() or bundle_b4046ff3.ketch_reached() or bundle_9f24395b.passed())
+    sleep_until(ketch_trigger_volume_objective.reached() and bundle_b4046ff3.ships_cleared() or bundle_b4046ff3.ketch_reached() or bundle_b4046ff3.ketch_idle() or bundle_9f24395b.passed())
     ketch_trigger_volume_objective.finish()
     bundle_b4046ff3.begin_boss()
     sleep_until(bundle_b4046ff3.boss_cleared())
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(ketch_trigger_volume_objective.seq_is_done())
+    strike_vampire.mns02_100_70.cue_start()
+# end of recorded sequences

@@ -7,12 +7,13 @@
 # dig site (done at its volume; the first strike squads fight on the way), carry (the dig site's
 # carry prefab, pf_vex_carry_digsite: the party uses its interact object once) and the pad (the
 # pad's counter squads fight and are to be dead). The suicide, hydra and music volumes of the
-# encounter release the waves. The pad's altar, volume and monitor, the pad's action point and the
-# door device are not written.
+# encounter release the waves. The pad's altar, volume and monitor, and the door device are not
+# written.
 
 strike_lobster_goto_nav trigger_volume_dig_site
 strike_lobster_objective carry_objective
 strike_lobster_objective pad_objective
+nav_point ap_pad
 encounter_handle enc_dig_site_lobster
 encounter_handle enc_ruins_lobster
 
@@ -24,14 +25,17 @@ script main():
     trigger_volume_dig_site.announce()
     enc_dig_site_lobster.begin_approach()
     # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
-    sleep_until(trigger_volume_dig_site.reached() or enc_dig_site_lobster.approach_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(trigger_volume_dig_site.reached() or enc_dig_site_lobster.approach_cleared() or enc_ruins_lobster.passed())
     trigger_volume_dig_site.finish()
     carry_objective.announce()
     enc_dig_site_lobster.arm_carry()
-    sleep_until(enc_dig_site_lobster.carry_used())
+    sleep_until(enc_dig_site_lobster.carry_used() or enc_ruins_lobster.passed())
     carry_objective.finish()
     pad_objective.announce()
+    pad_objective._player_objective.nav_point_activate(ap_pad)  # waypoint: by analogy (ours)
     enc_dig_site_lobster.begin_pad()
-    sleep_until(enc_dig_site_lobster.pad_cleared())
+    sleep_until(enc_dig_site_lobster.pad_cleared() or enc_ruins_lobster.passed())
+    pad_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pad_objective.finish()
     sleep_until(enc_dig_site_lobster.approach_cleared() or enc_ruins_lobster.entered())

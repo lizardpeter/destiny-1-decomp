@@ -8,6 +8,7 @@
 
 strike_kingpin_goto_nav pf_obj_goto_boss
 encounter_handle strike_kingpin_reactor
+encounter_handle bundle_0234f6c3  # recorded sequences
 
 script init(): pass
 
@@ -17,7 +18,15 @@ script complete(): pass
 # the fight beside it was never reported cleared and the phase never ended): the place trigger is armed
 # first and the phase ends on it alone; the encounter keeps running on its own thread.
 script main():
+    strike_kingpin_reactor.close_ways()
     pf_obj_goto_boss.announce()
     strike_kingpin_reactor.begin_outer()
     sleep_until(pf_obj_goto_boss.reached())
     pf_obj_goto_boss.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_obj_goto_boss.seq_is_done())
+    bundle_0234f6c3.mns_kng_030_070_seq.cue_start()
+# end of recorded sequences

@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_deltas_com01\patrol_deltas_com01_taken_watch.esu
+#
+# Whether a squad is dead (no row). Ours, as for a VIP mission's target: dead when it is reported down while its area stays loaded, with a
+# kill of the fireteam's within 2 seconds. One whose area streamed out comes back when a member is near again. One that the game never
+# brought in, 30 seconds after the last kill while the others of its group came, is not waited for.
+
+bool dead = false
+int bodies = 0
+int gone = 0  # tenths of a second since it went
+bool shot = false  # a kill of the fireteam's within 2 seconds of that
+bool away = false  # its area streamed out
+
+def begin(sq, count):
+    dead = false
+    bodies = count
+    gone = 0
+    away = false
+    sq.place(count)
+
+def step(sq, calm, met):
+    if dead:
+        pass
+    elif sq.is_away():
+        away = true
+    elif away:
+        begin(sq, bodies)
+    elif not sq.was_reported_alive():
+        if met and calm > 300:
+            dead = true
+    elif sq.is_alive():
+        gone = 0
+    else:
+        gone = gone + 1
+        if gone == 1:
+            shot = false
+        if calm < 20:
+            shot = true
+        if shot and gone > 10:  # down for a second with its area still loaded: it did not stream out
+            dead = true
+        elif gone > 20:
+            sq.place(bodies)
+            gone = 0
+
+def is_dead():
+    return dead

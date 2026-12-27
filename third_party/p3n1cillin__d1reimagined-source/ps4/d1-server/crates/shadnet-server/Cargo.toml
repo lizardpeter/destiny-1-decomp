@@ -20,6 +20,7 @@ shadnet-wire = { path = "../shadnet-wire" }
 anyhow.workspace = true
 clap.workspace = true
 prost.workspace = true
+serde_json.workspace = true
 sha2 = "0.10"                      # MIT OR Apache-2.0  (re-derives the vendored schema's hash)
 tokio.workspace = true
 tracing.workspace = true

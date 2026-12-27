@@ -39,6 +39,18 @@ ps4/fixtures/56578/worlds/*.tsv text eol=lf
 # Not in tester release zips (git archive): lab history, the lab's bots, raw logs and working notes. They stay in the repository.
 lab/history/** export-ignore
 lab/crucible-bots/** export-ignore
+# But the item maker's way into the running game is that one file (lab/item-maker/vehicles.py).
+lab/crucible-bots/bodylab/ -export-ignore
+lab/crucible-bots/bodylab/guest.py -export-ignore
 data/logs/** export-ignore
 notes/** export-ignore
 macos/*.command text eol=lf
+tools/tim/tim.patch -text whitespace=-blank-at-eol,-space-before-tab
+# The emulator's source (GPL-2.0-or-later, emulator/) is not part of the player zips.
+/emulator export-ignore
+emulator/** export-ignore
+.gitmodules export-ignore
+# Built into the releases, not shipped as source.
+tools/script-host/third_party/tiger export-ignore
+# The site hashes its own assets into the pages: the same bytes on every platform.
+website/** text=auto eol=lf

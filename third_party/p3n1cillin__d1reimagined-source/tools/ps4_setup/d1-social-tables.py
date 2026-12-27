@@ -32,6 +32,7 @@ import collections
 import gzip
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,6 +67,36 @@ def write(out, name, header_lines, columns, rows):
         for r in rows:
             f.write('\t'.join(str(x) for x in r) + '\n')
     print(f'{name}: {len(rows)} rows')
+
+
+def weapon_bundles(strings, content, kiosk):
+    """Xur's weapon and ornament bundles: (bundle, weapon, ornament) contents, named by the bundle's own description.
+
+    An exotic with two versions gives the one the Exotic Weapon Blueprints kiosk (client vendor 23) sells: `kiosk`, its contents."""
+    named = collections.defaultdict(list)
+    for h, ci in content.items():
+        s = strings.get(str(h)) or {}
+        if s.get('tierTypeName') == 'Exotic':
+            named[(s.get('itemName') or '').lower(), s.get('itemTypeName') == 'Weapon Ornament'].append(ci)
+    out = []
+    for h, ci in sorted(content.items(), key=lambda kv: kv[1]):
+        m = re.match(r'Grants the exotic weapon (.+?) and the (.+?) Ornament\.', (strings.get(str(h)) or {}).get('itemDescription') or '')
+        if not m:
+            continue
+        weapons, ornaments = named[m[1].lower(), False], named[m[2].lower(), True]
+        if len(weapons) > 1:
+            weapons = [w for w in weapons if w in kiosk]
+        check(len(weapons) == 1 and len(ornaments) == 1, f'bundle {ci} ({m[1]} and {m[2]}) names one weapon and one ornament: {weapons} {ornaments}')
+        out.append((ci, (weapons or [0])[0], (ornaments or [0])[0]))
+    return out
+
+
+def write_bundles(out, strings, content, kiosk):
+    write(out, 'bundles.tsv',
+          ["sources: Bungie's final D1 manifest (DIM's d1-manifest-strings-en.json.gz, local input) (itemDescription, itemName), the client item table,",
+           'ps4/fixtures/56578/vendor/vendor-sales.tsv (which version of an exotic with two).',
+           'A bundle opened from the inventory gives both the weapon and the ornament.'],
+          ['content', 'weapon', 'ornament'], weapon_bundles(strings, content, kiosk))
 
 
 def main():
@@ -197,6 +228,7 @@ def main():
            'vendor: the client vendor row whose sales are what the item can give;',
            'bag: 1 a Mystery Bag opened from the inventory, 0 a group listed inside one.'],
           ['content', 'vendor', 'bag'], packs)
+    write_bundles(a.out, IS, content, set(client_sales[23].values()))
 
     # --- items: what inventory rules need --------------------------------------------------------
     items = []

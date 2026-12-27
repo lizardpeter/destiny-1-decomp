@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Item maker</title>
+<link rel="stylesheet" href="/maker.css">
+</head>
+<body>
+<header>
+  <h1>Item maker</h1>
+  <button id="switch" aria-pressed="false" disabled>Your items in the game: Off</button>
+  <p id="note" role="status"></p>
+  <p id="off-hint" hidden>You can build items now. They count in the game once you switch this on.</p>
+</header>
+<main>
+  <nav aria-label="Your items">
+    <h2>New item</h2>
+    <div class="row"><button id="new-gun">New gun</button><button id="new-armour">New armor</button><button id="new-sparrow">New sparrow</button><button id="new-shader">New shader</button><button id="open-shared">Open shared</button></div>
+    <h2>Instead of your sparrow</h2>
+    <select id="vehicle" aria-label="Instead of your sparrow" disabled><option value="">Your own sparrow</option></select>
+    <p class="hint" id="vehicle-note"></p>
+    <h2>Yours now</h2>
+    <ul id="held"></ul>
+  </nav>
+  <section id="bench" hidden>
+    <div class="title">
+      <img id="base-icon" alt="">
+      <div>
+        <input id="name" maxlength="60" aria-label="Your name for it">
+        <p id="what"></p>
+      </div>
+    </div>
+    <div class="cards">
+      <button class="card" id="pick-look"><small>Look</small><img alt=""><b></b></button>
+      <button class="card" id="pick-colours"><small>Colors</small><img alt=""><b></b></button>
+    </div>
+    <div class="cards" id="parts" hidden></div>
+    <label id="swap-line"><input type="checkbox" id="swap"> Swap the two colors around</label>
+    <div id="perk-box">
+    <h2>Extra perks</h2>
+    <p class="hint">They come on top of the ones the item has. The same perk can be added twice; whether it counts twice is up to the game.</p>
+    <ul id="perks"></ul>
+    <button id="add-perk">Add a perk</button>
+    </div>
+    <div id="stat-box"><h2>Stats</h2><div id="stats"></div></div>
+    <div class="row end">
+      <button id="share">Share</button><button id="reset">Back to the original</button><button id="save" class="main">Save</button>
+    </div>
+  </section>
+  <section id="empty"><p>Pick one of your items on the left, or make a new one.</p></section>
+</main>
+<dialog id="picker">
+  <div class="row"><input id="search" type="search" placeholder="Search" aria-label="Search"><select id="filter" aria-label="Which"></select><button id="close">Close</button></div>
+  <p id="picker-hint" class="hint"></p>
+  <ul id="choices"></ul>
+</dialog>
+<dialog id="text-box">
+  <p id="text-hint" class="hint"></p>
+  <textarea id="text" rows="12" aria-label="Shared item"></textarea>
+  <div class="row end"><button id="text-close">Close</button><button id="text-ok" class="main">Open</button></div>
+</dialog>
+<script src="/maker.js"></script>
+</body>
+</html>

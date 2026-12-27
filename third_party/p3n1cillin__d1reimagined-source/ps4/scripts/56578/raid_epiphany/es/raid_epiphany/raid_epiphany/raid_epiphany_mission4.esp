@@ -3,16 +3,22 @@
 #
 # es\raid_epiphany\raid_epiphany\raid_epiphany_mission4.esp
 #
-# Phase 4, knight_boss_phase: the Warpriest. Retail's hard wipe flag for it is
-# unknown; it is armed here because the fight is a wipe-able boss fight
-# (community (Destinypedia), unverified). The chest and the teleporters the
-# phase row carries open after he falls.
+# Phase 4, knight_boss_phase: the Warpriest. The gate the runes were for opens, and it
+# shuts behind the party once all three plates have been held: whoever is still outside
+# of the arena is brought in by the game. With him dead the teleporters stand ready and
+# the gate is open again.
+#
+# From one run of the original (one run is an example): the order, the devices'
+# positions, the name of the spawn points and the seconds, all open values. No chest
+# stood there in it (rows chest_reward): what the Warpriest leaves came to everybody
+# some seconds later without one, so the rows are left out here.
 
-# our guess: retail's flag is unknown
 @hard_wipe()
 raid_epiphany_objective po_defeat_boss
-raid_epiphany_chest chest_reward
 object o_control_gate
+device d_control_gate
+trigger_volume tv_quarantine_area
+raid_epiphany_gateway gateway
 object o_teleport_source
 static_array<object, 6> o_teleport_destination
 encounter_handle raid_epiphany_knight_boss
@@ -22,12 +28,22 @@ script init(): pass
 script complete(): pass
 
 script main():
+    o_control_gate.create()
+    d_control_gate.set_device_position(1)
     po_defeat_boss.announce()
+    sleep(2)
+    d_control_gate.set_device_position(0)
     raid_epiphany_knight_boss.begin()
-    sleep_until(raid_epiphany_knight_boss.cleared())
-    chest_reward.reveal()
-    o_teleport_source.create()
-    for dest in o_teleport_destination:
-        dest.create()
-    o_control_gate.set_device_position(1)
+    sleep_until(raid_epiphany_knight_boss.is_awake(), 0.25)
+    c_lifetime_script_utilities.get_lifetime_sensor().set_quarantine(64, tv_quarantine_area, "0x95137047")
+    sleep(1)
+    d_control_gate.set_device_position(1)
+    sleep_until(raid_epiphany_knight_boss.cleared(), 0.25)
     po_defeat_boss.finish()
+    c_lifetime_script_utilities.get_lifetime_sensor().clear_quarantine()
+    sleep(3)
+    o_teleport_source.create()
+    for destination in o_teleport_destination:
+        destination.create()
+    gateway.open()
+    d_control_gate.set_device_position(0)

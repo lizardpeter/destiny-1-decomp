@@ -11,11 +11,13 @@
 
 act_moon_m6_reactor_goto_nav sp_objective_goto
 act_moon_m6_reactor_objective sp_objective_kill
+nav_point np_hall
 location uppercitadel
 encounter_handle enc_uppercitadel_m6
 trigger_volume tv_skiff
 player_trigger pt_skiff bind(tv_skiff)
 player_monitor pm_uppercitadel
+encounter_handle bundle_917e8c7e  # recorded sequences
 
 script init(): pass
 
@@ -28,5 +30,21 @@ script main():
     sleep_until(sp_objective_goto.reached())
     sp_objective_goto.finish()
     sp_objective_kill.announce()
+    sp_objective_kill._player_objective.nav_point_activate(np_hall)  # waypoint: the live capture's
     sleep_until(enc_uppercitadel_m6.baron_dead())
+    sp_objective_kill._player_objective.nav_point_clear()  # waypoint: the live capture's
     sp_objective_kill.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_goto.seq_is_up())
+    sleep(1.1)
+    bundle_917e8c7e.seq_dialog_hellmouth_intro.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(sp_objective_kill.seq_is_done())
+    bundle_917e8c7e.seq_dialog_uppercitadel_kill_complete.cue_start()
+    bundle_917e8c7e.seq_dialog_uppercitadel_lowercitadel_transition.cue_start()
+# end of recorded sequences

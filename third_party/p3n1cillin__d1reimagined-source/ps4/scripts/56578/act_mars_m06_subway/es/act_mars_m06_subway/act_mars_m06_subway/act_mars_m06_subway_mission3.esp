@@ -12,6 +12,7 @@
 act_mars_m06_subway_goto_area_nav pf_objective_lobby_goto
 location lobby
 encounter_handle enc_gatehouse_amb1
+encounter_handle enc_subway_m06
 
 script init(): pass
 
@@ -22,5 +23,6 @@ def user_import():
 
 script main():
     pf_objective_lobby_goto.announce()
-    sleep_until(pf_objective_lobby_goto.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_objective_lobby_goto.reached() or enc_subway_m06.entered())
     pf_objective_lobby_goto.finish()

@@ -10,6 +10,7 @@
 # dustoff cinematic (lz_dustoff_cinematic) and the breech trigger are not written.
 
 mission_touchdown_objective eliminate_cabal
+nav_point eliminate_cabal_navpoint
 location breech
 encounter_handle bundle_0c6ea3a4
 
@@ -20,5 +21,7 @@ script complete(): pass
 script main():
     bundle_0c6ea3a4.begin_counterattack()
     eliminate_cabal.announce()
+    eliminate_cabal._player_objective.nav_point_activate(eliminate_cabal_navpoint)  # waypoint: by analogy (ours)
     sleep_until(bundle_0c6ea3a4.assault_cleared())
+    eliminate_cabal._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     eliminate_cabal.finish()

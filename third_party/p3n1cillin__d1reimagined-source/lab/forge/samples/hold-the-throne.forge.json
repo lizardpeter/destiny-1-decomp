@@ -1,0 +1,374 @@
+{
+ "forge": 1,
+ "build": 56578,
+ "id": "hold-the-throne",
+ "kind": "mode",
+ "versus": false,
+ "title": "Hold the Throne",
+ "author": "Forge",
+ "about": "King of the hill in the Vault of Glass. Every second somebody stands on the conflux is a point, every Vex is worth a few more, and at 150 points Atheon comes to see who is sitting in his place. 400 points win it.",
+ "world": "venus_raid_1",
+ "areas": [
+  {
+   "slice": 144,
+   "name": "Vault of Glass"
+  }
+ ],
+ "match": {
+  "score": 400,
+  "minutes": 14,
+  "lives": 8,
+  "end": "lose"
+ },
+ "things": [
+  {
+   "id": "start",
+   "type": "start",
+   "area": 144,
+   "name": "Start",
+   "position": [
+    112,
+    868,
+    -644.804
+   ],
+   "yaw": -30
+  },
+  {
+   "id": "z-throne",
+   "type": "zone",
+   "area": 144,
+   "name": "The conflux",
+   "shape": "cylinder",
+   "size": [
+    13,
+    13,
+    5
+   ],
+   "position": [
+    120,
+    862,
+    -645.187
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "q-past",
+   "type": "squad",
+   "area": 144,
+   "name": "Out of the past",
+   "members": [
+    {
+     "enemy": "0x80ffa0dc:0xf513963c",
+     "name": "Goblin",
+     "weapon": "Slap rifle",
+     "count": 5
+    }
+   ],
+   "position": [
+    100.5,
+    873,
+    -641.261
+   ],
+   "yaw": -30,
+   "spread": 2,
+   "behaviour": "fight",
+   "worth": 2,
+   "ground": [
+    -641.1,
+    -641.261,
+    -641.261,
+    -641.261,
+    -641.261
+   ]
+  },
+  {
+   "id": "q-future",
+   "type": "squad",
+   "area": 144,
+   "name": "Out of the future",
+   "members": [
+    {
+     "enemy": "0x80ffa0dc:0xf513963c",
+     "name": "Goblin",
+     "weapon": "Slap rifle",
+     "count": 5
+    }
+   ],
+   "position": [
+    118,
+    845,
+    -641.217
+   ],
+   "yaw": 80,
+   "spread": 2,
+   "behaviour": "fight",
+   "worth": 2,
+   "ground": [
+    -641.567,
+    -641.567,
+    -641.967,
+    -641.208,
+    -641.217
+   ]
+  },
+  {
+   "id": "q-harpies",
+   "type": "squad",
+   "area": 144,
+   "name": "Harpies",
+   "members": [
+    {
+     "enemy": "0x80ffa2be:-",
+     "name": "Harpy",
+     "count": 5
+    }
+   ],
+   "position": [
+    132,
+    878,
+    -641.625
+   ],
+   "yaw": 220,
+   "spread": 2.5,
+   "behaviour": "fight",
+   "worth": 2,
+   "ground": [
+    -641.963,
+    -641.963,
+    -641.974,
+    -641.6,
+    -641.604
+   ]
+  },
+  {
+   "id": "q-marksmen",
+   "type": "squad",
+   "area": 144,
+   "name": "Marksmen",
+   "members": [
+    {
+     "enemy": "0x80ffa1f4:0x5e8893e0",
+     "name": "Hobgoblin",
+     "weapon": "Line rifle",
+     "count": 3
+    }
+   ],
+   "position": [
+    140,
+    885,
+    -639.452
+   ],
+   "yaw": 225,
+   "spread": 3,
+   "behaviour": "guard",
+   "worth": 4,
+   "ground": [
+    -639.433,
+    -639.452,
+    -639.222
+   ]
+  },
+  {
+   "id": "q-minotaurs",
+   "type": "squad",
+   "area": 144,
+   "name": "Minotaurs",
+   "members": [
+    {
+     "enemy": "0x80ff5810:0x6bd56376",
+     "name": "Minotaur",
+     "weapon": "Torch hammer",
+     "count": 2
+    }
+   ],
+   "position": [
+    104,
+    866,
+    -643.135
+   ],
+   "yaw": 0,
+   "spread": 3,
+   "behaviour": "fight",
+   "worth": 10,
+   "ground": [
+    -643.135,
+    -643.135
+   ]
+  },
+  {
+   "id": "q-atheon",
+   "type": "squad",
+   "area": 144,
+   "name": "Atheon",
+   "members": [
+    {
+     "enemy": "0x80fe6f20:-",
+     "name": "Atheon, Time's Conflux",
+     "count": 1
+    }
+   ],
+   "position": [
+    147.5,
+    893,
+    -637.625
+   ],
+   "yaw": 225,
+   "spread": 3,
+   "behaviour": "fight",
+   "worth": 100,
+   "ground": [
+    -637.625
+   ]
+  }
+ ],
+ "steps": [],
+ "rules": [
+  {
+   "id": "r1",
+   "when": {
+    "event": "inside",
+    "zone": "z-throne"
+   },
+   "again": true,
+   "then": [
+    {
+     "do": "points",
+     "amount": 1
+    }
+   ]
+  },
+  {
+   "id": "r2",
+   "when": {
+    "event": "time",
+    "seconds": 4
+   },
+   "again": false,
+   "then": [
+    {
+     "do": "big",
+     "text": "Hold the conflux"
+    },
+    {
+     "do": "spawn",
+     "squad": "q-past"
+    }
+   ]
+  },
+  {
+   "id": "r3",
+   "when": {
+    "event": "dead",
+    "squad": "q-past"
+   },
+   "again": true,
+   "then": [
+    {
+     "do": "wait",
+     "seconds": 2
+    },
+    {
+     "do": "spawn",
+     "squad": "q-future"
+    }
+   ]
+  },
+  {
+   "id": "r4",
+   "when": {
+    "event": "dead",
+    "squad": "q-future"
+   },
+   "again": true,
+   "then": [
+    {
+     "do": "wait",
+     "seconds": 2
+    },
+    {
+     "do": "spawn",
+     "squad": "q-harpies"
+    }
+   ]
+  },
+  {
+   "id": "r5",
+   "when": {
+    "event": "dead",
+    "squad": "q-harpies"
+   },
+   "again": true,
+   "then": [
+    {
+     "do": "wait",
+     "seconds": 2
+    },
+    {
+     "do": "spawn",
+     "squad": "q-past"
+    }
+   ]
+  },
+  {
+   "id": "r6",
+   "when": {
+    "event": "points",
+    "count": 60
+   },
+   "again": false,
+   "then": [
+    {
+     "do": "say",
+     "who": "Ghost",
+     "text": "They have put marksmen on the stairs.",
+     "seconds": 3
+    },
+    {
+     "do": "spawn",
+     "squad": "q-marksmen"
+    }
+   ]
+  },
+  {
+   "id": "r7",
+   "when": {
+    "event": "points",
+    "count": 150
+   },
+   "again": false,
+   "then": [
+    {
+     "do": "big",
+     "text": "Atheon, Time's Conflux"
+    },
+    {
+     "do": "spawn",
+     "squad": "q-atheon"
+    },
+    {
+     "do": "say",
+     "who": "Ghost",
+     "text": "He is worth a hundred. If you can.",
+     "seconds": 4
+    }
+   ]
+  },
+  {
+   "id": "r8",
+   "when": {
+    "event": "dead",
+    "squad": "q-atheon"
+   },
+   "again": false,
+   "then": [
+    {
+     "do": "say",
+     "who": "Ghost",
+     "text": "You took his chair and his life. Finish it.",
+     "seconds": 4
+    }
+   ]
+  }
+ ],
+ "script": "# Rules say when something happens. A script can do more: this one sends two Minotaurs\n# every 45 seconds, but only while it is going well for you.\nscript heavies():\n    while true:\n        sleep(45)\n        if get_points() > 40:\n            tell(\"Ghost\", \"Minotaurs. Keep the light lit.\")\n            bring_minotaurs()\n            sleep_until(dead_minotaurs())\n"
+}

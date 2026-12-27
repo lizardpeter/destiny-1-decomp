@@ -17,6 +17,8 @@ Mod only. No local paths: every location comes from mod.json and the app."""
 import glob, json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 MOD = os.path.dirname(HERE)
 
 
@@ -25,8 +27,24 @@ def app_dir():
     return os.path.normpath(os.path.join(MOD, cfg.get('d1reimagined_app', '../..')))
 
 
+def run_roots():
+    """Linux and macOS: the folder the start scripts (d1-linux.sh, d1-mac.sh) keep their runs in: from the file the running game writes to, which is in one, else
+    where the scripts have it (D1_DATA)."""
+    import guest
+    if guest.WINDOWS:
+        return []
+    out, log = [], guest.log_path(guest.find())
+    if os.path.basename(log) == 'emulator.log':
+        out.append(os.path.dirname(os.path.dirname(log)))
+    share = os.path.expanduser('~/Library/Application Support') if guest.MAC else os.environ.get('XDG_DATA_HOME') or os.path.expanduser('~/.local/share')
+    data = [os.environ['D1_DATA']] if os.environ.get('D1_DATA') else [os.path.join(share, 'ProjectTiger', 'data'), os.path.join(share, 'D1Reimagined')]
+    return out + [os.path.join(d, 'runs') for d in data]
+
+
 def staging_dirs():
     """Folders the session folders may live under, best first (each a 'staging' root: <root>/<kind>/<run>/)."""
+    if os.path.isdir(os.environ.get('D1_RUN_STAGING') or ''):
+        return [os.environ['D1_RUN_STAGING']]
     out = []
     try:
         sys.path.insert(0, os.path.join(app_dir(), 'tools', 'ps4_setup'))
@@ -34,8 +52,7 @@ def staging_dirs():
         out.append(str(d1paths.staging()))
     except BaseException:  # noqa: BLE001 (d1paths exits when nothing names the folder)
         pass
-    if os.environ.get('D1_RUN_STAGING'):
-        out.append(os.environ['D1_RUN_STAGING'])
+    out += run_roots()
     out.append(os.path.join(app_dir(), 'ps4', 'cfw-staging'))      # the repository's own (lab.run_folder)
     seen, keep = set(), []
     for d_ in out:
@@ -61,7 +78,8 @@ def run_folder():
                 ctl_ = line.split('=', 1)[1].strip()
     except OSError:
         pass
-    return os.path.dirname(env_), ctl_
+    folder = os.path.dirname(env_)
+    return (os.path.dirname(folder) if os.path.basename(folder) == 'profile' else folder), ctl_       # (<run>/profile/server.env on Linux and macOS)
 
 
 _LAUNCH_RE = re.compile(r'the client launched activity hash (0x[0-9a-fA-F]+) = index (\d+)')

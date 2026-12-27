@@ -181,6 +181,8 @@ function declaredMembersProblems(bs, scripts, activity, content, phaseBundle) {
         // an activity flag is on the players, bound by identifier: no row
         if (type === "activity_flag") continue;
         if (type === "c_command_script") continue;
+        // a value (a hash) is no row, and an incident listener is host-side bookkeeping (as in story_batch4.test.mjs)
+        if (type === "string_hash" || /(?:^|\.)_incident_listener$/.test(name)) continue;
         const want = NATIVE_ROW_TYPE[type] ? types[NATIVE_ROW_TYPE[type]] : undefined;
         if (want === undefined) {
           problems.push(`${where}: ${name} has the type ${type}, which has no row type`);

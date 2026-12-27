@@ -12,12 +12,14 @@
 
 quest_radium_goto_nav sp_objective_goto
 encounter_handle bundle_8cde803a
+encounter_handle bundle_bc9a36c7
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_bc9a36c7.open_door()
     sp_objective_goto.announce()
     bundle_8cde803a.begin_ball()
     sleep_until(sp_objective_goto.reached() or bundle_8cde803a.ball_cleared())

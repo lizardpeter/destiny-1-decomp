@@ -10,37 +10,59 @@
 # (goto_mind_a). The order is capture, which puts the goto last where its name reads as first:
 # whether it is a goto into the room or a marker of the end of the phase is open. What each
 # objective asks is our reading of its name; the room-entry volume (pt_dialog_roomentry) is
-# waited on before the fodder; the action points ap_contain_first and ap_contain_second and
-# pt_bubble are not used.
+# waited on before the fodder; the action point ap_contain_second and pt_bubble are not used.
 
 strike_reliquary_goto_nav goto_mind_a
 strike_reliquary_objective generic_objective_contain1
+nav_point ap_contain_first
 strike_reliquary_objective_nav destructible_objective_mind_a
 strike_reliquary_goto_nav goto_carry_mind_a
 trigger_volume tv_dialog_roomentry
 player_trigger pt_dialog_roomentry bind(tv_dialog_roomentry)
 encounter_handle enc_mind_a_reliquary
+encounter_handle enc_crypt_reliquary
+encounter_handle bundle_43d0e587  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    enc_mind_a_reliquary.close_ways()
+    enc_mind_a_reliquary.open_story()
+    enc_mind_a_reliquary.open_ways()
     destructible_objective_mind_a.announce()
+    enc_crypt_reliquary.open_way()
     enc_mind_a_reliquary.begin_blight()
     sleep_until(enc_mind_a_reliquary.blight_cleared())
     destructible_objective_mind_a.finish()
     goto_carry_mind_a.announce()
+    enc_mind_a_reliquary.open_carry()
     enc_mind_a_reliquary.begin_fallen()
     sleep_until(enc_mind_a_reliquary.fallen_cleared())
-    sleep_until(goto_carry_mind_a.reached())
+    sleep_until_timeout(goto_carry_mind_a.reached(), 180)  # ours: the waypoint is outside this volume
     goto_carry_mind_a.finish()
     pt_dialog_roomentry.reset()
     sleep_until(pt_dialog_roomentry.is_triggered())
     generic_objective_contain1.announce()
+    generic_objective_contain1._player_objective.nav_point_activate(ap_contain_first)  # waypoint: by analogy (ours)
+    enc_mind_a_reliquary.open_main()
     enc_mind_a_reliquary.begin_fodder()
     sleep_until(enc_mind_a_reliquary.fodder_cleared())
+    generic_objective_contain1._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     generic_objective_contain1.finish()
     goto_mind_a.announce()
     sleep_until(goto_mind_a.reached())
     goto_mind_a.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(destructible_objective_mind_a.seq_is_done())
+    bundle_43d0e587.cds_rel_020_113.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(goto_carry_mind_a.seq_is_done())
+    bundle_43d0e587.cds_rel_030_10.cue_start()
+# end of recorded sequences

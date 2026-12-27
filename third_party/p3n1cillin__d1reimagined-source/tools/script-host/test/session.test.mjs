@@ -235,3 +235,62 @@ describe("ActivitySession on synthetic scripts", { skip }, () => {
     assert.equal(out[0].type, "error");
   });
 });
+
+// Two players: the host's `bundles` are where any of them is, its `passed` where every one of them has been.
+describe("area_entered() and area_passed()", { skip }, () => {
+  const AREAS = {
+    path: "es/testland/test_areas/test_areas.es",
+    text: `@activity_bundle("test_areas")
+@activity("test_areas")
+@start_slice("test_field")
+squad sq_far
+
+@startup()
+script ss_test_areas():
+    sleep_until(sq_far.area_entered())
+    print("one is there")
+    sleep_until(sq_far.area_passed())
+    print("all have been there")
+`,
+  };
+
+  async function play() {
+    const bs = await loadBullshcript();
+    const scripts = new ScriptSet(bs.api, [...SYNTHETIC_FILES, AREAS]);
+    const out = [];
+    const s = await ActivitySession.create({ activity: "test_areas", bs, emit: (m) => out.push(m), incidents: new IncidentTable(), scripts });
+    const said = [];
+    const send = (msg) => {
+      out.push(...s.handle(msg), ...Array.from({ length: 30 }).flatMap(() => s.handle({ now: s.ticks + 1, type: "tick" })));
+      for (const m of out.splice(0)) {
+        const word = /one is there|all have been there/.exec(m.text ?? "")?.[0];
+        if (word) said.push(word);
+      }
+    };
+    send({ type: "start" });
+    return { send, said, far: s.api.fnv1("test_areas") >>> 0 };
+  }
+
+  it("takes one player for entered and every player for passed", async () => {
+    const { send, said, far } = await play();
+    send({ type: "active_bundles", bundles: [far, 1], passed: [1] }); // one walks on
+    assert.deepEqual(said, ["one is there"]);
+    send({ type: "active_bundles", bundles: [far], passed: [1, far] }); // the other follows
+    assert.deepEqual(said, ["one is there", "all have been there"]);
+  });
+
+  it("takes the newest passed for the whole of it, so one who goes back takes it back", async () => {
+    const { send, said, far } = await play();
+    send({ type: "active_bundles", bundles: [far, 1], passed: [1] });
+    send({ type: "active_bundles", bundles: [1], passed: [1] });
+    send({ type: "active_bundles", bundles: [far, 1], passed: [1] });
+    assert.deepEqual(said, ["one is there"]);
+  });
+
+  it("takes a message without passed as a lone player's", async () => {
+    const { send, said, far } = await play();
+    send({ type: "active_bundles", bundles: [far] });
+    send({ type: "active_bundles", bundles: [far] });
+    assert.deepEqual(said, ["one is there", "all have been there"]);
+  });
+});

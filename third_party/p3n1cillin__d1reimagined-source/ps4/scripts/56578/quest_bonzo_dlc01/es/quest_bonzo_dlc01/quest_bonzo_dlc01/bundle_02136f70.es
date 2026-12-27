@@ -3,29 +3,36 @@
 #
 # es\quest_bonzo_dlc01\quest_bonzo_dlc01\bundle_02136f70.es
 #
-# The grotto: the bundle 0x02136f70 (slice set 120; no name found for it). Written: the squads one
-# run of the live capture shows change after the party enters slice 120, in that order: the knight
-# boss; the hall thrall squad and the shooters; the lake thrall squad; the two boomer squads; and
-# the two triggers with volumes it crosses (pt_intro and pt_grounded), declared and not waited on
-# (what they gate is not observed). Not written: the teleport source and destination points, the
-# wizard spawn object, the 28 cloud trap placements, the grounded hop-on and filter, the kill
-# volumes and the objective: one run of the live capture does not show them change and what places
-# them is not in the rows.
+# The grotto: the bundle 0x02136f70 (slice set 120; no name found for it). The boss's entrance
+# follows the one recording of the original (Xbox 360, build 51539): a player in the middle of the
+# room, where he will stand (pt_intro: its volume is centred on his place), takes the jump away
+# from everyone in the room (ho_grounded, which goes on whoever of_grounded names; kept to the
+# volume tv_grounded is ours), the four teleport points go, three seconds later his spawn effect
+# shows and a second after that he stands; the hall thrall and the shooters come 10.5 s after him
+# and the lake thrall 40 s after those. With him dead the others are taken away and the jump comes
+# back. Ours: a party that stays out of the middle for 180 s meets him all the same. Not written:
+# the two boomer squads (never placed in that recording), the 28 cloud trap placements and the
+# kill volumes.
 
 @activity_bundle(0x02136f70)
-bool grotto_done = false
+bool boss_up = false
 bool fight_done = false
 trigger_volume tv_intro
 player_trigger pt_intro bind(tv_intro)
 trigger_volume tv_grounded
 player_trigger pt_grounded bind(tv_grounded)
+object grotto_tp_source
+object grotto_tp_dest01
+object grotto_tp_dest02
+object grotto_tp_dest03
+object o_wizard_spawn
+hop_on ho_grounded
+object_filter of_grounded
 squad sq_knight_boss
+objective obj_bonzo
 squad sq_hall_thrall
 squad sq_shooters
 squad sq_lake_thrall
-squad sq_boomer1
-squad sq_boomer2
-objective obj_bonzo
 quest_bonzo_dlc01_squadwait cw_0
 
 def arm_squad(sq):
@@ -107,21 +114,47 @@ def begin_grotto():
     sc_grotto.wake()
 
 script sc_grotto():
+    pt_intro.reset()
+    for point in [grotto_tp_source, grotto_tp_dest01, grotto_tp_dest02, grotto_tp_dest03]:
+        point.create()
+    pt_grounded.reset()
+    sleep_until_timeout(pt_grounded.is_triggered() or pt_intro.is_triggered(), 180)  # open value: ours
+    sleep_until_timeout(pt_intro.is_triggered(), 180)  # open value: ours
+    of_grounded.clear()
+    of_grounded.add_all_players()
+    of_grounded.keep_in(tv_grounded)  # ours: only who is in the room, so that nobody outside loses the jump the way in may need
+    ho_grounded.set_filter(of_grounded)
+    for point in [grotto_tp_source, grotto_tp_dest01, grotto_tp_dest02, grotto_tp_dest03]:
+        point.delete_object()
+    sleep(3)  # one recording
+    o_wizard_spawn.snap_device_position(0.1)
+    o_wizard_spawn.create()
+    sc_spawn_effect.wake()
+    sleep(1)  # one recording
     place_squads([sq_knight_boss], [])
-    place_squads([sq_hall_thrall, sq_shooters], [])
-    place_squads([sq_lake_thrall], [])
-    place_squads([sq_boomer1, sq_boomer2], [])
-    grotto_done = true
-
-def grotto_cleared():
-    return grotto_done
+    boss_up = true
+    sleep_until_timeout(fight_done, 10.5)  # one recording
+    if not fight_done:
+        place_squads([sq_hall_thrall, sq_shooters], [])
+    sleep_until_timeout(fight_done, 40)  # one recording
+    if not fight_done:
+        place_squads([sq_lake_thrall], [])
 
 def begin_fight():
     sc_fight.wake()
 
 script sc_fight():
+    sleep_until(boss_up)
     sleep_until(squads_dead([sq_knight_boss], []))
     fight_done = true
+    for sq in [sq_hall_thrall, sq_shooters, sq_lake_thrall]:
+        sq.remove()
+    of_grounded.clear()
+    ho_grounded.clear_filter()
 
 def fight_cleared():
     return fight_done
+
+script sc_spawn_effect():
+    sleep(16.4)  # one recording
+    o_wizard_spawn.set_device_position(1)

@@ -92,6 +92,7 @@ fi
 # `test-together` is the Test servers' own such set (store D1H_STORE_ROOT/test-together): the same path, except that the
 # together-*.on flags are not about it and a player with no Guardian of their own always makes one.
 together=0; testset=0
+CHAT_ARGS=()
 [[ $D1R_SESSION == test-together ]] && testset=1
 [[ $D1R_SESSION == together || $testset == 1 ]] && { together=1; D1R_SESSION=orbit; }
 # The reverse: an orbit set whose player has no Guardian that finished A Guardian Rises (no store yet, no character, or
@@ -192,7 +193,7 @@ fi
 #   pick-arm.off            see "armed from sign-in" below
 #   pick-orbit.on           a pick by a Guardian who has finished A Guardian Rises starts in orbit instead (above)
 #   new-guardian-orbit.on   an orbit set of a saved Guardian can make a new one, and plain mission1 starts there (above)
-#   mission-gear.on         a store-off pick's shared Guardian wears a full set (below)
+#   mission-gear.off        a store-off pick's shared Guardian wears the tutorial gear only, not a full set (below)
 #   together-new.on         the shared set makes a new Guardian for a player who has none, who plays A Guardian Rises first (#1255)
 # No flag, no store: a tester then plays the fixture Guardian.
 storemode=
@@ -291,6 +292,11 @@ if [[ -n $storemode ]]; then
     log "store: current activity put back to 164 (one-time, the Director needs it)"
   fi
 fi
+# #966: combat Light comes from the gear, so the shared Guardian's is served at Light 385 (the number it already shows).
+if [[ ${pickstoreoff:-} == 1 ]]; then
+  echo D1_SHARED_GEAR_LIGHT=385 > "$RUN/shared-gear.env"
+  merge_env "$RUN/shared-gear.env"
+fi
 # A store-off pick serves a new character with no weapons. Arm it from sign-in with the F53 path: the grant's own tutorial
 # profile (-th) and the Khvostov grant served at sign-in. The activity overlay unsets D1_LOOT_GRANT, so it is put back
 # here. The flag pick-arm.off reverts to the plain -t profile (if -th stops the launch).
@@ -304,10 +310,6 @@ if [[ ${pickstoreoff:-} == 1 ]] && ! d1h_flag pick-arm.off; then
     "D1_ROSTER_DIR=$FX/characters/roster-def1200-helm-saint14" > "$RUN/pick-arm.env"
   merge_env "$RUN/pick-arm.env"
   log "pick $D1R_ACTIVITY: armed from sign-in (profile-tutorial-th + Khvostov grant 0x827dbaf0 at sign-in + after-pickup roster)"
-  # #966 mission-gear.on (dev keys: mission-gear-lab.on): the shared Guardian wears a full set (special, heavy, artifact besides the Khvostov, armour, class
-  # item and Ghost), at the tutorial fixtures' Light (385; the set itself sums to 207, too weak for late missions). The same
-  # tutorial progress flags, so the client still auto-launches 164 (tools/ps4_setup/d1-mission-gear.py builds the fixtures).
-  # A release without them keeps the tutorial Guardian.
   # Per-tester pick extras (an ability stopgap): lines in <flags>/pick-arm-extra.env are added to pick-arm.env for testers
   # listed (one id per line) in <flags>/pick-arm-extra.testers. Empty or absent: nothing.
   if [[ -s $D1H_FLAGS_DIR/pick-arm-extra.env && -s $D1H_FLAGS_DIR/pick-arm-extra.testers ]] \
@@ -316,7 +318,11 @@ if [[ ${pickstoreoff:-} == 1 ]] && ! d1h_flag pick-arm.off; then
     merge_env "$RUN/pick-arm-extra.env"
     log "pick $D1R_ACTIVITY: pick extras for $D1R_TESTER ($(cut -d= -f1 "$RUN/pick-arm-extra.env" | paste -sd,))"
   fi
-  if d1h_flag_lab mission-gear; then
+  # #966: the shared Guardian wears a full set (special, heavy, artifact besides the Khvostov, armour, class item and
+  # Ghost), so every Light slot is filled. The same tutorial progress flags, so the client still auto-launches 164
+  # (tools/ps4_setup/d1-mission-gear.py builds the fixtures). mission-gear.off, or a release without them, keeps the
+  # tutorial gear.
+  if ! d1h_flag mission-gear.off; then
     if [[ -f $FX/characters/grants/profile-mission-gear-th.bin && -d $FX/characters/inventory-mission-gear && -d $FX/characters/roster-mission-gear ]]; then
       printf '%s\n' "D1_PROFILE_FILE=$FX/characters/grants/profile-mission-gear-th.bin" \
         "D1_LOOT_GRANT=0x827dbaf0=0xd100000000000401:$FX/characters/grants/khvostov-3598.bin|$FX/characters/grants/profile-mission-gear-th.bin" \
@@ -326,7 +332,7 @@ if [[ ${pickstoreoff:-} == 1 ]] && ! d1h_flag pick-arm.off; then
       merge_env "$RUN/mission-gear.env"
       log "pick $D1R_ACTIVITY: mission gear (full set)"
     else
-      log "pick $D1R_ACTIVITY: mission-gear.on is set but this release has no mission-gear fixtures; tutorial Guardian"
+      log "pick $D1R_ACTIVITY: this release has no mission-gear fixtures; tutorial Guardian"
     fi
   fi
 fi
@@ -346,6 +352,17 @@ if [[ $together == 1 ]]; then
   # together-fresh.on: Our servers keep their own Guardians, so a new player starts with a new Guardian here instead of
   # a copy of the one their key's own store has (that one is the Test server's, with its test gear).
   if [[ $testset == 0 ]] && d1h_flag together-fresh.on; then printf '%s\n' "D1_STORE_IMPORT=" >> "$RUN/together.env"; fi
+  # chat.on, chat-test.on: the chat mod's server side, in both shared sets or the Test servers' alone. ShadNet takes the relay's vouched connections on 31317 (the
+  # relay opens no such port for a client) and passes mod messages to the responder on 31318. What it keeps is under the
+  # store root (a set may write there, not under D1H_PRIVATE); the hub folder is how the two sets reach each other.
+  if d1h_chat_on "$testset"; then
+    chat=$D1H_STORE_ROOT/.chat
+    [[ $DRY == 1 ]] || (umask 077; mkdir -p "$chat/hub" "$chat/reports") || log "chat: cannot make $chat"
+    printf '%s\n' D1_CHAT=1 D1_CHAT_VOUCHED=1 "D1_CHAT_BIND=$D1R_LOOP_ADDR:31318" "D1_CHAT_ROLES=$D1H_PRIVATE/chat-roles.tsv" \
+      "D1_CHAT_STATE=$chat/state-$(basename "$D1R_STORE_DIR").json" "D1_CHAT_REPORTS=$chat/reports" "D1_CHAT_HUB=$chat/hub" \
+      "D1_CHAT_SEAT_BIND=$D1R_LOOP_ADDR:31319" "D1_CHAT_SECRET_FILE=$D1H_ENV_DIR/$slot.seat" >> "$RUN/together.env"
+    CHAT_ARGS=(--seat-bind "$D1R_LOOP_ADDR:31317" --mod-forward "$D1R_LOOP_ADDR:31318" --seat-secret-file "$D1H_ENV_DIR/$slot.seat")
+  fi
   merge_env "$RUN/together.env"
   name=together; [[ $testset == 1 ]] && name=test-together
   log "$name: the shared set, store=$D1R_STORE_DIR"
@@ -434,7 +451,7 @@ fi
 if [[ $DRY == 1 ]]; then
   echo "d1-set-run: dry run: slot $slot tester=$D1R_TESTER session=$D1R_SESSION activity=${D1R_ACTIVITY:--}; environment in $LOGS/server-environment.txt, decisions in $LOGS/set.log"
   [[ ${D1_ACTIVITY_HOST:-0} == 1 ]] && echo "would start: ${AH_DUMP[*]} $AH_BIN serve --bind $D1R_LAB_ADDR:4110 ${AH_ARGS[*]}"
-  echo "would start: $CUR/bin/shadnet-server --bind $D1R_LOOP_ADDR:31313"
+  echo "would start: $CUR/bin/shadnet-server --bind $D1R_LOOP_ADDR:31313 ${CHAT_ARGS[*]}"
   echo "would start: $RESP_BIN --bind $D1R_LAB_ADDR --cert $RUN/tls.crt --key $RUN/tls.key"
   echo "would start: $RESP_BIN --bind $D1R_LOOP_ADDR (without the primary-only knobs)"
   [[ ${#ITEMS_CMD[@]} -gt 0 ]] && echo "would start: item-manager: $(printf '%q ' "${ITEMS_CMD[@]}")"
@@ -469,7 +486,7 @@ log "identity: npid=${D1R_NPID:-D1Guardian (default)} store_player=$(grep -s -o 
 # answers the friends and session pages too (the loopback responder has no players).
 SHADNET_ARGS=("${NPID_ARGS[@]}"); WEBAPI=()
 if [[ $together == 1 ]]; then
-  SHADNET_ARGS=(--identity-mode per-client --push-bind "$D1R_LOOP_ADDR:31316"); WEBAPI=(--webapi-bind "$D1R_LOOP_ADDR:31315")
+  SHADNET_ARGS=(--identity-mode per-client --push-bind "$D1R_LOOP_ADDR:31316" "${CHAT_ARGS[@]}"); WEBAPI=(--webapi-bind "$D1R_LOOP_ADDR:31315")
 fi
 start shadnet "$CUR/bin/shadnet-server" --bind "$D1R_LOOP_ADDR:31313" "${SHADNET_ARGS[@]}"
 [[ $RESP_BIN != "$CUR/bin/d1-responder" ]] && log "responder: dev build $RESP_BIN"

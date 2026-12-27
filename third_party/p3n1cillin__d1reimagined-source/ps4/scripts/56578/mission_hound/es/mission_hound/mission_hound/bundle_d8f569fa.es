@@ -67,6 +67,79 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_hound: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending():
+            if idle_after([hound_bluff_ext_vandal_2_squad, hound_bluff_ext_shank_1_squad, hound_bluff_ext_shank_3_squad, hound_bluff_ext_shank_3_squad_2, hound_bluff_ext_vandal_3_squad], []) > 0:
+                cw_0.give_up("hound_bluff_ext_vandal_2_squad", hound_bluff_ext_vandal_2_squad, true)
+                cw_1.give_up("hound_bluff_ext_shank_1_squad", hound_bluff_ext_shank_1_squad, true)
+                cw_2.give_up("hound_bluff_ext_shank_3_squad", hound_bluff_ext_shank_3_squad, true)
+                cw_3.give_up("hound_bluff_ext_shank_3_squad_2", hound_bluff_ext_shank_3_squad_2, true)
+                cw_4.give_up("hound_bluff_ext_vandal_3_squad", hound_bluff_ext_vandal_3_squad, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == hound_bluff_ext_vandal_2_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == hound_bluff_ext_shank_1_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == hound_bluff_ext_shank_3_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == hound_bluff_ext_shank_3_squad_2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == hound_bluff_ext_vandal_3_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == hound_bluff_ext_vandal_2_squad:
+        return cw_0.still_for()
+    if sq == hound_bluff_ext_shank_1_squad:
+        return cw_1.still_for()
+    if sq == hound_bluff_ext_shank_3_squad:
+        return cw_2.still_for()
+    if sq == hound_bluff_ext_shank_3_squad_2:
+        return cw_3.still_for()
+    if sq == hound_bluff_ext_vandal_3_squad:
+        return cw_4.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -126,3 +199,11 @@ script sc_bluff():
 
 def bluff_cleared():
     return bluff_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return hound_bluff_ext_vandal_2_squad.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return hound_bluff_ext_vandal_2_squad.area_passed()

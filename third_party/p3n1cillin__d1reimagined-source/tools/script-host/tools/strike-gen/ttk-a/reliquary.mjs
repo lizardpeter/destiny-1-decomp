@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 import { loadWorld, Bundle, L } from "./lib.mjs";
-import { esus, root, mission, encounter } from "./common.mjs";
+import { esus, root, mission, encounter, deviceOrders } from "./common.mjs";
 const W = "strike_reliquary";
 const world = loadWorld(W);
 esus(W);
@@ -16,7 +16,8 @@ const LIVE = `    sleep_until(c_player_script_utilities.all_players_are_ready())
   const w3 = B.sq("sq_warsat_wave3(_.*)?", "sq_warsat_skiff");
   B.one("o_pod_door");
   B.one("pt_door_entry");
-  encounter(W, "enc_hive_shore_reliquary", "0x3E36929D", `The Hive shore: the encounter of warsat_hiveshore and goto_hiveshore, in the bundle whose group id is 0x3e36929d (slice set 120, region hive_shore; its name was not found, so the file name is ours and the bundle is written as its hash). The war satellite's three waves (the squads named sq_warsat_wave1 to 3 with their anchors, two cutters and a skiff), and the pod door (o_pod_door, with the volume pt_door_entry) the party opens to leave. The bundle holds a Taken and a Fallen variant of each wave (sq_taken_warsat_*, sq_fallen_warsat_*) and a private countdown prefab: only the unprefixed squads are placed, which of the three the strike plays is open. Authored from the row names; the order inside a wave is ours. Not written: the countdown prefab (its sequences, its monitor and its cover objects), the blight prefabs, the Taken mines, the ammo crates and the fx object.`,
+  for (const d of ["device_hive_shore_door", "device_door_rumble"]) B.one(d);
+  encounter(W, "enc_hive_shore_reliquary", "0x3E36929D", `The Hive shore: the encounter of warsat_hiveshore and goto_hiveshore, in the bundle whose group id is 0x3e36929d (slice set 120, region hive_shore; its name was not found, so the file name is ours and the bundle is written as its hash). The war satellite's three waves (the squads named sq_warsat_wave1 to 3 with their anchors, two cutters and a skiff), and the pod door (o_pod_door, with the volume pt_door_entry) the party opens to leave. The bundle holds a Taken and a Fallen variant of each wave (sq_taken_warsat_*, sq_fallen_warsat_*) and a private countdown prefab: only the unprefixed squads are placed, which of the three the strike plays is open. Authored from the row names; the order inside a wave is ours. Not written: the countdown prefab (its sequences, its monitor and its cover objects), the blight prefabs, the Taken mines, the ammo crates and the fx object. The Hive shore door and its rumble are device rows, ordered at the moments one run of the live capture has them: the door open on the way to the Hive shore, the rumble on as the pod door objective is shown and off about two seconds later (inferred: nothing the capture shows ends it). One run of the live capture lowers the door to 0.45 as the rumble starts; not written, so that nobody is shut out.`,
     B.decls().replace(/^/, "bool warsat_done = false\n") + "interactable _pod_use\n", `
 def user_import():
     _pod_use.import_only_bind(o_pod_door)
@@ -44,7 +45,12 @@ def arm_door():
 
 def door_used():
     return _pod_use.is_active()
-`);
+
+${deviceOrders({
+  open_shore_door: [["device_hive_shore_door", 1]],
+  start_rumble: [["device_door_rumble", 1]],
+  stop_rumble: [["device_door_rumble", 0]],
+})}`);
 }
 { // mind a
   const B = new Bundle(world, 0x31978f1d);
@@ -54,7 +60,19 @@ def door_used():
   const arcs = B.sq("sq_mind_a_arc_hall(_[12345])?");
   const fallen = B.sq("sq_mind_a_fallen.*");
   B.one("pt_sq_mind_a_fodder");
-  encounter(W, "enc_mind_a_reliquary", "0x31978F1D", `Mind A: the encounter of access_minda, in the bundle whose group id is 0x31978f1d (slice set 128, region mind_a; its name was not found, so the file name is ours). The fodder squads at the room's volume, the vent and hallway shanks, the blight squads and the arc hall, then the Fallen. The Taken fodder squads (names with taken) are not placed. Authored from the row names (objective_reliquary_mind_a is the bundle's one objective); the order of the squads is ours. Not written: the shank spawn machines, the arc fences and arc hallway objects, the carried object and its receptacles (specops_carry_seraph), the destructible placement, the blight and polyp prefabs, the Taken mines and the ammo crates.`,
+  const full = (names) => names.map((n) => `device_mind_a_${n}`);
+  const [story, lightning] = full(["story_door", "arc_lightning_1"]);
+  const ways = full(["jeffriestubes_door", "exit_1", "exit_2"]);
+  const carry = [
+    ...full(["strikeroom_uppertubes_rear", "strikeroom_uppertubes", "strikeroom_specialtube_upper"]).map((d) => [d, 0.87]),
+    ...full(["strikeroom_lowertubes_rear", "strikeroom_lowertubes"]).map((d) => [d, 0.65]),
+    ...full(["strikeroom_specialtube"]).map((d) => [d, 0.4]),
+    ...full(["strikeroom_cores_rear", "strikeroom_cores"]).map((d) => [d, 1]),
+  ];
+  const main = [1, 2, 3].flatMap((i) => [[`device_mind_a_mainroom_lowertubes_${i}`, 0.65], [`device_mind_a_mainroom_uppertubes_${i}`, 1], [`device_mind_a_mainroom_cores_${i}`, 1]]);
+  const closed = [lightning, ...carry.map(([d]) => d), ...main.map(([d]) => d)];
+  for (const d of [story, ...ways, ...closed]) B.one(d);
+  encounter(W, "enc_mind_a_reliquary", "0x31978F1D", `Mind A: the encounter of access_minda, in the bundle whose group id is 0x31978f1d (slice set 128, region mind_a; its name was not found, so the file name is ours). The fodder squads at the room's volume, the vent and hallway shanks, the blight squads and the arc hall, then the Fallen. The Taken fodder squads (names with taken) are not placed. Authored from the row names (objective_reliquary_mind_a is the bundle's one objective); the order of the squads is ours. Not written: the shank spawn machines, the arc fences and arc hallway objects, the carried object and its receptacles (specops_carry_seraph), the destructible placement, the blight and polyp prefabs, the Taken mines and the ammo crates. The doors, tubes and cores of the room are device rows, ordered at the moments one run of the live capture has them: the story door open on the way to Mind A, the two exits and the service tube door open as the Mind A phase starts (the capture has them at the carry objective, which our script only reaches after a fight), the strike room's tubes and cores as the carry objective is shown, the arc lightning and the main room's tubes and cores as the containing objective is shown (inferred: the capture has the main room\'s a few seconds apart during that fight). One run of the live capture raises the grenade blocker during the phase; not written, so that nobody is shut out. The strike door, the elevator, the entry door and the special core are not ordered (the capture does not show them).`,
     B.decls().replace(/^/, "bool fodder_done = false\nbool blight_done = false\nbool fallen_done = false\n"), `
 def begin_fodder():
     sc_fodder.wake()
@@ -88,7 +106,14 @@ script sc_fallen():
 
 def fallen_cleared():
     return fallen_done
-`);
+
+${deviceOrders({
+  open_story: [[story, 1]],
+  close_ways: closed.map((d) => [d, 0]),
+  open_ways: ways.map((d) => [d, 1]),
+  open_carry: carry,
+  open_main: [[lightning, 1], ...main],
+})}`);
 }
 { // crypt
   const B = new Bundle(world, 0xd420fc29);
@@ -99,7 +124,11 @@ def fallen_cleared():
   const anchor = B.sq("test_squad_anchor");
   const ultra = B.pick(2, "test_squad_anchor__ultra")[0];
   const variable = B.sq("sq_fallen_variable(_1|_2|_2a)?");
-  encounter(W, "enc_crypt_reliquary", "0xD420FC29", `The crypt: the encounter of fodder_crypt and kill_crypt, in the bundle whose group id is 0xd420fc29 (slice set 40, region crypt; its name was not found, so the file name is ours). Three stages of Fallen fodder (minigunners, exploders, snipers), the two servitors of the intro, and the boss fight: the Fallen variable squads, then the anchor squad with its ultra (the row is named test_squad_anchor in the content; that it is the boss is our reading and stays open: it has the only ultra of the bundle). The Taken variable squads (names with taken) are not placed. Authored from the row names; the order of the squads is ours. Not written: the shank spawn machines, the covers, shank doors, capacitors and arcs, the slide and freeze hop-ons, the boss arena monitor, the blight prefab and the Taken mines.`,
+  const lights = (side, parts) => parts.map((p) => `device_crypt_lights_arena${side}_${p}`);
+  const right = lights("right", ["floor", "stairs", "ceiling", "hall"]);
+  const left = lights("left", ["floor", "stairs", "ceiling", "pillar", "pillar_1"]);
+  for (const d of ["device_crypt_transition_door", ...right, ...left]) B.one(d);
+  encounter(W, "enc_crypt_reliquary", "0xD420FC29", `The crypt: the encounter of fodder_crypt and kill_crypt, in the bundle whose group id is 0xd420fc29 (slice set 40, region crypt; its name was not found, so the file name is ours). Three stages of Fallen fodder (minigunners, exploders, snipers), the two servitors of the intro, and the boss fight: the Fallen variable squads, then the anchor squad with its ultra (the row is named test_squad_anchor in the content; that it is the boss is our reading and stays open: it has the only ultra of the bundle). The Taken variable squads (names with taken) are not placed. Authored from the row names; the order of the squads is ours. Not written: the shank spawn machines, the covers, shank doors, capacitors and arcs, the slide and freeze hop-ons, the boss arena monitor, the blight prefab and the Taken mines. The transition door and the arena\'s lights are device rows: one run of the live capture creates the door and the right side\'s lights at 1 while the party is still in Mind A, turns the right side off and the left on during the boss fight (that this is as the anchor squad comes is inferred) and all off at its end. The later light changes and the two arena pillars of that run follow the boss\'s own progress and are not ordered; nor are the shank doors (object rows), which it moves with the arena\'s arc objects.`,
     B.decls().replace(/^/, "bool fodder_done = false\nbool intro_done = false\nbool boss_done = false\nobject o_crypt_entrance_door\n"), `
 def begin_fodder():
     # the way into the crypt: stand-in, opened as the phase that walks in starts and never shut
@@ -131,13 +160,19 @@ def begin_boss():
 
 script sc_boss():
     fight(${L(variable)})
+    switch_lights()
     place_group(${L(anchor)})
     wait_fall(${ultra})
     boss_done = true
 
 def boss_dead():
     return boss_done
-`, { waitFall: true });
+
+${deviceOrders({
+  open_way: [["device_crypt_transition_door", 1], ...right.map((d) => [d, 1]), ...left.map((d) => [d, 0])],
+  switch_lights: [...right.map((d) => [d, 0]), ...left.map((d) => [d, 1])],
+  lights_out: [...right, ...left].map((d) => [d, 0]),
+})}`, { waitFall: true });
 }
 
 const phases = [
@@ -158,12 +193,14 @@ root(W, {
 mission(W, 1, 7, phases[0][0], "through the Dry Sea. Once the party is ready the activity goes live. The phase plays in the dry sea, slice set 88, where the party starts (capture, Xbox 360, build 51539). The first objective ends in its volume; the second (the bubble to the Hive shore) has no volume row and is bound to the phase's location row (hive_shore).",
   `strike_reliquary_goto goto_drysea
 strike_reliquary_goto_area trigger_bubble_objective_hive_shore
-location hive_shore`, `
+location hive_shore
+encounter_handle enc_hive_shore_reliquary`, `
 script main():
 ${LIVE}    goto_drysea.announce()
     sleep_until(goto_drysea.reached())
     goto_drysea.finish()
     trigger_bubble_objective_hive_shore.announce()
+    enc_hive_shore_reliquary.open_shore_door()
     sleep_until(trigger_bubble_objective_hive_shore.reached())
     trigger_bubble_objective_hive_shore.finish()
 `, `
@@ -183,40 +220,53 @@ mission(W, 3, 7, phases[2][0], "leave the Hive shore. The first objective is an 
   `strike_reliquary_objective interactable_objective_hive_shore
 strike_reliquary_goto_area trigger_bubble_objective_mind_a
 location mind_a
-encounter_handle enc_hive_shore_reliquary`, `
+encounter_handle enc_hive_shore_reliquary
+encounter_handle enc_mind_a_reliquary`, `
 script main():
     interactable_objective_hive_shore.announce()
+    enc_hive_shore_reliquary.open_shore_door()
+    enc_hive_shore_reliquary.start_rumble()
+    sleep(2)  # the capture ends the rumble about 2.5 s after it starts
+    enc_hive_shore_reliquary.stop_rumble()
     enc_hive_shore_reliquary.wait_door()
     enc_hive_shore_reliquary.arm_door()
     sleep_until(enc_hive_shore_reliquary.door_used())
     interactable_objective_hive_shore.finish()
     trigger_bubble_objective_mind_a.announce()
+    enc_mind_a_reliquary.open_story()
     sleep_until(trigger_bubble_objective_mind_a.reached())
     trigger_bubble_objective_mind_a.finish()
 `, `
 def user_import():
     trigger_bubble_objective_mind_a.bind_area(mind_a)
 `);
-mission(W, 4, 7, phases[3][0], "Mind A. Four objectives in the order the capture shows them going active (Xbox 360, build 51539): the destructible (blight squads; its object row is an encounter binding and is not used), the carry to the exit (which ends in its volume), the containing of the fodder (generic_objective_contain1) and last a goto into the place (goto_mind_a). The order is capture, which puts the goto last where its name reads as first: whether it is a goto into the room or a marker of the end of the phase is open. What each objective asks is our reading of its name; the room-entry volume (pt_dialog_roomentry) is waited on before the fodder; the action points ap_contain_first and ap_contain_second and pt_bubble are not used.",
+mission(W, 4, 7, phases[3][0], "Mind A. Four objectives in the order the capture shows them going active (Xbox 360, build 51539): the destructible (blight squads; its object row is an encounter binding and is not used), the carry to the exit (which ends in its volume), the containing of the fodder (generic_objective_contain1) and last a goto into the place (goto_mind_a). The order is capture, which puts the goto last where its name reads as first: whether it is a goto into the room or a marker of the end of the phase is open. What each objective asks is our reading of its name; the room-entry volume (pt_dialog_roomentry) is waited on before the fodder; the action point ap_contain_second and pt_bubble are not used.",
   `strike_reliquary_goto goto_mind_a
 strike_reliquary_objective generic_objective_contain1
 strike_reliquary_objective destructible_objective_mind_a
 strike_reliquary_goto goto_carry_mind_a
 trigger_volume tv_dialog_roomentry
 player_trigger pt_dialog_roomentry bind(tv_dialog_roomentry)
-encounter_handle enc_mind_a_reliquary`, `
+encounter_handle enc_mind_a_reliquary
+encounter_handle enc_crypt_reliquary`, `
 script main():
+    enc_mind_a_reliquary.close_ways()
+    enc_mind_a_reliquary.open_story()
+    enc_mind_a_reliquary.open_ways()
     destructible_objective_mind_a.announce()
+    enc_crypt_reliquary.open_way()
     enc_mind_a_reliquary.begin_blight()
     sleep_until(enc_mind_a_reliquary.blight_cleared())
     destructible_objective_mind_a.finish()
     goto_carry_mind_a.announce()
+    enc_mind_a_reliquary.open_carry()
     enc_mind_a_reliquary.begin_fallen()
     sleep_until(enc_mind_a_reliquary.fallen_cleared())
-    sleep_until(goto_carry_mind_a.reached())
+    sleep_until_timeout(goto_carry_mind_a.reached(), 180)  # ours: the waypoint is outside this volume
     goto_carry_mind_a.finish()
     sleep_until(pt_dialog_roomentry.is_triggered())
     generic_objective_contain1.announce()
+    enc_mind_a_reliquary.open_main()
     enc_mind_a_reliquary.begin_fodder()
     sleep_until(enc_mind_a_reliquary.fodder_cleared())
     generic_objective_contain1.finish()
@@ -230,6 +280,7 @@ encounter_handle enc_crypt_reliquary
 trigger_volume tv_catwalkentry
 player_trigger pt_catwalkentry bind(tv_catwalkentry)`, `
 script main():
+    enc_crypt_reliquary.open_way()
     trigger_volume_objective_crypt.announce()
     enc_crypt_reliquary.begin_fodder()
     sleep_until(enc_crypt_reliquary.fodder_cleared())
@@ -249,6 +300,7 @@ script main():
     generic_objective_crypt.announce()
     enc_crypt_reliquary.begin_boss()
     sleep_until(enc_crypt_reliquary.boss_dead())
+    enc_crypt_reliquary.lights_out()
     generic_objective_crypt.finish()
 `);
 mission(W, 7, 7, phases[6][0], "the end of the strike. The phase row carries nothing but its utilities: when the boss is down the strike is complete and the lifetime ends the game after the results (30 follows the #506 scripts' usage, unverified).",

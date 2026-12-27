@@ -10,6 +10,8 @@
 
 @activity_bundle(0x4b13d95c)
 act_mars_m03_penthouse_interact pf_placement_m03_button
+static_array<object, 10> candy_dynamic_objects
+encounter_handle bundle_c588d132  # recorded sequences
 
 def place_group(squads):
     for sq in squads:
@@ -59,3 +61,35 @@ def console_used():
 
 def disarm_console():
     pf_placement_m03_button.disarm()
+    if pf_placement_m03_button.used():
+        pf_placement_m03_button.scan(0.89, 6)
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return pf_placement_m03_button._object.area_entered()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    candy_dynamic_objects[0].create()
+    candy_dynamic_objects[1].create()
+    candy_dynamic_objects[3].create()
+    candy_dynamic_objects[4].create()
+    candy_dynamic_objects[6].create()
+    candy_dynamic_objects[9].create()
+
+@startup()
+script sc_area():
+    make_area()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_placement_m03_button.used())
+    sleep(1.5)
+    bundle_c588d132.seq_d_downtown_to_atrium_s01.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(bundle_c588d132.seq_d_downtown_to_atrium_s01.is_done())
+    bundle_c588d132.seq_d_downtown_obj_s02.cue_start()
+# end of recorded sequences

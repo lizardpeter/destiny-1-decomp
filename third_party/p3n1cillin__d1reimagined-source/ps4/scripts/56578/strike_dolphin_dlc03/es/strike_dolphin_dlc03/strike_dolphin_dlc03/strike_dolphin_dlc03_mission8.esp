@@ -10,6 +10,7 @@
 # boss is dead.
 
 strike_dolphin_dlc03_objective obj_r1_s2_strike2_phase05_m2
+nav_point ap_kill_boss01
 encounter_handle enc_dolphin_dome_hive_dlc03
 trigger_volume tv_awaken_boss01
 player_trigger pt_awaken_boss01 bind(tv_awaken_boss01)
@@ -20,8 +21,10 @@ script complete(): pass
 
 script main():
     obj_r1_s2_strike2_phase05_m2.announce()
+    obj_r1_s2_strike2_phase05_m2._player_objective.nav_point_activate(ap_kill_boss01)  # waypoint: by analogy (ours)
     pt_awaken_boss01.reset()
     sleep_until(pt_awaken_boss01.is_triggered())
     enc_dolphin_dome_hive_dlc03.begin_boss()
     sleep_until(enc_dolphin_dome_hive_dlc03.boss_dead())
+    obj_r1_s2_strike2_phase05_m2._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     obj_r1_s2_strike2_phase05_m2.finish()

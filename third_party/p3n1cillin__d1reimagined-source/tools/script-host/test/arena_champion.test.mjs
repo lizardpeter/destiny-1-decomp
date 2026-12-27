@@ -124,7 +124,9 @@ function sourceFiles(dir) {
 }
 
 // One replay of a level: its messages, the tokens it shows (with the script second of each), the squads it places per round window.
-async function replay(level, { wipeAt } = {}) {
+// filmAfter: the client's report that a film is over comes that many seconds after its start (boss films only; the intro's at once),
+// instead of the assist's; Infinity: a boss film is never reported.
+async function replay(level, { wipeAt, filmAfter } = {}) {
   const bs = await loadBullshcript();
   const bundles = readBundlesFile(bundlesFile);
   const names = new Map();
@@ -133,7 +135,7 @@ async function replay(level, { wipeAt } = {}) {
   assert.deepEqual(synth.notes, ["synthesised a lifetime binder for bundle 0x24c67333"], "only the world's group needs one");
   const session = await ActivitySession.create({
     activity: level.dest,
-    assist: { kinds: new Set(["squad", "trigger", "interactable", "cinematic", "ready"]), seconds: ASSIST_SECONDS },
+    assist: { kinds: new Set(["squad", "trigger", "interactable", "ready", ...(filmAfter === undefined ? ["cinematic"] : [])]), seconds: ASSIST_SECONDS },
     bs,
     bundles,
     emit: () => undefined,
@@ -149,6 +151,9 @@ async function replay(level, { wipeAt } = {}) {
   const tokens = []; // { at, token }
   const placed = []; // { at, name, objective, task }
   const standIn = []; // { at, bundle, type_index, done? }: the stand-in player's disarms (see take)
+  const films = []; // { at, name, bundle, type_index, over, done? }: each film's start and when the client reports it over
+  const tempers = []; // { at, name, temperaments }: a squad's behaviour as it goes out, when it changes
+  const playing = new Map(); // sequence row -> the id it plays; a part change sends the same id again
   const take = (out) => {
     messages.push(...out);
     for (const m of out) {
@@ -156,7 +161,15 @@ async function replay(level, { wipeAt } = {}) {
       for (const c of m.changes) {
         const name = names.get(`${c.item.bundle >>> 0}:${c.item.typeId}:${c.item.typeIndex}`) ?? "?";
         const at = session.runtime.now;
-        if (c.kind === "sequence" && c.state.playing) tokens.push({ at, token: `seq:${name}` });
+        if (c.kind === "cinematic" && c.state.playing && filmAfter !== undefined) {
+          films.push({ at, name, bundle: c.item.bundle, type_index: c.item.typeIndex, over: at + (/phase_prison_intro/.test(name) ? 0 : filmAfter) });
+        }
+        if (c.kind === "squad" && c.state.temperaments && String(tempers.findLast((t) => t.name === name)?.temperaments ?? []) !== String(c.state.temperaments)) tempers.push({ at, name, temperaments: [...c.state.temperaments] });
+        if (c.kind === "sequence" && c.state.playing) {
+          const row = `${c.item.bundle}:${c.item.typeIndex}`;
+          if (playing.get(row) !== c.state.playing.id) tokens.push({ at, token: `seq:${name}` });
+          playing.set(row, c.state.playing.id);
+        } else if (c.kind === "sequence") playing.delete(`${c.item.bundle}:${c.item.typeIndex}`);
         else if (c.kind === "cinematic" && c.state.playing) tokens.push({ at, token: `cin:${name.replace(/\.?_cinematic$/, "").replace(/^phase_prison_intro\./, "")}` });
         else if (c.kind === "playerObjective" && c.state.state === 2) {
           // A twist's progress update sends its active objective again: one token per objective step.
@@ -184,19 +197,25 @@ async function replay(level, { wipeAt } = {}) {
       wiped = true;
       wipe.at = session.runtime.now;
       wipe.tokens = tokens.length;
+      playing.clear(); // the wipe sets the rows back, ids with them
       wipe.placed = placed.length;
+      for (const f of films) f.done = true; // the wiped run's film is never reported
       take(session.handle({ type: "hard_wipe" }));
     }
     for (const s of standIn.filter((x) => !x.done && session.runtime.now >= x.at)) {
       s.done = true;
       take(session.handle({ type: "object_alive", bundle: s.bundle, type_index: s.type_index, alive: false }));
     }
+    for (const f of films.filter((x) => !x.done && session.runtime.now >= x.over)) {
+      f.done = true;
+      take(session.handle({ type: "cinematic_finished", bundle: f.bundle, type_index: f.type_index }));
+    }
     const out = session.handle({ now: tick, type: "tick" });
     take(out);
     if (completeAt === undefined && out.some((m) => m.type === "activity_complete")) completeAt = session.runtime.now;
     if (messages.some((m) => m.type === "ended")) break;
   }
-  return { messages, tokens, placed, completeAt, session, wipe };
+  return { messages, tokens, placed, films, tempers, completeAt, session, wipe };
 }
 
 // The squads each round places, in order, from the spec (the generator's own spec: the capture's waves).
@@ -313,6 +332,82 @@ describe("the orders of Prison of Elders' squads", () => {
         assert.equal(has, !/cloud/.test(name), `${level.dest}: ${name} task ${task}`);
       }
     }
+  });
+});
+
+// Every boss film of every level: the screen fades back in and the boss is let go when the film is over, not at a fixed time.
+describe("the boss films of Prison of Elders", { skip: skipReplay }, () => {
+  // a wait on a condition is looked at about once a second, so what follows one can be that much later
+  const near = (got, want, what, late = 0.5) => assert.ok(got - want >= -0.5 && got - want <= late, `${what}: at ${got.toFixed(1)}, wanted ${want.toFixed(1)}`);
+  const FREEZE = fnv1("temper_freeze") >>> 0;
+
+  for (const [what, filmAfter] of [["reported over after 25 s", 25], ["skipped at once", 0], ["never reported over", Infinity]]) {
+    it(`${what}: the boss stands still until then and the fade-in comes with his release`, async () => {
+      let count = 0;
+      for (const spec of SPECS) {
+        const run = await replay(LEVELS.find((l) => l.dest === spec.dest), { filmAfter });
+        assert.ok(run.completeAt !== undefined, `${spec.dest} completes`);
+        const films = run.films.filter((f) => !/phase_prison_intro/.test(f.name));
+        const bosses = spec.rounds.filter((r) => r.boss).map((r) => r.boss);
+        assert.equal(films.length, bosses.length, `${spec.dest}: a film per boss round`);
+        for (const [i, b] of bosses.entries()) {
+          count += 1;
+          const t0 = films[i].at;
+          const where = `${spec.dest} ${b.squad}`;
+          const boss = run.placed.find((p) => p.at >= t0 && p.name.endsWith(b.squad)).at;
+          near(boss - t0, b.bossAt ?? 4.5, `${where} placed`);
+          const [frozen, freed] = run.tempers.filter((t) => t.at >= t0 && t.name.endsWith(b.squad));
+          assert.deepEqual(frozen.temperaments, [FREEZE], `${where} held still`);
+          near(frozen.at - boss, 3.1, `${where} held still`);
+          const over = Math.max(frozen.at, t0 + Math.min(filmAfter, frozen.at - t0 + 60));
+          // freed (deactivate, then the new ones) within one tick: the last value of that moment
+          const free = run.tempers.filter((t) => t.name.endsWith(b.squad) && Math.abs(t.at - freed.at) < 0.01).at(-1);
+          assert.deepEqual(free.temperaments, [b.also, "0x9d133494"].filter(Boolean).map(Number), `${where} let go`);
+          near(free.at, over, `${where} let go`, 1.1);
+          const fade = run.tokens.find((t) => t.at >= t0 && t.token === "seq:seq_fade_in").at;
+          near(fade, free.at, `${where}: the fade-in in the same moment`);
+          const adds = run.placed.find((p) => p.at >= t0 && p.name.endsWith(b.adds[0])).at;
+          near(adds, Math.max(t0 + (b.addsAt ?? 11), over), `${where}: adds at their time, never before the film is over`, 2.2);
+        }
+      }
+      assert.equal(count, 7, "all boss films");
+    });
+  }
+
+  it("a hard wipe during a film starts the round again, and its film is waited for again", async () => {
+    const level = LEVELS.find((l) => l.level === 28);
+    const base = await replay(level, { filmAfter: 25 });
+    const first = base.films.at(-1);
+    const run = await replay(level, { filmAfter: 25, wipeAt: first.at + 10 });
+    assert.ok(run.completeAt !== undefined, "the level completes");
+    const again = run.films.filter((f) => !/phase_prison_intro/.test(f.name));
+    assert.equal(again.length, 2, "the film plays again");
+    const fades = run.tokens.filter((t) => t.token === "seq:seq_fade_in");
+    assert.equal(fades.length, 1, "no fade-in left over from the wiped round");
+    near(fades[0].at, again[1].over, "the fade-in", 1.1);
+    assert.deepEqual(run.tempers.filter((t) => t.name.endsWith("sq_boss")).at(-1).temperaments, [0x9d133494], "the boss is let go");
+  });
+});
+
+// A hard wipe at any point of a boss round, for every film: during the film, after it, and well into the fight.
+describe("a hard wipe after a boss film's start", { skip: skipReplay }, () => {
+  it("still completes the level, for all films at +5, +40 and +75 s", async () => {
+    const stuck = [];
+    let runs = 0;
+    for (const spec of SPECS) {
+      const level = LEVELS.find((l) => l.dest === spec.dest);
+      const bossFilms = (run) => run.films.filter((f) => !/phase_prison_intro/.test(f.name));
+      const base = bossFilms(await replay(level, { filmAfter: 25 }));
+      for (const [i, film] of base.entries()) {
+        for (const after of [5, 40, 75]) {
+          runs += 1;
+          const run = await replay(level, { filmAfter: 25, wipeAt: film.at + after });
+          if (run.wipe.at === undefined || run.completeAt === undefined) stuck.push(`${spec.dest} film ${i + 1} +${after}`);
+        }
+      }
+    }
+    assert.equal(runs, 21, "7 films, 3 moments");
+    assert.deepEqual(stuck, []);
   });
 });
 

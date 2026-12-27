@@ -9,9 +9,10 @@
 # has been used and the right side's squads are dead (ours: the bomb sides are inferred from the
 # squad names). The capture zone, the hack device and the interactable are raised as the objective
 # starts, the second bomb's salvage object and its two skiffs with them. The phase has no trigger
-# of its own. The bomb's sequences and nav point are not written.
+# of its own. The bomb's sequences are not written.
 
 mission_research_objective pobj_defuse_bomb2
+nav_point nav_bomb2
 object o_bomb2_capture_zone
 object o_bomb2_interactable
 object o_bomb2_hack_device
@@ -27,6 +28,7 @@ def user_import():
 
 script main():
     pobj_defuse_bomb2.announce()
+    pobj_defuse_bomb2._player_objective.nav_point_activate(nav_bomb2)  # waypoint: by analogy (ours)
     o_bomb2_capture_zone.create()
     o_bomb2_hack_device.create()
     o_bomb2_interactable.create()
@@ -34,4 +36,5 @@ script main():
     bundle_c7ffb218.begin_bomb2()
     sleep_until(_use_bomb2.is_active())
     sleep_until(bundle_c7ffb218.bomb2_cleared())
+    pobj_defuse_bomb2._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_defuse_bomb2.finish()

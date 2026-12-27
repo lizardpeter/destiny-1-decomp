@@ -56,6 +56,16 @@ class WaitReturnsOnlyTheAnswer(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertNotIn('went on', r.stdout)
 
+    def test_the_host_is_found_on_whatever_port_it_listens(self):
+        r, _ = self.run_with(
+            "$hostExe = 'C:/x/d1-activity-host.exe'\n"
+            "function Get-NetTCPConnection { param($State, $LocalPort, $ErrorAction)\n"
+            "    if (-not $LocalPort -or $LocalPort -eq 24210) { [pscustomobject]@{ LocalPort = 24210; OwningProcess = 7 } } }\n"
+            "function Get-Process { param($Id, $ErrorAction) [pscustomobject]@{ Id = $Id; StartTime = (Get-Date); Path = $hostExe } }\n"
+            '$r = @(WaitForHost 2); "value=$($r[-1])"')
+        self.assertIn('value=True', r.stdout, r.stdout + r.stderr)
+        self.assertIn('port 24210', r.stdout)
+
     def test_every_say_in_a_wait_function_stays_off_the_return_value(self):
         text = AGR.read_text(encoding='utf-8')
         for name in ('WaitFor', 'WaitForHost'):
@@ -64,6 +74,32 @@ class WaitReturnsOnlyTheAnswer(unittest.TestCase):
                     self.assertIn('| Out-Host', line, line)
 
 
+
+
+class OuterWaitsCoverTheInnerOnes(unittest.TestCase):
+    """Every wait around a start is at least the waits inside it added up (the limits are in D1Paths.ps1)."""
+
+    def test_every_outer_wait(self):
+        repo = AGR.parents[2]
+        read = lambda p: (repo / p).read_text(encoding='utf-8-sig')
+        paths = read('tools/ps4_setup/D1Paths.ps1')
+        relay, emulator = (int(re.search(rf'^\$D1{n}Seconds = (\d+)', paths, re.M).group(1)) for n in ('RelayReady', 'EmulatorLine'))
+        boot = read('tools/ps4_setup/Start-D1ContainedBoot.ps1')
+        self.assertIn('$busyLimit = $started.AddSeconds($D1EmulatorLineSeconds)', boot)
+        self.assertIn('$RelaySession $out $D1RelayReadySeconds ', boot)
+        for path in ('linux/d1-linux.sh', 'macos/d1-mac.sh'):   # one script, one after the other: no wait around them
+            text = read(path)
+            self.assertIn(f'next <= {emulator} )) || next={emulator}', text)
+            self.assertIn(f'while (( t < {relay} )); do', text)
+        # hosted: the session script (orbit, tower, together) and d1-agr-run.ps1 (mission 1)
+        for path, pattern in (('tools/launcher/Start-D1Session.ps1', r'Exit-Session 0 \((.*?)\) \}'),
+                              ('tools/ps4_setup/d1-agr-run.ps1', r"'bootflow:start'\" \((.*?)\)\)\[-1\]")):
+            margin = re.fullmatch(r'\$D1RelayReadySeconds \+ \$D1EmulatorLineSeconds \+ (\d+)', re.search(pattern, read(path)).group(1))
+            self.assertGreaterEqual(int(margin.group(1)), 60, path)
+        # This PC: d1-agr-run.ps1 waits the host's limit + 300 around the boot's host wait (600) and the emulator's
+        host = int(re.search(r'\[int\]\$HostTimeoutSeconds = (\d+)', read('tools/ps4_setup/d1-agr-run.ps1')).group(1))
+        self.assertIn('if ($ActivityHost) { 600 }', boot)
+        self.assertGreaterEqual(host + 300, 600 + emulator + 60)
 
 
 @unittest.skipUnless(PWSH, 'pwsh is not on PATH')
@@ -89,6 +125,7 @@ class StartFlowLimits(unittest.TestCase):
             script = (
                 f"$HostTimeoutSeconds = {host}; $WorldTimeoutSeconds = {world}; $NoAutoSkip = ${str(no_auto_skip).lower()}; $Hosted = ${str(hosted).lower()}\n"
                 f"$L = '{log}'; $script:skips = 0\n"
+                f". '{AGR.parent / 'D1Paths.ps1'}'\n"
                 "function Start-Sleep { }\n"
                 "function Publish-BootFolder { }\n"
                 "function Stop-HostedStart($why) { Write-Host \"STOPPED $why\"; exit 2 }\n"
@@ -128,7 +165,7 @@ class StartFlowLimits(unittest.TestCase):
 
     def test_hosted_keeps_its_own_limit_and_never_waits_for_a_local_host(self):
         r = self.run_flow(hosted=True)
-        self.assertIn("bootflow:start'|480", r.stdout)
+        self.assertIn("bootflow:start'|1080", r.stdout)
         self.assertNotIn('HOST ', r.stdout)
 
     def test_the_other_limits(self):

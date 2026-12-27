@@ -283,3 +283,12 @@ void gcn_untile(u8* dst, const u8* src, u64 src_len, u32 w, u32 h, const GcnLeve
         }
     }
 }
+
+// as shadPS4's ImageSizeLinearAligned (video_core/texture_cache/tile.h): pitch a multiple of 8 elements or 64 bytes,
+// grown until a slice is a multiple of 256 bytes (at least 64 elements)
+u32 gcn_linear_pitch(u32 w, u32 h, u32 bpe) {
+    u32 al = 64 / bpe > 8 ? 64 / bpe : 8, slice = 256 / bpe > 64 ? 256 / bpe : 64;
+    u32 p = (w + al - 1) / al * al;
+    while ((u64)p * h % slice) p += al;
+    return p;
+}

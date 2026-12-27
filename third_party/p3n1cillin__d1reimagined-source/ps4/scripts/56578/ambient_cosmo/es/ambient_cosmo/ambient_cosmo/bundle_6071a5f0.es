@@ -11,9 +11,11 @@
 
 @activity_bundle(0x6071a5f0)
 ambient_cosmo_group_1 amb_hive_small_cave01
+device device_hive_shore_door
 
 @startup()
 script sc_ambient():
+    open_recorded()
     amb_hive_small_cave01.arm()
     sc_amb_hive_small_cave01.wake()
 
@@ -23,3 +25,8 @@ script sc_amb_hive_small_cave01():
     while true:
         sleep_until(amb_hive_small_cave01.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         amb_hive_small_cave01.start()
+
+# recorded opening orders: the rows and that the original opens them are recorded; the moment (this start) is ours
+def open_recorded():
+    device_hive_shore_door.create()
+    device_hive_shore_door.set_device_position(1)

@@ -1,0 +1,9 @@
+{
+  "name": "forge",
+  "private": true,
+  "type": "module",
+  "description": "Forge: build your own missions, raids, Crucible maps and game modes for Destiny 1 (build 56578, Project Tiger).",
+  "license": "GPL-2.0-or-later",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node server.mjs" }
+}

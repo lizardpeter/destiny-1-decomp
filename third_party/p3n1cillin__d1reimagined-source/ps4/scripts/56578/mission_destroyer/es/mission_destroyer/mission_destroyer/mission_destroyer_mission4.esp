@@ -13,7 +13,9 @@
 # point is not written.
 
 mission_destroyer_objective kill_kraken
+nav_point kraken_point
 encounter_handle bundle_b3cdc348
+encounter_handle bundle_eb839ccf  # recorded sequences
 
 script init(): pass
 
@@ -21,6 +23,16 @@ script complete(): pass
 
 script main():
     kill_kraken.announce()
+    kill_kraken._player_objective.nav_point_activate(kraken_point)  # waypoint: by analogy (ours)
     bundle_b3cdc348.begin_kraken()
     sleep_until(bundle_b3cdc348.kraken_cleared())
+    kill_kraken._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     kill_kraken.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(kill_kraken.seq_is_done())
+    sleep(2.3)
+    bundle_eb839ccf.dst0310_dialogue.cue_start()
+# end of recorded sequences

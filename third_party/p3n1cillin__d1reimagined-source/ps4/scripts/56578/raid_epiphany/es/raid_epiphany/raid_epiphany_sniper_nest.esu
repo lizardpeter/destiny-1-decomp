@@ -3,16 +3,42 @@
 #
 # es\raid_epiphany\raid_epiphany_sniper_nest.esu
 #
-# The Daughters' snipers (rows scepter_sniper.*): four snipers, the objective
-# they work for and the four platforms they stand on. Our name for it.
+# The Daughters' snipers (rows scepter_sniper.*): four platforms that come up at the edge of the
+# arena, a sniper on each a moment later, and both gone again before the song is over. The
+# seconds are the ones of the one run of the original seen. Our name for the class.
 
 objective obj_sniper
 static_array<squad, 4> sq_sniper
 static_array<object, 4> o_sniper_platform
 
-def raise():
-    for platform in o_sniper_platform:
-        platform.create()
-    for sq in sq_sniper:
-        sq.set_objective(obj_sniper)
-        sq.place()
+def begin():
+    for i in range(0, 4):
+        sq_sniper[i].set_objective(obj_sniper)
+        sq_sniper[i].set_task(i)
+
+def rise():
+    sc_sink.kill()
+    sc_rise.restart()
+
+def sink():
+    sc_rise.kill()
+    sc_sink.restart()
+
+script sc_rise():
+    for i in range(0, 4):
+        o_sniper_platform[i].create()
+        o_sniper_platform[i].set_device_position(1)
+    sleep(1.7)                 # open value
+    for i in range(0, 4):
+        sq_sniper[i].respawn()
+
+script sc_sink():
+    for i in range(0, 4):
+        if sq_sniper[i].alive_count() > 0:
+            sq_sniper[i].kill()
+    sleep(2)                   # open value
+    for i in range(0, 4):
+        o_sniper_platform[i].set_device_position(0)
+    sleep(1.7)                 # open value
+    for i in range(0, 4):
+        o_sniper_platform[i].delete_object()

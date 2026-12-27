@@ -240,7 +240,9 @@ Files in `D1H_FLAGS_DIR` (the scripts' own folder on the hosted server; `<home>/
 | `new-guardian-orbit.on` | an orbit set of a saved Guardian can also make a new one, who plays A Guardian Rises first; a mission1 set without a pick starts there too. `new-guardian-orbit-lab.on`: dev keys only |
 | `store-pick.on` | the store stays on in sets that play a picked activity (otherwise they run on the shared fixture Guardian, armed from sign-in) |
 | `pick-arm.off` | revert a store-off pick to the plain tutorial profile |
+| `mission-gear.off` | a store-off pick's shared Guardian wears the tutorial gear only, not a full set (#966) |
 | `items.on` | every set with a store also runs one hosted item manager (below); the relay is given `--items-port` (`up` passes it when the flag exists, `install-systemd` renders it into the relay unit when the flag exists at render time). Absent: nothing changes anywhere |
+| `chat.on` | the chat mod's server side in `together` and `test-together` (below). Absent: nothing changes |
 
 ### The item manager of a set (`items.on`)
 
@@ -265,6 +267,56 @@ read-only for the service user only if you make it so (`d1-release` as root does
 a separate uid per set (or a firewall rule on the owner uid) and `IPAddressDeny=any` with `IPAddressAllow=localhost` on the set unit. Until
 those are in place another set's process of the same user can reach this port on a neighbour's loopback address, so turn `items.on` on
 only where you accept that.
+
+### Chat in the shared sets (`chat.on`, or `chat-test.on` for the Test servers' set alone)
+
+Needs a release whose `shadnet-server`, `d1-responder` and `d1-relay` have it: restart the relay service with the new binary,
+which is what vouches for each player (port 31317, never opened for a client). With an older relay nobody can chat on these
+sets (`D1_CHAT_VOUCHED=1`): names could be faked and mutes walked around.
+
+* Each set adds `shadnet-server --seat-bind <loopback>:31317 --mod-forward <loopback>:31318` and `D1_CHAT=1`, and serves
+  the web API once more on `<loopback>:31319` for the relay. With `chat.on`, `d1-slot` (root) makes a new secret at
+  each start of a shared set, `<D1H_ENV_DIR>/<slot>.seat`, owned by the relay's account (`D1H_RELAY_USER`, here
+  `d1relay`; unset: the owner of `D1H_STORE_ROOT`), group `d1srv` (`D1H_SRV_GROUP`), mode 0640, so the relay (`--seat-dir`) and the set can both read
+  it and nobody else can write it. Without it the set runs as usual and nobody is vouched for. A player whose game signs in under another name than the relay's still plays, but has no chat.
+* Fireteam chat (`/f`), `/invite`, `/pull` and `/goto` count only the sessions a player made or joined over their own
+  relay connection, because the web API takes the name in a request on trust.
+* `<D1H_PRIVATE>/chat-roles.tsv` (optional, read again as it changes): one row per title, `tester<TAB>title<TAB>admin 0|1`;
+  `tester` is the key's tester id in `keys.json`. Readable by the set's user.
+* `<D1H_STORE_ROOT>/.chat/` must belong to `d1srv`, mode 0700, or mutes and reports are not saved. The set cannot make
+  it in a store root owned by `d1relay`, and `d1-slot` does not make it as root (the relay could point the name
+  elsewhere), so make it once: `install -d -o d1srv -g d1srv -m 0700 <D1H_STORE_ROOT>/.chat`. In it: `state-together.json` and `state-test-together.json` (mutes),
+  `reports/` (`/report` files, at most 200: read and delete them) and `hub/` (the sets' sockets, through which global lines
+  and mutes cross). A set that is not running misses a mute made meanwhile.
+* `/join` answers "Joining isn't open yet" for ordinary players unless `D1_CHAT_JOIN=1`; it is left off until a lab run
+  shows what a closed fireteam does. Admins' `/pull` and `/goto` work either way, and they do **not** check whether the
+  player moved is loading or in a raid fight: the server does not know either. Use them only when you know they are not.
+
+### Reset my Guardian
+
+The launcher's "Start over" on Our servers or the Test server is `POST /relay/v1` on the relay's own address
+(`Authorization: Bearer <tester key>`, body `{"server":"ours"|"test"}`; the front must pass `POST` to the relay).
+`ok` means the request is recorded: the Guardian is set aside when a server next loads or saves that player. If that
+rename fails the old Guardian stays and the responder's log says `was NOT applied`; the player is not told.
+
+The launchers' Play on Our servers is always the shared `together` set, so "ours" resets only that set's Guardian; the
+pick gate is not run for it. A key is answered `not_available` where another player's name (a second PC's `name-2`, or a
+tester id) is the same as its own, and `session_open` while any key of its account is in a game.
+
+Character creation at the next sign-in needs the flags that already give a new player one: `together-new.on` for Our
+servers; `store-lab.on` (and, for orbit sets, `new-guardian-orbit.on` with `pick-orbit.on`) for the Test server.
+
+It is refused while that key has a session open, and once per account and server in 24 hours. The relay writes the
+request to `<D1H_STORE_ROOT>/.reset/<store folder>/<player>` (the limit: `.reset-limit/`), so the store root must be
+writable by the relay's account and readable by the sets'. Where it is not owned by that account, make both once:
+`install -d -o d1relay -g d1srv -m 0755 <D1H_STORE_ROOT>/.reset <D1H_STORE_ROOT>/.reset-limit`.
+Release the responder and `d1-pick-gate` first and restart every running set, then the relay: a set still running the
+old responder would save the old Guardian back.
+
+The responder that next serves or saves the player renames `account-<id>.json` and its `.prev` to
+`*.pre-reset-<unix time>` and notes it in `.reset-applied-<player>`; until then the file is where it was. To undo,
+wait until no set using that store folder runs, move the new `account-<id>.json` and `.prev` away and rename the
+`pre-reset` files back. `identities.json`, friends, chat and roster records are not touched.
 
 ### Playing together
 
@@ -305,7 +357,7 @@ no `d1set@` unit is an error, never a quiet fall back to plain processes.
   `systemd/` (`--out DIR` only renders them). The accounts and groups (`d1relay`, `d1srv`, `d1reports`, `d1relayadmin`)
   are not created by anything here.
 - **A release copy per commit.** `d1-release` assembles `<D1H_RELEASES>/<rev>` (the four binaries, the fixtures,
-  scripts, profiles, the script sidecar, the post-game watcher, orbit's geared profile), flips `current`, and keeps the
+  scripts, profiles, the script sidecar, the patrols' script runner, the post-game watcher, orbit's geared profile), flips `current`, and keeps the
   three newest. Running sets keep the release they started with. The host builds each merged commit, stages it
   (`D1H_RELEASE_STAGE=1`), runs a **canary** (`d1-canary`: the binaries run, the tower environment's activity host listens on
   `127.77.99.2:4110` without a panic, and the scripts of three key activities load), then flips; it watches the next
@@ -363,7 +415,7 @@ no `d1set@` unit is an error, never a quiet fall back to plain processes.
 
 The hosted server's lab experiments are in `d1-set-run` behind flag files (all off without them, and dev keys only):
 `orbit-agr-steps.lab`, `store-pick-lab.on`, `store-activity-clear.on`, `lab-direct-pick.on`, `ah-frames-lab.on`,
-`pick-arm-extra.env` with `pick-arm-extra.testers`, the `*-lab.on` variants of `pick-orbit`, `mission-gear` and
+`pick-arm-extra.env` with `pick-arm-extra.testers`, the `*-lab.on` variants of `pick-orbit` and
 `new-guardian-orbit`, the `.recomplete-pending` and `.restore-activity164` marker files of a store, and the candidate
 `d1-activity-env.next` overlay. Two helper scripts they call are not in this folder yet, so those two experiments do
 nothing without them: `d1-store-new` (agr-steps) and `d1-recomplete-watch` (the pick-uncomplete experiment).

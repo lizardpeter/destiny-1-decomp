@@ -30,19 +30,19 @@ export function listenerBind(world, phaseBundle, phase, placement, listener, pla
 // has bind_listener (and says so). The other worlds' text is unchanged.
 // A console in a bundle that is not the phase's own: the instance and what the mission calls on it (the mission does the
 // waiting: a bundle's threads stop when the party leaves its slice).
-export const consoleEncounter = (world, bundle, id, placement, header) => ({
+export const consoleEncounter = (world, bundle, id, placement, header, scan, stands = false) => ({
   bundle, id, header,
   extraDecls: [`${world}_interact ${placement}`],
-  body: () => consoleDefs(placement),
+  body: () => consoleDefs(placement, scan, stands),
 });
-export const consoleDefs = (placement) => `def arm_console():
+export const consoleDefs = (placement, scan, stands = false) => `def arm_console():
     ${placement}.arm()
 
 def console_used():
     return ${placement}.used()
 
 def disarm_console():
-    ${placement}.disarm()`;
+    ${placement}.disarm()${scan ? `\n    if ${placement}.used():\n        ${placement}.${stands ? "scan_standing" : "scan"}(${scan.join(", ")})` : ""}`;
 export const consoleWait = (bundle, cap = 180) => `${bundle}.arm_console()
 sleep_until_timeout(${bundle}.console_used(), ${cap})  # stand-in, ours: an unreported use never stops the mission
 ${bundle}.disarm_console()`;
@@ -54,6 +54,32 @@ sleep_until(${bundle}.console_used() or ${place})
 sleep_until_timeout(${bundle}.console_used(), 45)  # stand-in, ours: at most this long when no prompt shows
 ${bundle}.disarm_console()`;
 
+// The members and the methods of the Ghost's scan, for this class and for a world's own interaction class.
+export const SCAN_MEMBERS = `real scan_part = 0
+real scan_seconds = 0
+bool scan_stays = false`;
+export const SCAN_DEFS = `# The Ghost's scan, as recordings of the original show it: the object goes to a part position when it is used and to 1 when
+# the scan is done. It runs on its own thread: no caller waits for it. Our stand-in: a used object is then deleted so that the
+# Ghost comes back. The original keeps it (one recording shows 0.1, 1 about 3 s later and 0 about 29 s after that) and why its
+# Ghost returns is unknown; in a lab run ours stayed at the object until it was deleted.
+def scan(part, seconds):
+    scan_part = part
+    scan_seconds = seconds
+    sc_scan.wake()
+
+# The same for an object that is kept, as it may be a prop the party sees (a terminal, a monitor).
+def scan_standing(part, seconds):
+    scan_stays = true
+    scan(part, seconds)
+
+script sc_scan():
+    _object.set_device_position(scan_part)
+    sleep(scan_seconds)
+    _object.set_device_position(1)
+    sleep(1)  # ours
+    if used() and not scan_stays:
+        _object.delete_object()`;
+
 export const INTERACT_CLASS = (world, what, opts = {}) => `${HDR.trim()}
 #
 # es\\${world}\\${world}_interact.esu
@@ -64,6 +90,7 @@ object _object
 object_filter _object_filter
 activity_flag _activity_flag
 interactable _use
+${SCAN_MEMBERS}
 
 def user_import():
     _use.import_only_bind(_object)
@@ -86,4 +113,65 @@ def disarm():
 
 def used():
     return _use.is_active()
+
+${SCAN_DEFS}
+`;
+
+// Two interactions under one placement (rows <name>._objects[0..1] and <name>._object_filters[0..1]), each armed like the single
+// interaction and usable in either order.
+export const INTERACT_PAIR = (world, what) => `${HDR.trim()}
+#
+# es\\${world}\\${world}_interact_pair.esu
+#
+${comment(`Two interactions under one placement, as the bundle keeps them (rows <name>._objects[0..1] and <name>._object_filters[0..1]), each armed like the single interaction (${world}_interact), usable in either order, and used once a player has used it; done when both are. ${what} Our name for the class.`)}
+
+static_array<object, 2> _objects
+static_array<object_filter, 2> _object_filters
+activity_flag _flag0
+activity_flag _flag1
+interactable _use0
+interactable _use1
+
+def user_import():
+    _use0.import_only_bind(_objects[0])
+    _use1.import_only_bind(_objects[1])
+    _flag0.import_only_bind("${world}_interact")
+    _flag0.import_only_bind(_objects[0].import_identifier())
+    _flag1.import_only_bind("${world}_interact")
+    _flag1.import_only_bind(_objects[1].import_identifier())
+
+def arm():
+    _objects[0].create()
+    _objects[1].create()
+    _object_filters[0].add_players_with_activity_flag(_flag0)
+    _object_filters[1].add_players_with_activity_flag(_flag1)
+    _use0.set_enabled_player_filter(_object_filters[0])
+    _use1.set_enabled_player_filter(_object_filters[1])
+    _flag0.activate()
+    _flag1.activate()
+
+# a used interaction's flag goes, so its prompt ends
+def disarm_used():
+    if _use0.is_active():
+        _flag0.clear()
+    if _use1.is_active():
+        _flag1.clear()
+
+def disarm():
+    _flag0.clear()
+    _flag1.clear()
+
+def used_first():
+    return _use0.is_active()
+
+def used_second():
+    return _use1.is_active()
+
+def used():
+    if not _use0.is_active():
+        return false
+    return _use1.is_active()
+
+def one_used():
+    return _use0.is_active() or _use1.is_active()
 `;

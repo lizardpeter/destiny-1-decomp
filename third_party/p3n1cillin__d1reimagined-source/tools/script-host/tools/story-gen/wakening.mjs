@@ -9,6 +9,8 @@ const STR = "enc_strength_m7";
 const LT = "enc_launchtubes_m7";
 // The arena squads of the selection bundle, in the order of its rows: the wizards (each with a major wizard actor), the knights, the
 // thralls, the troopers and the two minion troopers.
+const TROOPERS = ["a", "b", "c", "d"].map((x) => `sq_arena_a_trooper_${x}`);
+const WAKERS = ["a", "b", "c", "d"].map((x) => `sq_arena_a_wizard_${x}`);
 const ARENA_SQUADS = [
   ...["a", "b", "c", "d"].map((x) => `sq_arena_a_wizard_${x}`),
   ...["a", "b", "c", "d"].map((x) => `sq_arena_a_knight_${x}`),
@@ -22,7 +24,7 @@ const OVERSOUL = squadSetClass(
   "oversoul",
   ["sq_oversoul"],
   "The oversoul prefab as the bundle keeps it (row <name>.sq_oversoul). The script places the squad and waits for it; the prefab's soul actor, crystal and darkness objects and the wizard cast object are not written.",
-  "def place_oversoul():\n    sq_oversoul.place()\n\ndef oversoul_dead():\n    return sq_oversoul.alive_count() == 0"
+  "def place_oversoul():\n    sq_oversoul.place()\n    sq_oversoul.activate_temperament(\"temper_combat_no_attack\")\n\ndef wake():\n    sq_oversoul.deactivate_temperament(\"temper_combat_no_attack\")\n\ndef go_berserk():\n    sq_oversoul.activate_temperament(\"temper_crystal_turret_berserk\")\n\ndef oversoul_dead():\n    return sq_oversoul.was_reported_alive() and sq_oversoul.alive_count() == 0"
 );
 
 export const spec = {
@@ -80,11 +82,12 @@ sp_objective_goto.finish()`,
       name: "moon_m7_phase_selection_boss",
       region: "selection",
       short: "kill the boss (Crota)",
-      comment: `the boss. One objective, kill (no trigger of its own), active in slice 80 (capture). The phase's Crota trigger (pt_crota, volume tv_crota) is declared and is what the script waits on: the objective is done a short time after the party has entered it. Once the party has entered it the arena squads of the bundle ${SEL} (the wizards, knights, thralls and troopers and the two minion troopers; placed together, ours: the capture does not serve them and their order and timing are not in the rows) are placed and the objective is done once they are dead, then the oversoul squad (sp_specops_oversoul.sq_oversoul) is placed and waited on too. Stand-in (ours): which actor is Crota and what kills him is not in our data, so no boss is placed and the fight is these squads. The bundle holds two AI objectives (obj_selection_m7 and obj_selection_m7_boss) and which squad belongs to which is not in the rows, so no squad is pointed at either. The arena volume and its nav point are not written.`,
+      comment: `the boss. One objective, kill (no trigger of its own), active in slice 80 (capture). The phase's Crota trigger (pt_crota, volume tv_crota) is declared and is what the script waits on: the objective is done a short time after the party has entered it. The oversoul squad (sp_specops_oversoul.sq_oversoul, the Soul of Crota of the objective's text; that it is him is read from the row name) is placed as the phase starts: one run of the live capture shows it already populated when the slice loads, before the wizards, and not changed until a few seconds after the last wizard is dead. He is placed with the temperament temper_combat_no_attack, which the recording takes off him 3.7 s after the last Waker (the four arena wizards) is dead; its dialogue and music cues follow 3 s later, the troopers come about 8 s after the wake, and about 50 s after it his only temperament is temper_crystal_turret_berserk (what triggers that is not known: the time is ours). Not written: the recording's control flag 16 on him (the verb is one of the raids'). Nothing in the rows we decoded makes him immune while bound: that is left to his own character (open). Once the party has entered the volume the arena squads of the bundle ${SEL} (the wizards, knights, thralls and the two minion troopers, placed together, and the troopers after the wake; ours: the capture does not serve them and their order and timing are not in the rows) are placed and, once they are dead, the oversoul squad is waited on too: it must have been reported alive and then dead. Stand-in (ours): he is not counted until the arena squads are dead. The bundle holds two AI objectives (obj_selection_m7 and obj_selection_m7_boss) and which squad belongs to which is not in the rows, so no squad is pointed at either. The arena volume is not written.`,
       objectives: ["sp_objective_kill"],
       trigs: ["pt_crota"],
       encs: [SEL],
       body: `sp_objective_kill.announce()
+${SEL}.place_soul()
 sleep_until(pt_crota.is_triggered())
 ${SEL}.begin_arena()
 sleep_until(${SEL}.arena_cleared())
@@ -124,25 +127,56 @@ script sc_tubes():
     },
     {
       bundle: SEL,
-      header: `The selection chamber: the bundle ${SEL} (slice set 80). Written: the left and right twist troopers (sq_twist_left_trooper, sq_twist_right_trooper), the squads one run of the live capture serves. Written, ours (the capture serves none of them; the grouping is read from the row names): the arena squads (the four wizards with their major wizard actors, the four knights, thralls and troopers and the two minion troopers), placed together when the party enters the Crota volume, then the oversoul prefab's squad (sp_specops_oversoul.sq_oversoul) once they are dead. Stand-in: which actor is Crota and what kills him is not in our data. Not written: the rest of the bundle (the twist knights and troopers, the hall's knights and troopers, the cave, the deck and its ogre, the boss objective obj_selection_m7_boss, the Crota thrall spawns, the flame sequences, the enforcers, the oversoul's crystal, darkness and cast objects, the triggers and monitors): one run of the live capture does not serve them and what places them is not in the rows.`,
-      extraDecls: [`${W}_oversoul sp_specops_oversoul`],
+      header: `The selection chamber: the bundle ${SEL} (slice set 80). Written: the left and right twist troopers (sq_twist_left_trooper, sq_twist_right_trooper), the squads one run of the live capture serves. Written, ours (the capture serves none of them; the grouping is read from the row names): the arena squads (the four wizards with their major wizard actors, the four knights, thralls and troopers and the two minion troopers), placed together when the party enters the Crota volume, the troopers after the wake. Written: the oversoul prefab's squad (sp_specops_oversoul.sq_oversoul), placed as the boss phase starts (one run of the live capture shows it populated from the slice load) and waited on once the arena squads are dead (ours). His temperaments and wake follow one run of the live capture; whether he can be hurt while bound is open. Not written: the rest of the bundle (the twist knights and troopers, the hall's knights and troopers, the cave, the deck and its ogre, the boss objective obj_selection_m7_boss, the Crota thrall spawns, the flame sequences, the enforcers, the oversoul's crystal, darkness and cast objects, the triggers and monitors): one run of the live capture does not serve them and what places them is not in the rows.`,
+      extraDecls: [`${W}_oversoul sp_specops_oversoul`, "encounter_handle bundle_995fbd7f"],
       body(e) {
         e.bools.push("arena_done = false");
         return `def place_twist():
     ${e.P("sq_twist_left_trooper", "sq_twist_right_trooper")}
 
+def place_soul():
+    sp_specops_oversoul.place_oversoul()
+
 def begin_arena():
     sc_arena.wake()
 
-# Stand-in (ours): the arena squads, then the oversoul, are the fight; the capture shows neither, and which actor is Crota is not in our data.
+# The arena squads and the oversoul (placed earlier, by place_soul()) are the fight (ours). The wake is 3.7 s after the last Waker in one run of the live
+# capture: the shared wait already holds a count at 0 for 3 s before it says dead, so nothing is added. The later times are that run's, but for the berserk's.
 script sc_arena():
-    ${e.F(...ARENA_SQUADS)}
-    sp_specops_oversoul.place_oversoul()
+    ${e.P(...ARENA_SQUADS.filter((n) => !TROOPERS.includes(n)))}
+    sleep_until(squads_dead([${WAKERS.join(", ")}], []))
+    sp_specops_oversoul.wake()
+    sleep(3)
+    bundle_995fbd7f.wake_cues()
+    sleep(5)
+    ${e.P(...TROOPERS)}
+    sleep_until_timeout(sp_specops_oversoul.oversoul_dead(), 42)  # ours: 50 s after the wake; the trigger is not known
+    if not sp_specops_oversoul.oversoul_dead():
+        sp_specops_oversoul.go_berserk()
     sleep_until(sp_specops_oversoul.oversoul_dead())
+    sleep(3)  # as with every other squad: a count of 0 must last, a client can report one while a body changes hands
+    sleep_until(sp_specops_oversoul.oversoul_dead())
+    sleep_until(squads_dead([${ARENA_SQUADS.join(", ")}], []))
+    bundle_995fbd7f.stop_music()
     arena_done = true
 
 def arena_cleared():
     return arena_done`;
+      },
+    },
+    {
+      bundle: "bundle_995fbd7f",
+      id: 0x995fbd7f,
+      extraDecls: ["sequence seq_dialog_selection_crystal", "sequence seq_music_selection"],
+      header: `The selection's audio (bundle 0x995fbd7f): the dialogue and music one run of the live capture plays 3 s after the Soul of Crota wakes (the music's switch mask is 7 there; its start at that moment is ours), and the music's stop at the end of the kill objective.`,
+      body(e) {
+        return `def wake_cues():
+    seq_dialog_selection_crystal.start()
+    seq_music_selection.start()
+    seq_music_selection.set_switch_mask(7)
+
+def stop_music():
+    seq_music_selection.stop()`;
       },
     },
     {

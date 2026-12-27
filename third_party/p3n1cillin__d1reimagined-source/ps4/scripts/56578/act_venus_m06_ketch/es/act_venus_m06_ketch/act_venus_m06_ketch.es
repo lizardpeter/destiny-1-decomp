@@ -49,8 +49,21 @@ act_venus_m06_ketch_mission2 phase_ketch_infiltrate
 act_venus_m06_ketch_mission3 phase_ketch_goto_throne
 act_venus_m06_ketch_mission4 phase_ketch_kill_captain
 act_venus_m06_ketch_mission5 phase_ketch_outro
+encounter_handle bundle_9ed3bc2b  # recorded sequences
 
 @startup()
 script ss_act_venus_m06_ketch():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_9ed3bc2b.venus_m06_intro_music.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_9ed3bc2b.venus_m06_music_cue2.cue_stop()
+# end of recorded sequences

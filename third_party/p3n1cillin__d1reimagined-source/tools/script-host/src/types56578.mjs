@@ -81,8 +81,8 @@ export const NATIVE_ROW_TYPE = Object.freeze({
 // stand-in bundle uses it.
 export const STAND_IN_ROW_TYPE = Object.freeze({
   // Component hosts on a placed object: their verbs (set_device_position,
-  // enable, is_captured) write ObjectState's components. 01.29 also lists a
-  // device row (22) that no native reads.
+  // enable, is_captured) write ObjectState's components. A stand-in bundle's
+  // device is an object row; content's own device rows (22) are answered in natives56578.mjs.
   capturable: "Object",
   device: "Object",
   interactable: "Object",

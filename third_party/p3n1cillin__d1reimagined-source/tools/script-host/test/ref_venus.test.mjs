@@ -100,7 +100,7 @@ describe("Eye of a Gatelord's tides send squads where the reference does", { ski
     const boss = at(logs, /^lua sq_boss t1#\d+ bodies=/);
     near(at(logs, /^lua sq_boss_goblins01 t1#\d+ bodies=/), boss + 14, "the adds 14 s after the Gatelord");
     near(at(logs, /^lua sq_boss_hobgoblin_left t1#\d+ bodies=/), boss + 15, "the hobgoblins a second after");
-    near(at(logs, /warpgate_large_animated t4#\d+ object present/), at(logs, obj("pf_kill_gatekeeper", "complete")) + 2, "the gate goes 2 s after the Gatelord falls");
+    near(at(logs, /warpgate_large_animated t4#\d+ device position 1/), at(logs, obj("pf_kill_gatekeeper", "complete")) + 2, "the gate goes 2 s after the Gatelord falls");
   });
 });
 

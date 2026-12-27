@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "settings.h"
 #include "ui.h"
@@ -59,14 +60,41 @@ static struct { u64 rec; u32 at; } g_seen[NSEEN];  // the copy last made for a r
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_debug, g_on, g_pics, g_font;  // our glyphs can be shown; there is a font to name keys with
 static atomic_int g_pad_last;  // the controller was used last (input.c)
+static atomic_ullong g_square_prompt_ms; // last frame a hold-Square world/Ghost prompt texture was drawn
+static atomic_ullong g_orbit_prompt_ms;  // last frame Ghost Nav Mode's hold-Triangle Go to Orbit texture was drawn
+
+static u64 prompts_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (u64)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+int d1_prompts_interact_visible(void) {
+    u64 t = atomic_load_explicit(&g_square_prompt_ms, memory_order_relaxed);
+    return t && (prompts_ms() - t) < 200;
+}
+
+int d1_prompts_orbit_visible(void) {
+    u64 t = atomic_load_explicit(&g_orbit_prompt_ms, memory_order_relaxed);
+    return t && (prompts_ms() - t) < 200;
+}
 
 enum { IC_CROSS, IC_CIRCLE, IC_SQUARE, IC_TRIANGLE, IC_R2 = 6, IC_L2, IC_L1, IC_R1, IC_RSTICK = 0x10, IC_LSTICK = 0x12, IC_OPTIONS = 0x18 };
 // actions in settings.c
-enum { A_FWD, A_BACK, A_LEFT, A_RIGHT, A_JUMP, A_CROUCH = 6, A_USE, A_MELEE, A_GRENADE, A_FIRE = 13, A_AIM, A_MENU = 16 };
+enum { A_FWD = D1_KEY_FWD, A_BACK = D1_KEY_BACK, A_LEFT = D1_KEY_LEFT, A_RIGHT = D1_KEY_RIGHT,
+       A_JUMP = D1_KEY_JUMP, A_CROUCH = D1_KEY_CROUCH, A_RELOAD = D1_KEY_RELOAD, A_USE = D1_KEY_INTERACT,
+       A_ORBIT = D1_KEY_ORBIT, A_MELEE = D1_KEY_MELEE, A_GRENADE = D1_KEY_GRENADE,
+       A_FIRE = D1_KEY_FIRE, A_AIM = D1_KEY_AIM, A_MENU = D1_KEY_MENU };
 
 void d1_prompts_input(int pad) { atomic_store_explicit(&g_pad_last, pad, memory_order_relaxed); }
 
+__attribute__((weak)) int d1_mouse_controller_layout_active(void) { return 0; }
+__attribute__((weak)) int d1_mouse_vehicle_ctx(void);
+__attribute__((weak)) int d1_mouse_in_vehicle(void);
+__attribute__((weak)) int d1_mouse_in_sword(void);
+
 static int keys_wanted(void) {
+    if (d1_mouse_controller_layout_active()) return 0;
     return g_debug || g_set.prompts == 1 || (g_set.prompts == 0 && !atomic_load_explicit(&g_pad_last, memory_order_relaxed));
 }
 
@@ -77,6 +105,13 @@ static void key_label(u16 sc, char* out, size_t n) {
     case 225: case 229: snprintf(out, n, "Shift"); return;
     case 226: case 230: snprintf(out, n, "Alt"); return;
     case 57: snprintf(out, n, "Caps"); return;
+    case D1_BIND_LMB: snprintf(out, n, "LMB"); return;
+    case D1_BIND_RMB: snprintf(out, n, "RMB"); return;
+    case D1_BIND_MMB: snprintf(out, n, "MMB"); return;
+    case D1_BIND_MB4: snprintf(out, n, "M4"); return;
+    case D1_BIND_MB5: snprintf(out, n, "M5"); return;
+    case D1_BIND_MWU: snprintf(out, n, "MWU"); return;
+    case D1_BIND_MWD: snprintf(out, n, "MWD"); return;
     }
     // (d1_key_name has one static buffer, shared with the panel: the simple keys are named here)
     if (sc >= 4 && sc <= 29) { snprintf(out, n, "%c", 'A' + sc - 4); return; }
@@ -90,25 +125,57 @@ static void action_label(int a, int second, char* out, size_t n) {
     key_label(second ? (k1 ? k1 : k0) : (k0 ? k0 : k1), out, n);
 }
 
-// The name for button icon U+E000+ic; "" leaves the icon.
-static void icon_label(u32 ic, char* out, size_t n) {
+// The name for button icon U+E000+ic; "" leaves the icon. lone: the text is this icon alone (L1 and R1: a menu's tab mark).
+static void icon_label(u32 ic, int lone, char* out, size_t n) {
     out[0] = 0;
     if (g_debug) { snprintf(out, n, "%04X", 0xE000 + ic); return; }
     int menu = d1_mouse_menu();
+    int tabs = lone && g_set.mouse && d1_mouse_ui_mode() == D1_UI_MODE_CURSOR;
+    int in_veh = !menu && d1_mouse_in_vehicle && d1_mouse_in_vehicle();
+    int in_sword = !menu && !in_veh && d1_mouse_in_sword && d1_mouse_in_sword();
     switch (ic) {
-    case IC_CROSS:  // in menus a click selects (or Enter); in play the jump key
-        if (menu && g_set.mouse) snprintf(out, n, "LMB"); else action_label(A_JUMP, menu, out, n);
+    case IC_CROSS:  // in menus a click selects (or Enter); in play the jump/exit-vehicle key
+        if (menu && g_set.mouse) snprintf(out, n, "LMB");
+        else action_label(in_veh ? D1_KEY_VEH_EXIT : A_JUMP, menu, out, n);
         break;
-    case IC_CIRCLE: if (menu) snprintf(out, n, "Esc"); else action_label(A_CROUCH, 0, out, n); break;
-    case IC_SQUARE: action_label(A_USE, 1, out, n); break;               // E: prompts are about interacting
-    case IC_TRIANGLE: key_label(d1_spare_key(SPARE_TRIANGLE), out, n); break;  // Switch weapon's key, or another
+    case IC_CIRCLE:
+        if (menu) snprintf(out, n, "Esc");
+        else action_label(in_veh ? D1_KEY_VEH_HORN : A_CROUCH, 0, out, n);
+        break;
+    case IC_SQUARE:
+        action_label(in_veh ? D1_KEY_VEH_EXIT : A_USE, 0, out, n);
+        if (!out[0]) action_label(A_RELOAD, 0, out, n);
+        break;
+    case IC_TRIANGLE:
+        // In menus with the mouse on, Triangle (Details, the results screen's Continue) is the right
+        // button; in gameplay (Ghost Nav Mode GO TO ORBIT) it is Return to Orbit (O).
+        if (menu && g_set.mouse) snprintf(out, n, "RMB");
+        else action_label(A_ORBIT, 0, out, n);
+        if (!out[0]) key_label(d1_spare_key(SPARE_TRIANGLE), out, n);
+        break;
     case IC_R2: case IC_L2:
         if (menu) { key_label(d1_spare_key(ic == IC_R2 ? SPARE_R2 : SPARE_L2), out, n); break; }
+        if (in_veh) {
+            int veh_ctx = d1_mouse_vehicle_ctx ? d1_mouse_vehicle_ctx() : 0;
+            int act = (ic == IC_L2) ? D1_KEY_VEH_BOOST
+                                    : ((veh_ctx & D1_VEH_CTX_ARMED) ? D1_KEY_VEH_FIRE : D1_KEY_VEH_BRAKE);
+            action_label(act, 0, out, n);
+            break;
+        }
+        if (in_sword) {
+            action_label(ic == IC_R2 ? D1_KEY_SWORD_HEAVY : D1_KEY_SWORD_BLOCK, 0, out, n);
+            break;
+        }
         action_label(ic == IC_R2 ? A_FIRE : A_AIM, 0, out, n);
         if (!out[0] && g_set.mouse) snprintf(out, n, ic == IC_R2 ? "LMB" : "RMB");
         break;
-    case IC_L1: action_label(A_GRENADE, 0, out, n); break;
-    case IC_R1: action_label(A_MELEE, 0, out, n); break;
+    // With the mouse on, menus change tabs with Left/Right, not with the grenade and melee keys (input.c).
+    case IC_L1:
+        action_label(tabs ? A_LEFT : in_veh ? D1_KEY_VEH_DODGE_L : A_GRENADE, 0, out, n);
+        break;
+    case IC_R1:
+        action_label(tabs ? A_RIGHT : in_veh ? D1_KEY_VEH_DODGE_R : (in_sword ? D1_KEY_SWORD_LIGHT : A_MELEE), 0, out, n);
+        break;
     case IC_OPTIONS: action_label(A_MENU, 0, out, n); break;
     case IC_RSTICK: if (g_set.mouse) snprintf(out, n, "Mouse"); break;
     case IC_LSTICK: {
@@ -258,7 +325,7 @@ static int icon_of(const Part* p) {
     return c >= 0xE000 && c < 0xE040 ? (int)(c - 0xE000) : -1;
 }
 static int face_named(void) {  // all four face buttons have a key: their discs can go
-    for (u32 i = IC_CROSS; i <= IC_TRIANGLE; i++) { char l[LABEL - 2]; icon_label(i, l, sizeof l); if (!l[0]) return 0; }
+    for (u32 i = IC_CROSS; i <= IC_TRIANGLE; i++) { char l[LABEL - 2]; icon_label(i, 0, l, sizeof l); if (!l[0]) return 0; }
     return 1;
 }
 static int is_disc(int ic) { return ic == 0x20 || ic == 0x21; }  // the coloured disc drawn behind a face button
@@ -292,9 +359,9 @@ static u64 swap(u64 rec) {
             if (is_disc(ic) && !g_debug && i + 1 < n) {  // goes with its button's icon
                 int nx = icon_of(&p[i + 1]);
                 char nn[LABEL - 2] = "";
-                if (nx >= 0 && !is_disc(nx)) icon_label((u32)nx, nn, sizeof nn);
+                if (nx >= 0 && !is_disc(nx)) icon_label((u32)nx, 0, nn, sizeof nn);
                 if (nn[0]) continue;
-            } else icon_label((u32)ic, name, sizeof name);
+            } else icon_label((u32)ic, n == 1, name, sizeof name);
             if (!name[0]) note_unmapped(ic);
         }
         Part* q = &b.p[out];
@@ -359,7 +426,7 @@ static int loose_icon(u32 ch, const char* where) {
     int ic = (int)(ch - 0xE000);
     if (is_disc(ic)) return face_named() ? 0 : -1;
     char name[LABEL - 2];
-    icon_label((u32)ic, name, sizeof name);
+    icon_label((u32)ic, 0, name, sizeof name);
     if (!name[0]) { note_unmapped(ic); return -1; }
     static atomic_ullong told;
     if (!(atomic_fetch_or(&told, 1ull << ic) >> ic & 1)) d1_log("[prompts] button icon U+%04X in %s: shown as %s", ch, where, name);
@@ -423,6 +490,12 @@ static void fix_runs(u64 head) {
         u32 n = *(u32*)(run + 0x40);
         if (!t || n > 1024) continue;
         for (u32 i = 0; i < n && t[i]; i++) {
+            // World/Ghost text prompts built in code (0xA66A52 / 0x9B6D58) also expose Square
+            // (Interact) and Triangle (Go to Orbit) visibility even when not drawn as textures.
+            if (t[i] == 0xE002u)
+                atomic_store_explicit(&g_square_prompt_ms, prompts_ms(), memory_order_relaxed);
+            else if (t[i] == 0xE003u)
+                atomic_store_explicit(&g_orbit_prompt_ms, prompts_ms(), memory_order_relaxed);
             int pic = loose_icon(t[i], "a prompt in the world");
             if (pic < 0) continue;
             t[i] = (u16)(PIC_CHAR + pic);
@@ -537,11 +610,16 @@ int d1_prompts_classify(const u8* p, int n) {
         d1_log("[prompts] no button, by its colour: %dx%d picture, colour %d %d %d, shape %dx%d at %d,%d, %d pixels", n, n, R, G, B, w, h, x0, y0, in);
     return best;
 }
-// The picture to show for that button now, or -1 for the game's own
+// The picture to show for that button now, or -1 for the game's own.
+// Always records live hold-prompt visibility (for Interact vs Reload & Return to Orbit) even under gamepad.
 int d1_prompts_button(int button) {
+    if (button == IC_SQUARE)
+        atomic_store_explicit(&g_square_prompt_ms, prompts_ms(), memory_order_relaxed);
+    else if (button == IC_TRIANGLE)
+        atomic_store_explicit(&g_orbit_prompt_ms, prompts_ms(), memory_order_relaxed);
     if (!g_on || g_debug || button < 0 || !keys_wanted()) return -1;
     char name[LABEL - 2];
-    icon_label((u32)button, name, sizeof name);
+    icon_label((u32)button, 0, name, sizeof name);
     if (!name[0]) { note_unmapped(button); return -1; }
     return pic_of(name);
 }

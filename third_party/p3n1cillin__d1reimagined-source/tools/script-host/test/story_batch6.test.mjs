@@ -129,7 +129,7 @@ const STRIKES = [
       "pit_boss_phase.kill_boss_objective", "pit_scan_phase.scan_remains_objective",
     ],
     // objective rows with no phase prefix: the host binds each phase member under the phase's name and then bare
-    bare: ["open_vault_objective", "explore_vault_objective", "destroy_taken_objective", "kill_boss_objective", "scan_remains_objective"],
+    bare: ["open_vault_objective", "explore_vault_objective", "destroy_taken_objective", "kill_boss_objective", "scan_remains_objective", "gate_nav_point"],
     encounters: { bundle_f93d2241: 0xf93d2241, bundle_f9440ab9: 0xf9440ab9, bundle_795379bc: 0x795379bc },
     regions: { "0x4623E38F": [224], baby_ruins: [16], raid_bridge: [128], raid_pit: [136] },
     minMembers: 10,
@@ -346,7 +346,7 @@ for (const strike of STRIKES) {
 
       // a bare-named objective row must really be the one the script drives: its row changes go out
       const group = bs.api.fnv1(typeof strike.phaseBundle === "number" ? "" : strike.phaseBundle) >>> 0;
-      for (const name of strike.bare ?? []) {
+      for (const name of (strike.bare ?? []).filter((n) => !n.endsWith("_nav_point"))) {
         const row = bundles.bundles.find((b) => b.bundle >>> 0 === group).rows.find((r) => r.name === `${name}._player_objective`);
         const driven = messages.some((m) => m.type === "rows" && m.changes.some((c) => c.kind === "playerObjective" && c.item.bundle >>> 0 === group && c.item.typeIndex === row.typeIndex));
         assert.ok(driven, `${name} is driven (its row changes)`);
@@ -366,10 +366,11 @@ for (const strike of STRIKES) {
 }
 
 describe("Paradox: the vault and the scan wait on the player", () => {
-  const read = (n) => readFileSync(join(SCRIPTS, `mission_paradox/es/mission_paradox/mission_paradox/mission_paradox_mission${n}.esp`), "utf8");
+  // without the waypoint lines (test/objective_markers.test.mjs), which sit between a wait and its finish()
+  const read = (n) => readFileSync(join(SCRIPTS, `mission_paradox/es/mission_paradox/mission_paradox/mission_paradox_mission${n}.esp`), "utf8").replace(/^.*\.nav_point_(?:activate|clear)\(.*\n/gm, "");
 
   it("the vault objective arms the gate trigger and waits for the gate trigger, or the baby ruins, not for a timer", () => {
-    assert.match(read(1), /sleep_until\(bundle_795379bc\.gate_reached\(\) or baby_ruins_trigger\.is_triggered\(\)\)[^\n]*\n +open_vault_objective\.finish\(\)/);
+    assert.match(read(1), /sleep_until\(bundle_795379bc\.gate_reached\(\) or baby_ruins_trigger\.is_triggered\(\)(?: or \w+\.entered\(\))?\)[^\n]*\n +open_vault_objective\.finish\(\)/);
     assert.match(read(1), /bundle_795379bc\.arm_gate\(\)/);
     assert.ok(!read(1).includes("sleep(10)"));
   });

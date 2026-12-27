@@ -1,11 +1,13 @@
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -189,8 +191,8 @@ class MacOsHostedScriptTests(unittest.TestCase):
     def test_relay_url_sources_match_linux(self):
         for name in ("D1_LAUNCHER_RELAY_URL", "D1_RELAY_URL", "tester-key", "launcher.env"):
             self.assertIn(name, _func(self.sh, "read_relay_url") + _func(self.sh, "cmd_hosted"))
-        # key at ~/.config/d1reimagined/tester-key, mode 600 checked with BSD stat
-        self.assertIn('CONF_DIR="$HOME/.config/d1reimagined"', self.sh)
+        # key at ~/.config/ProjectTiger/tester-key, mode 600 checked with BSD stat
+        self.assertIn('CONF_DIR="$(d1_folder "$HOME/.config/ProjectTiger" "$HOME/.config/d1reimagined")"', self.sh)
         self.assertIn('stat -f %Lp "$keyfile"', self.sh)
         # the same relay lookup as Linux: the same API default and acceptance rule
         for needle in ('"${D1_RELAY_API:-https://d1reimagined.com/api/tester/relay}"',
@@ -290,7 +292,7 @@ class MacOsHostedScriptTests(unittest.TestCase):
         secret = "wss://sentinel-relay-host.invalid/x"
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            conf = home / ".config" / "d1reimagined"
+            conf = home / ".config" / "ProjectTiger"
             conf.mkdir(parents=True)
             (conf / "launcher.env").write_text(f"D1_RELAY_URL={secret}\n", encoding="utf-8")
             (conf / "tester-key").write_text("sentinel-key\n", encoding="utf-8")
@@ -310,12 +312,120 @@ class MacOsHostedScriptTests(unittest.TestCase):
 
 
 @unittest.skipUnless(find_bash(), "no bash to run d1-linux.sh / d1-mac.sh")
+class OldMacOsTests(unittest.TestCase):
+    """check_macos of d1-mac.sh with a stand-in sw_vers, and the Mac's lines in a bug report."""
+
+    def check(self, version, machine="arm64", sysctl=""):
+        """sysctl: the one name that prints 1, as on an Apple chip."""
+        text = MAC_SH.read_text(encoding="utf-8")
+        start = text.index("check_macos() {")
+        code = "\n".join(["set -euo pipefail", 'sw_vers() { [[ -n "$V" ]] || return 127; printf "%s\\n" "$V"; }',
+                          'uname() { if [[ "$1" == -s ]]; then echo Darwin; else echo "$M"; fi; }',
+                          'sysctl() { [[ "$2" == "$S" ]] || return 1; echo 1; }',
+                          text[start:text.index("\n}\n", start) + 3], "check_macos", "echo started"])
+        env = dict(os.environ, V=version, M=machine, S=sysctl)
+        return subprocess.run([find_bash(), "-c", code], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+
+    def test_a_mac_below_26_is_told_so_and_the_game_does_not_start(self):
+        r = self.check("15.7.7")
+        self.assertEqual((r.returncode, r.stdout), (77, ""), r.stderr)
+        self.assertEqual(r.stderr.strip(), "d1-mac: This Mac runs macOS 15.7.7. Project Tiger needs macOS 26 or newer: its graphics "
+                         "driver does not start on older versions. Update macOS, then press Play again.")
+        for version in ("26.0", "16.0", "10.16", ""):
+            r = self.check(version)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "started\n", ""), version)
+        text = MAC_SH.read_text(encoding="utf-8")
+        for name in ("cmd_pre_start", "cmd_run", "cmd_hosted"):
+            start = text.index(name + "() {")
+            self.assertIn("\n    check_macos\n", text[start:text.index("\n}\n", start)], name)
+
+    def test_an_intel_mac_is_refused_and_rosetta_is_not_one(self):
+        r = self.check("26.0", "x86_64")
+        self.assertEqual((r.returncode, r.stdout), (77, ""), r.stderr)
+        self.assertEqual(r.stderr.strip(), "d1-mac: This Mac has an Intel processor. Project Tiger needs a Mac with an Apple chip (M1 or "
+                         "newer) and macOS 26 or newer.")
+        for name in ("sysctl.proc_translated", "hw.optional.arm64"):
+            r = self.check("26.0", "x86_64", name)
+            self.assertEqual((r.returncode, r.stdout), (0, "started\n"), name)
+
+    def test_a_mac_report_names_the_mac(self):
+        from test_launcher_live_updates import L
+        said = {"-productVersion": "15.7.7", "machdep.cpu.brand_string": "Apple M2", "hw.memsize": str(16 * 1024 ** 3)}
+        run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, said[cmd[-1]] + "\n", "")
+        with mock.patch.object(L, "MAC", True), mock.patch.object(L.subprocess, "run", run), \
+                mock.patch.object(L.platform, "machine", return_value="arm64"):
+            files = dict(L.report_files(None, {}))
+        for line in ("os: macOS 15.7.7 (arm64)", "cpu: Apple M2", "ram: 16 GB"):
+            self.assertIn(line, files["system.txt"].splitlines())
+        self.assertNotIn("desktop:", files["system.txt"])
+        self.assertTrue(files["report.txt"].startswith("Project Tiger macOS launcher "))
+        for said in ("This Mac runs macOS 15.7.7. Project Tiger needs macOS 26 or newer: x.",
+                     "This Mac has an Intel processor. Project Tiger needs a Mac with an Apple chip (M1 or newer) and macOS 26 or newer."):
+            self.assertEqual(L.friendly("d1-mac: " + said), ("This Mac cannot run the game.", said))
+
+
+@unittest.skipUnless(find_bash(), "no bash to run d1-linux.sh / d1-mac.sh")
+class ContainedWaitTests(unittest.TestCase):
+    """confirm_contained of d1-linux.sh and d1-mac.sh with a stand-in clock and emulator: 120 s, more while it works, 540 at most."""
+
+    def wait(self, script: Path, stubs: str, names) -> tuple:
+        text = script.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            code = "\n".join(["set -euo pipefail", "".join(_func(text, n) + "\n}\n" for n in ("busy_deadline", *names)),
+                              'say() { echo "$*"; }', 'die() { echo "$*"; exit 1; }', "kill() { return 0; }",
+                              "sleep() { SECONDS=$((SECONDS + 10)); }", "grep() { return 1; }", 'EMU_USER=none EMU_PID=1 LAB_IP=10.77.0.2 CONTAINED_HOST=127.77.0.2',
+                              stubs, "confirm_contained ."])
+            r = subprocess.run([find_bash(), "-c", code], cwd=tmp, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        seconds = int(re.search(r"did not confirm its contained network in (\d+) s and was stopped", r.stdout).group(1))
+        return seconds, r.stdout.count("still preparing its graphics")
+
+    def check(self, got, limit, said):
+        self.assertGreaterEqual(got[0], limit)
+        self.assertLess(got[0], limit + 15)   # the machine's own seconds count too
+        self.assertEqual(got[1], said)
+
+    def test_linux(self):
+        for work, limit, said in (("$((SECONDS * 100)) 0", 540, 1), ("0 $((SECONDS * 5))", 540, 1), ("5 5", 120, 0)):
+            with self.subTest(work=work):
+                self.check(self.wait(LINUX_SH, f'emu_work() {{ echo "{work}"; }}', ("confirm_contained",)), limit, said)
+
+    def test_macos(self):
+        for time, state, limit, said in (('$((SECONDS / 60)):$((SECONDS % 60)).00', "S", 540, 1), ("0:00.05", "U", 540, 1),
+                                         ("0:00.05", "S", 120, 0)):
+            with self.subTest(time=time, state=state):
+                stubs = f'ps() {{ if [[ "$2" == state= ]]; then echo {state}; else echo "{time}"; fi; }}'
+                self.check(self.wait(MAC_SH, stubs, ("emu_cpu", "confirm_contained")), limit, said)
+
+    def test_the_launchers_show_the_line_every_platform_writes(self):
+        """The boot (Windows) and the two shell scripts write the line; the launcher window of each shows the same sentence."""
+        said = "the emulator is still preparing its graphics"
+        for path in (LINUX_SH, MAC_SH):
+            self.assertIn(f'say "{said}"', path.read_text(encoding="utf-8"), path.name)
+        self.assertIn(f"Write-D1BootProgress '{said}'", (REPO / "tools/ps4_setup/Start-D1ContainedBoot.ps1").read_text(encoding="utf-8-sig"))
+        from test_launcher_live_updates import L     # linux/d1-launcher.py, the Linux and macOS window
+        shown = L.progress_for(said)
+        windows = (REPO / "tools/launcher/src/hosted.cpp").read_text(encoding="utf-8")
+        self.assertIn('find("still preparing its graphics")', windows)
+        self.assertIn(f'return "{shown}";', windows)
+        self.assertIn("d1l::graphicsWaitDetail(", (REPO / "tools/launcher/src/destiny_main.cpp").read_text(encoding="utf-8"))
+
+    def test_linux_reads_the_proc_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "stat").write_bytes(b"7 (a (b) c) S 1 7 7 0 -1 0 0 0 0 0 250 50 0 0 20 0\n")
+            Path(tmp, "io").write_bytes(b"rchar: 9\nsyscr: 42\nsyscw: 1\n")
+            code = "set -euo pipefail\n" + _func(LINUX_SH.read_text(encoding="utf-8"), "emu_work") + "\n}\nemu_work .\nemu_work none\n"
+            r = subprocess.run([find_bash(), "-c", code], cwd=tmp, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(r.stdout.split("\n")[:2], ["300 42", "0 0"], r.stderr)
+
+
+@unittest.skipUnless(find_bash(), "no bash to run d1-linux.sh / d1-mac.sh")
 class SettingsBeatTheProfileTests(unittest.TestCase):
     """apply_emu_env, run for real: the player's Settings win over the profile's values on every emulator start."""
 
     def _run(self, script: Path, settings: dict) -> dict:
         profile = ("D1_FPS=60", "D1_PC_LAYOUT=1", "D1_MOUSE_CURSOR=1", "D1_MOUSE_BUTTONS=1", "D1_MOUSE_LOOK=1",
-                   "D1_PAD_KEEP_KEYBOARD=1", "D1_DRAW_FAST=1")
+                   "D1_PAD_KEEP_KEYBOARD=1", "D1_DRAW_FAST=1", "D1_VIDEO=0")
         code = "set -u\n" + _func(script.read_text(encoding="utf-8"), "apply_emu_env") + "\n}\napply_emu_env emulator.env\nenv\n"
         env = {k: v for k, v in os.environ.items() if not k.startswith("D1_")}
         env.update(settings)
@@ -331,6 +441,7 @@ class SettingsBeatTheProfileTests(unittest.TestCase):
                 self.assertEqual(script.read_text(encoding="utf-8").count('      apply_emu_env "'), starts)
                 got = self._run(script, {"D1_FPS": "0", "D1_PC_LAYOUT": "0"})
                 self.assertEqual((got["D1_FPS"], got["D1_PC_LAYOUT"], got["D1_DRAW_FAST"]), ("0", "0", "1"))
+                self.assertEqual(got["D1_VIDEO"], "1")   # the F10 panel is always there, as on Windows
                 for gone in ("D1_MOUSE_CURSOR", "D1_MOUSE_BUTTONS", "D1_MOUSE_LOOK", "D1_PAD_KEEP_KEYBOARD"):
                     self.assertNotIn(gone, got)
                 got = self._run(script, {})

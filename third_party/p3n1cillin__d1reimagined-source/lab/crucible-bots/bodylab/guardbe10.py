@@ -14,8 +14,7 @@ update 0xC2BD10 is given); at 01:00:17, 03:21:57 and 05:08:3x the list pointer w
 guard, at its call site 0x82BD99 (`mov rax,[r12+0x40]; xor ecx,ecx`), skips the call when either self-relative
 offset is 1 GB or more; it counts refusals.
     guard829.py install | status | remove"""
-import os, sys, struct, ctypes, json
-from ctypes import wintypes as wt
+import os, sys, struct, json
 HERE = os.path.dirname(os.path.abspath(__file__)); MOD = os.path.dirname(HERE)
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(MOD, 'lab'))
 import lab
@@ -45,12 +44,9 @@ def install(g, say=print):
     if any(pad):
         say(f'guard 0x82BE57: not installed, padding 0x18D4440 is not free ({pad.hex()})')
         return None
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.VirtualAllocEx.restype = ctypes.c_void_p
-    k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
-    cave = k32.VirtualAllocEx(p.h, None, 0x1000, 0x3000, 0x40)
+    cave = p.alloc(0x1000, code=True)
     if not cave:
-        say('guard 0x82BE57: VirtualAllocEx failed'); return None
+        say('guard 0x82BE57: no memory in the game'); return None
     c = bytearray(CAVE)
     i = c.index(b'\x11' * 8); c[i:i + 8] = struct.pack('<Q', base + CONT)
     i = c.index(b'\x22' * 8); c[i:i + 8] = struct.pack('<Q', base + BAIL)

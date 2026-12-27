@@ -14,7 +14,7 @@ the relay only moves bytes. The launcher starts this client for hosted sessions.
 d1-relay client --url wss://HOST/relay/v1 (--key-file PATH | env D1_RELAY_KEY) \
     --install-id UUID --release STR --session orbit|mission1|tower \
     [--lab-addr 10.77.0.2] [--loop-addr 127.0.0.1] [--launcher-version V] \
-    [--ports allowlist.json] [--port-offset N] [--low-port-offset N] [--loop-ports 31313,31315] \
+    [--ports allowlist.json] [--port-offset N] [--low-port-offset N] [--move-taken-ports] [--loop-ports 31313,31315] \
     [--activity N] [--items-port PORT]
 ```
 
@@ -30,12 +30,18 @@ offset. Streams are still tagged with the original port, so the server side is u
 client listens on `127.0.0.1:PORT` (that address only) and carries each connection as one items stream
 to the tester's own server set. If the server does not offer it, the client does not listen and logs
 one line saying so.
-Bind failures print `d1-relay: cannot bind <addr>:<port>: <err>` to stderr and exit with code 2.
+`--move-taken-ports` (default off) is for a PC where another program holds one of the ports: each allowlisted
+port P that cannot be bound, on any address or protocol that needs it, is bound instead at one host port
+Q = 20000 + (P % 10000) + 100*i (i = 1..20, the first that binds everywhere), and said before `ready`. The
+boot scripts then set `D1_NET_MOVED_PORTS=P=Q[,...]` for a game that reads it, and pass the flag only then.
+Bind failures (with the flag: no Q binds either) print `d1-relay: cannot bind <addr>:<port>: <err>` to stderr and exit with code 2.
 
 Client stdout lines:
 
 - `d1-relay: ready session=<s> slot=<n>` once, after the first successful handshake
 - `d1-relay: refused: <error>` then exit 3
+- With `--move-taken-ports`, before `ready`: `d1-relay: moved P=Q`, one line per moved port (P the game's own
+  port, before any offset; Q the host port)
 - `d1-relay: ended: <text>` then exit 4: the server closed the session on purpose and the client does not
   reconnect (see "Close codes")
 - `d1-relay: reconnecting` before each retry (backoff 1, 2, 4 ... 30 s; local streams are closed)
@@ -83,6 +89,8 @@ a key revokes it at the next poll; `{"keys":[]}` revokes everybody.
   messages are at most 70000 bytes. Pre-authentication connection limits beyond that (per-IP rates,
   slowloris) are the reverse proxy's job; behind it every peer is the proxy, so there are no per-IP
   limits here.
+- `--seat-dir DIR` (default `/run/d1set`) holds the secret file of each shared set (`ps4/hosting/README.md`); without
+  the file the set has no chat.
 - `--max-sessions-per-tester` (default 2); more are refused with `too many sessions`.
 - Queues are bounded on both sides. A stream with more than 4 MiB waiting for its local socket holds up
   the session (the WebSocket is not read) for up to 10 s, which gives bulk transfers hop-by-hop flow
@@ -138,7 +146,8 @@ On a valid handshake the server reuses the tester's running set or starts one in
 
 While the file named by the `D1R_PAUSE_FILE` environment variable exists, new starts on Our servers
 (the `together` session, and every session of a public key) are refused with `server full`, on which every launcher
-waits and tries again. Running sessions, and testers' own sets, are not affected. The file is looked at on every start:
+waits and tries again. Running sessions, and testers' own sets, are not affected. A game that loses its session
+to the update keeps trying (every 30 s at most) and gets back in when the file is gone. The file is looked at on every start:
 no restart is needed. A tester named in the file, one a line, still
 gets in, so the new version can be checked before everyone is let back; an empty file holds off everyone.
 
@@ -316,15 +325,26 @@ The reason is logged after sanitising (printable ASCII, 64 characters).
 
 ## Wire protocol (v1)
 
-First client message, text JSON: `{"v":1,"session":"orbit"|"mission1"|"tower","tester_key":..,"install_id":..,"launcher_version":..,"release":..}`;
+First client message, text JSON: `{"v":1,"session":"orbit"|"mission1"|"tower","tester_key":..,"install_id":..,"launcher_version":..,"release":..}` (plus `"status":true` from a client that takes STATUS frames);
 reply `{"ok":true,"session":..,"slot":N}` or `{"ok":false,"error":..}` then close. Then binary frames,
 `u8 type | u32 id BE | payload`: `0x01 OPEN_TCP` (u8 role, u16 port), `0x05 OPEN_ITEMS` (no payload; see "Items stream"), `0x04 OPEN_RESULT` (u8 status:
 0 ok, 1 failed, 2 port not allowed, 3 too many streams), `0x02 DATA` (at most 65536 bytes), `0x03 CLOSE`,
-`0x10 UDP` (u8 role, u16 port, datagram), `0x20/0x21 PING/PONG` (u64; an empty payload reads as 0).
+`0x10 UDP` (u8 role, u16 port, datagram), `0x20/0x21 PING/PONG` (u64; an empty payload reads as 0),
+`0x30 STATUS` (server to client only, at most 2048 bytes of JSON; see "Discord status").
 Role 0 is the lab address (10.77.0.2 on the client), role 1 the loopback address. Stream ids must
 increase strictly; reusing one is a protocol error. Unknown frame types close the socket with 1002.
 Limits: 256 streams and 64 UDP flows per session; UDP flows idle 120 s are dropped; 45 s of silence
 ends the session.
+
+## Discord status
+
+A client with `D1_DISCORD_STATUS_FILE` set (and `D1_DISCORD` not `0`) asks for it in its Hello. Only then
+does the server ask the set's activity host (`D1_DISCORD_STATUS_QUERY=1`, UDP on port 4110 of the set's
+own loopback address) what is being played, naming the addresses its own connections for this session
+come from, and send each change down as STATUS. The client writes it to the file. An older client is never
+sent the frame (it would close on it), and an older server ignores the Hello field. When the session drops,
+or the set has not answered for 30 s, the file shows orbit until the next answer. The client takes only
+the project's own picture addresses and short lines from the server.
 
 ## Tests
 

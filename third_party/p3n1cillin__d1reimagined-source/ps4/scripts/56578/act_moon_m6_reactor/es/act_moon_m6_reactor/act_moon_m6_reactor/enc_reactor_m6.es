@@ -8,8 +8,8 @@
 # knight and thralls, the storage's ogre, thralls and troopers), the ledge's dregs, the three
 # minion groups, the chamber's troopers and the boss (squad sq_boss, member __knight_ultra), the
 # button (sp_placement_button) and the reactor prefab (sp_specops_reactor). Authored from the row
-# names; the order is ours. Opened, stand-in (ours): the door (o_door), as the phase's objective
-# starts; the squads are pointed at the encounter's AI objective (obj_reactor_m6). Not written:
+# names; the order is ours. The door (o_door) stands shut until the boss objective, as in one
+# recording; the squads are pointed at the encounter's AI objective (obj_reactor_m6). Not written:
 # the capacitors, the knight's intro performance (per_knight_ultra_intro) and the invincible
 # hop-ons (ho_invincible_boss, sp_specops_reactor.ho_invincible) and their filters, the three
 # minion attack objectives (they are rows of the prefab, not of the encounter's AI objective), the
@@ -78,6 +78,9 @@ act_moon_m6_reactor_squadwait cw_9
 act_moon_m6_reactor_squadwait cw_10
 act_moon_m6_reactor_squadwait cw_11
 act_moon_m6_reactor_squadwait cw_12
+object o_capacitor_a
+sequence seq_ogre_announce  # recorded sequences
+encounter_handle bundle_917e8c7e  # recorded sequences
 
 def arm_squad(sq):
     sq.set_objective(obj_reactor_m6)
@@ -165,6 +168,115 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_moon_m6_reactor: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending():
+            if idle_after([sq_chamber_trooper_a, sq_chamber_trooper_b, sq_minions_a_trooper_a, sq_minions_a_trooper_b, sq_minions_a_thrall_a, sq_minions_a_thrall_b, sq_minions_b_trooper_a, sq_minions_b_trooper_b, sq_minions_b_wizard_a, sq_minions_c_trooper_a, sq_minions_c_trooper_b, sq_minions_c_knight_a, sq_minions_c_knight_b], []) > 0:
+                cw_0.give_up("sq_chamber_trooper_a", sq_chamber_trooper_a, false)
+                cw_1.give_up("sq_chamber_trooper_b", sq_chamber_trooper_b, false)
+                cw_2.give_up("sq_minions_a_trooper_a", sq_minions_a_trooper_a, true)
+                cw_3.give_up("sq_minions_a_trooper_b", sq_minions_a_trooper_b, true)
+                cw_4.give_up("sq_minions_a_thrall_a", sq_minions_a_thrall_a, true)
+                cw_5.give_up("sq_minions_a_thrall_b", sq_minions_a_thrall_b, true)
+                cw_6.give_up("sq_minions_b_trooper_a", sq_minions_b_trooper_a, true)
+                cw_7.give_up("sq_minions_b_trooper_b", sq_minions_b_trooper_b, true)
+                cw_8.give_up("sq_minions_b_wizard_a", sq_minions_b_wizard_a, true)
+                cw_9.give_up("sq_minions_c_trooper_a", sq_minions_c_trooper_a, true)
+                cw_10.give_up("sq_minions_c_trooper_b", sq_minions_c_trooper_b, true)
+                cw_11.give_up("sq_minions_c_knight_a", sq_minions_c_knight_a, true)
+                cw_12.give_up("sq_minions_c_knight_b", sq_minions_c_knight_b, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_minions_a_trooper_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a_trooper_b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a_thrall_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_a_thrall_b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b_trooper_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b_trooper_b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_b_wizard_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c_trooper_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c_trooper_b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c_knight_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_minions_c_knight_b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_chamber_trooper_a:
+        return cw_0.still_for()
+    if sq == sq_chamber_trooper_b:
+        return cw_1.still_for()
+    if sq == sq_minions_a_trooper_a:
+        return cw_2.still_for()
+    if sq == sq_minions_a_trooper_b:
+        return cw_3.still_for()
+    if sq == sq_minions_a_thrall_a:
+        return cw_4.still_for()
+    if sq == sq_minions_a_thrall_b:
+        return cw_5.still_for()
+    if sq == sq_minions_b_trooper_a:
+        return cw_6.still_for()
+    if sq == sq_minions_b_trooper_b:
+        return cw_7.still_for()
+    if sq == sq_minions_b_wizard_a:
+        return cw_8.still_for()
+    if sq == sq_minions_c_trooper_a:
+        return cw_9.still_for()
+    if sq == sq_minions_c_trooper_b:
+        return cw_10.still_for()
+    if sq == sq_minions_c_knight_a:
+        return cw_11.still_for()
+    if sq == sq_minions_c_knight_b:
+        return cw_12.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -214,9 +326,11 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-# stand-in (ours): opened when the area's objective starts; the trigger is not in the rows
-def open_doors():
+# the door stands shut until the boss: one run of the live capture shows it opening as the boss objective is announced
+def shut_doors():
     o_door.create()
+
+def open_doors():
     o_door.set_device_position(1)
 
 def begin_kill():
@@ -269,6 +383,13 @@ def arm_button():
 def button_used():
     return sp_placement_button.used()
 
+# the button's scan lasts until the boss: the part position at the use, 1 as the boss objective is done
+def button_scan():
+    sp_placement_button._object.set_device_position(0.1)
+
+def button_scanned():
+    sp_placement_button._object.set_device_position(1)
+
 def begin_boss():
     sc_boss.wake()
 
@@ -283,3 +404,41 @@ def boss_cleared():
 
 def arm_reactor():
     sp_specops_reactor.arm()
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_entry_trooper_a.area_entered()
+
+# recorded opening orders: the rows and that the original opens them are recorded; the moment (this start) is ours
+def open_recorded_4():
+    o_capacitor_a.create()
+    o_capacitor_a.set_device_position(1)
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    sp_specops_reactor.o_reactor_core.create()
+    sp_specops_reactor.o_reactor_machine.create()
+
+@startup()
+script sc_area():
+    make_area()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sq_storage_ogre.was_reported_alive())
+    seq_ogre_announce.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(sq_chamber_trooper_a.was_reported_alive())
+    sleep_until(sq_chamber_trooper_a.alive_count() == 0)
+    sleep(0.6)
+    bundle_917e8c7e.seq_dialog_reactor_button.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(sp_placement_button.used())
+    sleep(1.3)
+    bundle_917e8c7e.seq_dialog_reactor_button_complete.cue_start()
+# end of recorded sequences

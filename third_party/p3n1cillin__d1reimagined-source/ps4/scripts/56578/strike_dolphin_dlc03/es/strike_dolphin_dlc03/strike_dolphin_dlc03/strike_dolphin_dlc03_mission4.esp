@@ -14,6 +14,7 @@ strike_dolphin_dlc03_objective obj_r1_s2_strike2_phase03_m1
 strike_dolphin_dlc03_goto_area_nav obj_r1_s2_strike2_phase03_m2
 location array
 encounter_handle enc_dolphin_dome_c_dlc03
+encounter_handle enc_dolphin_array_dlc03
 
 script init(): pass
 
@@ -23,10 +24,13 @@ def user_import():
     obj_r1_s2_strike2_phase03_m2.bind_area(array)
 
 script main():
+    enc_dolphin_dome_c_dlc03.place_area_4()
     obj_r1_s2_strike2_phase03_m1.announce()
     enc_dolphin_dome_c_dlc03.begin_array()
-    sleep_until(enc_dolphin_dome_c_dlc03.array_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_dolphin_dome_c_dlc03.array_cleared() or enc_dolphin_array_dlc03.passed())
     obj_r1_s2_strike2_phase03_m1.finish()
     obj_r1_s2_strike2_phase03_m2.announce()
-    sleep_until(obj_r1_s2_strike2_phase03_m2.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(obj_r1_s2_strike2_phase03_m2.reached() or enc_dolphin_array_dlc03.entered())
     obj_r1_s2_strike2_phase03_m2.finish()

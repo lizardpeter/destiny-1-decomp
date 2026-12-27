@@ -9,11 +9,14 @@
 # active), the first and second hangar Fallen squads (slice 104), and the two initial squads (the
 # entry to slice 105); and the mission's placement (obj_placement_m0_m05), which that run shows
 # change as the first hangar objective starts. Not written: the placement's filter, the hangar
-# objective, the gating, exit, ship and wire objects, the four triggers: that run does not show
-# them change or nothing says what places them.
+# objective, the gating and exit objects, the four triggers: that run does not show them change or
+# nothing says what places them. The ship over the arena and its wires (o_ship, o_ship_wires) are
+# created with the gating squad (ours: that run does not show them change).
 
 @activity_bundle(0x062dd95d)
 bool fallen_done = false
+object o_ship
+object o_ship_wires
 squad sq_m0_fallen_gating
 objective obj_m0_hangar_fallen
 squad sq_ch1_fallen_on_playership_1
@@ -58,6 +61,62 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_cosmo_m0_highway: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending():
+            if idle_after([sq_m0_fallen_1, sq_m0_fallen_2], []) > 0:
+                cw_0.give_up("sq_m0_fallen_1", sq_m0_fallen_1, true)
+                cw_1.give_up("sq_m0_fallen_2", sq_m0_fallen_2, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_m0_fallen_1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_m0_fallen_1:
+        return cw_0.still_for()
+    if sq == sq_m0_fallen_2:
+        return cw_1.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -109,6 +168,8 @@ def wait_fall(boss):
 
 def begin_gating():
     obj_placement_m0_m05.place()
+    o_ship.create()
+    o_ship_wires.create()
     sc_gating.wake()
 
 script sc_gating():
@@ -132,3 +193,11 @@ def begin_outro():
 
 script sc_outro():
     place_squads([sq_m0_fallen_init, sq_m0_fallen_init_b], [])
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_m0_fallen_gating.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_m0_fallen_gating.area_passed()

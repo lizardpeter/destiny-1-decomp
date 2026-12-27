@@ -45,7 +45,7 @@ script main():
     obj_m1_o1a.announce()
     bundle_51f665ba.place_tank()
     bundle_6071a5f0.place_road()
-    sleep_until(obj_m1_o1a.reached())
+    sleep_until_timeout(obj_m1_o1a.reached(), 180)  # ours: the waypoint is outside this volume
     bundle_8bd80dbe.door_line()
     obj_m1_o1a.finish()
     sleep(5)  # the 56578 reference notes' timing
@@ -53,9 +53,10 @@ script main():
     obj_m1_o1b.announce()
     enc_dome_a_m1.begin_basement()
     sleep_until(enc_dome_a_m1.placement_used())
-    sleep(12)  # ours: gameplay videos of the original show the next objective 12 to 24 s after the Ghost is used; the shortest
+    sleep(7)  # one run of the live capture (two intervals): the objective ends about 7 s after the Ghost is used
     obj_m1_o1b.finish()
+    sleep(5)  # the same run: the next objective follows 5 s later
     obj_m1_o1c.announce()
-    sleep_until(obj_m1_o1c.reached())
+    sleep_until_timeout(obj_m1_o1c.reached(), 180)  # ours: the waypoint is outside this volume
     bundle_8bd80dbe.basement_line()
     obj_m1_o1c.finish()

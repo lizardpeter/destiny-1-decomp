@@ -6,7 +6,7 @@ under Unicorn) and parses the row table found by inspection of 56578 tags:
   rows (block class 0x808007D3), 0x10 each: u64 type id, u64 offset to the row's name, relative to that field.
 World slices and their bundle tags come from the app's committed worlds/slice-sets.tsv (global, authoritative,
 private tags) and scripts/slice-states.tsv (state hashes). Output = export-bundles.mjs's shape:
-  <out>/<world>.json {build, bundles:[{bundle, rows:[{name,nameHash,typeId,typeIndex}], slotted, tag}], slices, world}
+  <out>/<world>.json {build, bundles:[{bundle, rows:[{name,nameHash,typeId,typeIndex}], slotted, tag, tags}], slices, world}
 Not exported (tiger reads them from linked tags): squad cells, objective tasks, import identifiers, sequences.
 GAME DATA: write OUTSIDE any repository.   bundlexport.py ORACLE PKGDIR EBOOT FIXTURES OUT WORLD [WORLD..]"""
 import json, os, struct, subprocess, sys
@@ -86,9 +86,12 @@ def main():
                 if h not in bundles:
                     try:
                         rows = rows_of(d)
-                        bundles[h] = {'bundle': h, 'rows': rows, 'slotted': len(rows), 'tag': t}
+                        bundles[h] = {'bundle': h, 'rows': rows, 'slotted': len(rows), 'tag': t, 'tags': []}
                     except (ValueError, struct.error) as e:
                         problems.append(f'{world}: tag {t:#x}: {e}')
+                # one bundle can have a tag of its own for the area it is loaded in full in, and an outline for the others
+                if h in bundles and t not in bundles[h]['tags']:
+                    bundles[h]['tags'].append(t)
             ss = int(r['slice_set'])
             slices.append({'bundles': list(dict.fromkeys(hashes)), 'region_hash': int(r['region_hash'], 16), 'slice_set': ss,
                            'state_hash': states.get((world, ss), 0), 'valid': r['valid'] == '1'})

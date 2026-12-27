@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "d1l/session.h"
 
+#include "d1l/hosted.h"
 #include "d1l/upload.h"
 
 #include <algorithm>
@@ -78,6 +79,12 @@ std::string lastLines(std::string_view text, std::size_t count) {
         out += lines[i];
     }
     return out;
+}
+
+std::string scriptsOffNote(std::string_view log) {
+    const std::size_t at = log.find("Mission scripts: off");
+    if (at == std::string_view::npos) return {};
+    return std::string(log.substr(at, log.find_first_of("\r\n", at) - at));
 }
 
 std::string runFolderFromLog(std::string_view log) {
@@ -197,7 +204,7 @@ std::string startFailureText(std::string_view refused, std::string_view bootErr,
     std::string out;
     if (!refusal.empty()) {
         out += "The start was refused:\n\n" + refusal + "\n\n";
-        if (tester) out += "The Setup window opens next: it shows what to fix. Then try again.\n\n";
+        if (setupOpensAfterFailure(tester, refused, bootErr)) out += "The Setup window opens next: it shows what to fix. Then try again.\n\n";
     }
     out += "The game did not start.";
     if (!logTail.empty()) out += "\n\n" + std::string(logTail);

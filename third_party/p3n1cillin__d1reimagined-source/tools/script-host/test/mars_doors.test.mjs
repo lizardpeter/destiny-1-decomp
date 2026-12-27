@@ -53,7 +53,7 @@ describe("script text", () => {
     ].map(at);
     assert.deepEqual(order, [...order].sort((a, b) => a - b));
     assert.match(g, /script lane_ambush\(\):\n {4}sleep\(0\.7\)\n(?: {4}.*\n)* {4}ambush_door\.set_device_position\(1\)/);
-    assert.match(text(M05, "act_mars_m05_warbase_mission5.esp"), /sleep_until\(pf_placement_button_door\.used\(\)\)\n {4}pf_placement_button_door\.disarm\(\)\n {4}enc_gatehouse_m05\.begin_ambush_door\(\)\n {4}sleep_until\(enc_gatehouse_m05\.ambush_door_opened\(\)\)/);
+    assert.match(text(M05, "act_mars_m05_warbase_mission5.esp"), /sleep_until\(pf_placement_button_door\.used\(\)\)\n {4}pf_placement_button_door\.disarm\(\)\n {4}pf_placement_button_door\.scan\(0\.1, 2\)\n {4}enc_gatehouse_m05\.begin_ambush_door\(\)\n {4}sleep_until\(enc_gatehouse_m05\.ambush_door_opened\(\)\)/);
   });
   it("The Black Garden opens the upper garden's door after the boss and the heart's door 27 s after the key's lasers", () => {
     const u = text(M07, "enc_uppergarden_m07.es");
@@ -68,8 +68,9 @@ describe("script text", () => {
     ].map((s) => k.indexOf(s));
     assert.ok(order.every((i) => i >= 0));
     assert.deepEqual(order, [...order].sort((a, b) => a - b));
-    // the block only comes up while the kiosk has not been used
-    assert.match(l, /if not kiosk_seen:\n {8}block_up = true/);
+    // the block comes up as the kiosk is offered, and goes down again if it was used before the block got to 1
+    assert.match(l, /def arm_kiosk\(\):\n {4}sc_block\.wake\(\)\n/);
+    assert.match(l, /if kiosk_seen:\n {8}o_block\.set_device_position\(0\)/);
   });
 });
 
@@ -148,7 +149,10 @@ describe("Exclusion Zone's doors and cages on the content export", { skip }, () 
     const cage = one(e, "o_sparrow_terminal_cage", "pos", 1);
     near(cage, t0 + 23, "the cage goes to 1 3 s later");
     // the door and the lights go to 1 after the cage, before the kill objective is announced
-    const door = one(e, "o_door", "pos", 1);
+    const doors = ev(e, "o_door", "pos", 1).map((x) => x.t);
+    assert.equal(doors.length, 2, "the door is ordered with the control, and again on the way to the checkpoint");
+    assert.ok(doors[1] >= complete(logs, "phase_plains_base.sp_objective_kill"), "the second order comes after the kill");
+    const [door] = doors;
     assert.equal(one(e, "o_lights", "pos", 1), door, "the door and the lights open together");
     assert.ok(door >= cage, "after the cage");
     assert.ok(door < incoming(logs, "phase_plains_base.sp_objective_kill"), "before the kill objective is announced");
@@ -238,8 +242,9 @@ describe("The Black Garden's doors on the content export", { skip }, () => {
     const open = one(e, heartDoor, "pos", 1);
     near(open, key + 27, "the heart's door 27 s after the lasers");
     near(one(e, "sp_specops_door.o_key_lasers", "gone"), open + 4, "the lasers go 4 s after the door");
-    // the door is open before the heart objective is done, and the block has not come up (the kiosk was used before the hydra fell)
+    // the door is open before the heart objective is done; the conflux stood at the kiosk, though it was used before the hydra fell
     assert.ok(open < complete(logs, "phase_lowergarden.sp_objective_heart_goto"), "before the heart objective is done");
-    assert.equal(ev(e, "o_block", "pos").length, 0, "no block once the kiosk has been used");
+    assert.ok(one(e, "o_block", "pos", 1) < k1, "the conflux stands before the scan");
+    near(one(e, "o_block", "pos", 0), k1 + 5, "and goes down when the scan is done");
   });
 });

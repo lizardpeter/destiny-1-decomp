@@ -84,6 +84,7 @@ ${WI}.watch_way()
 sleep_until(sp_objective_goto.reached())
 sp_objective_goto.finish()
 sp_objective_exit.announce()
+${WI}.open_doors()
 ${WI}.begin_way()
 sleep_until(sp_objective_exit.reached())  # a place to reach: no kill is waited on
 sp_objective_exit.finish()`,
@@ -92,7 +93,7 @@ sp_objective_exit.finish()`,
       name: "phase_reactor",
       region: "reactor",
       short: "goto the reactor, kill, button",
-      comment: `the reactor. Three objectives in the capture's order: goto (a volume with its own trigger, active in slice 72), kill (no trigger rows) and the button (no trigger rows; the button is the encounter's sp_placement_button, an object with an interactable bound to it). The chamber's troopers are the kill (ours; gameplay videos of the original show the party fighting in the chamber before it deploys its Ghost there). The entry, foyer and storage squads are on the way: a party that runs past them is not held up. The nav points and the button's phase-side object (row type 61) are not written.`,
+      comment: `the reactor. Three objectives in the capture's order: goto (a volume with its own trigger, active in slice 72), kill (no trigger rows) and the button (no trigger rows; the button is the encounter's sp_placement_button, an object with an interactable bound to it). The chamber's troopers are the kill (ours; gameplay videos of the original show the party fighting in the chamber before it deploys its Ghost there). The entry, foyer and storage squads are on the way: a party that runs past them is not held up. The button's phase-side object (row type 61) is not written.`,
       objectives: ["sp_objective_goto", "sp_objective_kill", "sp_objective_button"],
       encs: [RE],
       body: `${RE}.begin_kill()  # before the goto: the party passes the entry, storage and foyer volumes on the way to it
@@ -106,18 +107,21 @@ sp_objective_kill.finish()
 sp_objective_button.announce()
 ${RE}.arm_button()
 sleep_until(${RE}.button_used())
+${RE}.button_scan()
 sp_objective_button.finish()`,
     },
     {
       name: "phase_reactor_darkness",
       region: "reactor",
       short: "the boss",
-      comment: `the chamber. One objective, the boss (no trigger rows): the knight ultra (squad sq_boss, member __knight_ultra) with the three minion groups. The capture shows the knight's intro performance (per_knight_ultra_intro) turn on at the start of the boss and the invincible hop-on (ho_invincible_boss) shortly after: neither is written (their verbs are not known here). The phase's chamber volume (tv_chamber) and nav point are not written.`,
+      comment: `the chamber. One objective, the boss (no trigger rows): the knight ultra (squad sq_boss, member __knight_ultra) with the three minion groups. The capture shows the knight's intro performance (per_knight_ultra_intro) turn on at the start of the boss and the invincible hop-on (ho_invincible_boss) shortly after: neither is written (their verbs are not known here). The phase's chamber volume (tv_chamber) is not written.`,
       objectives: ["sp_objective_boss"],
       encs: [RE],
       body: `sp_objective_boss.announce()
+${RE}.open_doors()
 ${RE}.begin_boss()
 sleep_until(${RE}.boss_cleared())
+${RE}.button_scanned()
 sp_objective_boss.finish()`,
     },
     {
@@ -223,7 +227,8 @@ def baron_dead():
     },
     {
       bundle: WI,
-      header: `The Hall of Wisdom: the encounter of phase_wisdom, in the bundle ${WI} (slice set 104). The hub's and ledge's dregs, the bridge anchor (with its knight), the neck's knight and troopers, the slope's dregs and the reactor's anchor, knight and troopers. Authored from the row names; the order is ours. The capture serves the slope's squads only during the stretch from Wisdom to the reactor, so the slope and the reactor squads are placed after the exit. Opened, stand-in (ours): the door (o_door), as the phase's objective starts; the squads are pointed at the encounter's AI objective (obj_wisdom_m6). Not written: the kill volumes, the squad groups (the rows list no children) and the pt_wisdom trigger (no volume row).`,
+      lateDoors: "the door stands shut from the start of the phase; one run of the live capture shows it opening as the exit objective is announced",
+      header: `The Hall of Wisdom: the encounter of phase_wisdom, in the bundle ${WI} (slice set 104). The hub's and ledge's dregs, the bridge anchor (with its knight), the neck's knight and troopers, the slope's dregs and the reactor's anchor, knight and troopers. Authored from the row names; the order is ours. The capture serves the slope's squads only during the stretch from Wisdom to the reactor, so the slope and the reactor squads are placed after the exit. The door (o_door) stands shut until the exit objective, as in one recording; the squads are pointed at the encounter's AI objective (obj_wisdom_m6). Not written: the kill volumes, the squad groups (the rows list no children) and the pt_wisdom trigger (no volume row).`,
       body(e) {
         e.trig("pt_bridge", "pt_neck", "pt_reactor");
         e.member("sq_bridge_anchor__knight");
@@ -252,7 +257,8 @@ script sc_reactor():
     },
     {
       bundle: RE,
-      header: `The reactor: the encounter of phase_reactor, phase_reactor_darkness and phase_reactor_final, in the bundle ${RE} (slice set 72). The entry, foyer and storage squads (the foyer's knight and thralls, the storage's ogre, thralls and troopers), the ledge's dregs, the three minion groups, the chamber's troopers and the boss (squad sq_boss, member __knight_ultra), the button (sp_placement_button) and the reactor prefab (sp_specops_reactor). Authored from the row names; the order is ours. Opened, stand-in (ours): the door (o_door), as the phase's objective starts; the squads are pointed at the encounter's AI objective (obj_reactor_m6). Not written: the capacitors, the knight's intro performance (per_knight_ultra_intro) and the invincible hop-ons (ho_invincible_boss, sp_specops_reactor.ho_invincible) and their filters, the three minion attack objectives (they are rows of the prefab, not of the encounter's AI objective), the boss and clear filters, the action points, the kill volume, the announce sequences and the squad groups (the rows list no children).`,
+      lateDoors: "the door stands shut until the boss: one run of the live capture shows it opening as the boss objective is announced",
+      header: `The reactor: the encounter of phase_reactor, phase_reactor_darkness and phase_reactor_final, in the bundle ${RE} (slice set 72). The entry, foyer and storage squads (the foyer's knight and thralls, the storage's ogre, thralls and troopers), the ledge's dregs, the three minion groups, the chamber's troopers and the boss (squad sq_boss, member __knight_ultra), the button (sp_placement_button) and the reactor prefab (sp_specops_reactor). Authored from the row names; the order is ours. The door (o_door) stands shut until the boss objective, as in one recording; the squads are pointed at the encounter's AI objective (obj_reactor_m6). Not written: the capacitors, the knight's intro performance (per_knight_ultra_intro) and the invincible hop-ons (ho_invincible_boss, sp_specops_reactor.ho_invincible) and their filters, the three minion attack objectives (they are rows of the prefab, not of the encounter's AI objective), the boss and clear filters, the action points, the kill volume, the announce sequences and the squad groups (the rows list no children).`,
       extraDecls: [`${W}_interact sp_placement_button`, `${W}_specops sp_specops_reactor`],
       body(e) {
         e.bools.push("at_reactor = false", "chamber_done = false", "boss_done = false");
@@ -297,6 +303,13 @@ def arm_button():
 
 def button_used():
     return sp_placement_button.used()
+
+# the button's scan lasts until the boss: the part position at the use, 1 as the boss objective is done
+def button_scan():
+    sp_placement_button._object.set_device_position(0.1)
+
+def button_scanned():
+    sp_placement_button._object.set_device_position(1)
 
 def begin_boss():
     sc_boss.wake()

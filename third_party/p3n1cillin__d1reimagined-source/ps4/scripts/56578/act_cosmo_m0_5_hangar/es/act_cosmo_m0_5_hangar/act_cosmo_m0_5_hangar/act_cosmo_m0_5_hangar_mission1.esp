@@ -13,6 +13,7 @@ act_cosmo_m0_5_hangar_objective_nav obj_m0_5_o2
 object o_crashed_ship_flare
 encounter_handle bundle_d7f68da0
 encounter_handle bundle_0de80b0d
+encounter_handle bundle_7556a7bb
 
 script init(): pass
 
@@ -27,14 +28,15 @@ script main():
     bundle_0de80b0d.queue_opening_line()
     obj_m0_5_o1.announce()
     bundle_d7f68da0.arm_first()
-    sleep_until(bundle_d7f68da0.first_used())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_d7f68da0.first_used() or bundle_7556a7bb.passed())
     bundle_d7f68da0.disarm_first()
     o_crashed_ship_flare.delete_object()
     obj_m0_5_o1.finish()
     bundle_0de80b0d.after_first_scan()
     obj_m0_5_o2.announce()
     bundle_d7f68da0.arm_second()
-    sleep_until(bundle_d7f68da0.second_used())
+    sleep_until(bundle_d7f68da0.second_used() or bundle_7556a7bb.passed())
     bundle_d7f68da0.disarm_second()
     obj_m0_5_o2.finish()
     bundle_0de80b0d.after_second_scan()

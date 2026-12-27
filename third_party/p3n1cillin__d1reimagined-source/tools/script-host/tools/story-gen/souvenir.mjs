@@ -9,6 +9,7 @@ export const W = "mission_souvenir";
 const SENTRY = "bundle_b6cb0732";
 const FUNERAL = "bundle_04c4619a";
 const RING = "bundle_7cfedd66";
+const ABYSS = "bundle_23064a8e";
 
 // The objective class of the rows with an incoming and a completion line and no trigger. Last Rites' objectives are rows of the phase
 // bundle that carry no phase prefix (goto_lens_objective._player_objective), except the one of the bomb phase.
@@ -39,6 +40,19 @@ def arm():
     taken_area_fx_object.create()
 `;
 
+const CHECKPOINT_CLASS = `${HDR.trim()}
+#
+# es\\${W}\\${W}_checkpoint.esu
+#
+${comment(`A checkpoint as the bundle keeps it (rows checkpoints[i].checkpoint_trigger, .checkpoint_volume and .checkpoint_nav_point). The script arms the trigger (ours); what the original does when it fires, and where a Guardian then comes back, is not written. Our name for the class.`)}
+
+trigger_volume checkpoint_volume
+player_trigger checkpoint_trigger bind(checkpoint_volume)
+
+def arm():
+    checkpoint_trigger.reset()
+`;
+
 const BLIGHTS = ["left_front_blight", "right_front_blight", "left_back_blight", "right_back_blight", "center_back_blight"];
 // The squads of the sentry group in the order one run of the live capture shows them change on the entry to slice 32 (the wizard last, together with the patrols).
 const PATROLS = [
@@ -62,24 +76,46 @@ const BOMB_STEPS = [
 export const spec = {
   world: W,
   phaseBundle: W,
-  start: ["lens", "lens_bridge_phase"],
+  start: ["abyss", "abyss_phase"],
   pad: 24,
+  generic: true, // the abyss devices are not a hand tuning of the squads: the other bundles keep their helpers
+  generic: true, // the abyss devices are not a hand tuning of the squads: the other bundles keep their helpers
   binds: {
-    0: [["interior_trigger", "interior_volume"], ["bridge_trigger", "bridge_volume"], ["end_trigger", "end_volume"]],
-    1: [["end_trigger", "end_volume"]],
+    0: [["exit_trigger", "exit_volume"]],
+    1: [["interior_trigger", "interior_volume"], ["bridge_trigger", "bridge_volume"], ["end_trigger", "end_volume"]],
+    2: [["end_trigger", "end_volume"]],
   },
   carry: "Used by the bridge phase's one carry prefab (carry_hive).",
-  extraClasses: [[OBJECTIVE.cls, OBJECTIVE.text], [`${W}_blight`, BLIGHT_CLASS], [`${W}_taken_fx`, FX_CLASS]],
-  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). The first-slice bundles (0x23064a8e, with eris_squad, and 0x8962f2a4) are not written.`,
-  rootComment: `Last Rites (world ${W}; activity 268 and the activities that name the same world). The root starts nothing of its own: it declares the five phase rows it plays from its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the abyss phase (abyss_phase) is never observed in that run and is not scripted (open); the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences, its cinematics and checkpoints are not written.`,
-  regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: lens is slice set 32 and abyss slice set 0; the region name of slice set 16 was not found). One run of the live capture (Xbox 360, build 51539) shows the client report slice 0 first (the first objective goes active there) and then slice 32. The script starts at 32, the activity table's start (the fixture's; label capture for the second report); that the approach may start in slice set 0 is open. All five phases play in lens (32). The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
+  extraClasses: [[OBJECTIVE.cls, OBJECTIVE.text], [`${W}_blight`, BLIGHT_CLASS], [`${W}_taken_fx`, FX_CLASS], [`${W}_checkpoint`, CHECKPOINT_CLASS]],
+  encountersComment: `The encounters are the mission's own bundles; none has a name found, so each is a file named for its group id. Which phase and objective a squad belongs to is ours; that one run of the live capture serves it, and in which order, is capture (see the README). The abyss bundle (0x23064a8e, slice set 0) is in part; the slice set 16 bundle (0x8962f2a4) is not written.`,
+  rootComment: `Last Rites (world ${W}; activity 268 and the activities that name the same world). The root starts nothing of its own: it declares the six phase rows it plays from its bundle (named ${W}: the FNV-1 of that name is the bundle's group id) in the order they are played, and each phase is the mission file beside it. Authored for this project from the rows of the content export; the start slice, the objective order and the slice sequence come from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label capture); the abyss phase (abyss_phase) is not seen change in that run: it is placed first because goto_lens_objective goes active while the client is in slice set 0 (inferred); the flow inside a phase is read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue and music sequences and its cinematics are not written, and nothing answers its checkpoints' triggers.`,
+  regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: lens is slice set 32 and abyss slice set 0; the region name of slice set 16 was not found). One run of the live capture (Xbox 360, build 51539) shows the client report slice 0 first (the first objective goes active there) and then slice 32. The script starts at 0, in abyss_phase, as the activity table does (the fixture's); the other five phases play in lens (32). The capture is of one run: it gives the order and the slices, not timings, and no timing is taken from it.`,
   sliceNote: "# slices: one run of the live capture (Xbox 360, build 51539); test targets, not constants",
   phases: [
+    {
+      name: "abyss_phase",
+      region: "abyss",
+      short: "cross the abyss to the lens",
+      comment: `the start, so once the party is ready the activity goes live here. One objective, goto_lens_objective, which one run of the live capture shows active while the client is in slice set 0 (capture); it stays active into the lens and is finished there. The bridge and door devices of the slice set 0 bundle (${ABYSS}) are created at position 0; one run of the live capture opens the door about 30 seconds later and raises the bridge about 16 seconds after that, with nothing the player did just before (capture; that it is a plain wait is inferred). Both are device rows (type 22), sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1; without it the bridge is drawn but carries nobody (seen in our lab). Its sixteen checkpoint triggers are armed (ours). The phase ends when its exit trigger has fired (inferred from the row name; trigger firing is never on the wire), and the next phase runs in the lens. Not written: eris_squad (no script here places a standing squad that is not fought), the invisibility hop-on, the state machine, the player filter, the kill and Eris volumes, the abyss maze, abyss Eris and go-to-the-abyss objectives (never active in that run).`,
+      objectives: [],
+      instances: [obj("goto_lens_objective")],
+      decls: [["trigger_volume", "exit_volume"], ["player_trigger", "exit_trigger"]],
+      encs: [ABYSS],
+      body: `${READY}
+goto_lens_objective.announce()
+${ABYSS}.close_ways()
+${ABYSS}.arm_checkpoints()
+sleep(30)
+${ABYSS}.open_door()
+sleep(16)
+${ABYSS}.raise_bridge()
+sleep_until(exit_trigger.is_triggered())`,
+    },
     {
       name: "lens_bridge_phase",
       region: "lens",
       short: "go to the lens, get the key, summon the bridge",
-      comment: `the start, so once the party is ready the activity goes live here. Three objectives in the order one run of the live capture shows them: goto_lens_objective (shown active), lens_get_key_objective and lens_summon_bridge_objective (each announced in that run, never shown active; scripted as reached, labelled so). Their rows carry no phase prefix, so they belong to no phase by name: placing them here is ours. The sentry group (the bundle ${SENTRY}, served on the entry to slice 32) places its ten squads in the order that run shows them change, as the first objective starts (ours: which objective they belong to is not observed). That the first objective is done when the party reaches the phase's interior trigger, the second when the carry prefab's interact object has been used (the key) and the third when its bridge trigger has fired is inferred from the row names; trigger firing is never on the wire. The phase then ends when its end trigger has fired (inferred). The bridge and door devices, the door trigger and the bundle's AI objective are not written.`,
+      comment: `the lens, where the party arrives from the abyss. Three objectives in the order one run of the live capture shows them: goto_lens_objective (shown active; announced in the abyss phase and finished here), lens_get_key_objective and lens_summon_bridge_objective (each announced in that run, never shown active; scripted as reached, labelled so). Their rows carry no phase prefix, so they belong to no phase by name: placing them here is ours. The sentry group (the bundle ${SENTRY}, served on the entry to slice 32) places its ten squads in the order that run shows them change, as the phase starts (ours: which objective they belong to is not observed). That the first objective is done when the party reaches the phase's interior trigger, the second when the carry prefab's interact object has been used (the key) and the third when its bridge trigger has fired is inferred from the row names; trigger firing is never on the wire. The phase then ends when its end trigger has fired (inferred). The bridge and door devices, the door trigger and the bundle's AI objective are not written.`,
       objectives: [],
       instances: [obj("goto_lens_objective"), obj("lens_get_key_objective"), obj("lens_summon_bridge_objective"), [`${W}_carry`, "carry_hive"]],
       decls: [
@@ -88,9 +124,7 @@ export const spec = {
         ["trigger_volume", "end_volume"], ["player_trigger", "end_trigger"],
       ],
       encs: [SENTRY],
-      body: `${READY}
-goto_lens_objective.announce()
-${SENTRY}.place_sentries()
+      body: `${SENTRY}.place_sentries()
 sleep_until(interior_trigger.is_triggered() or bridge_trigger.is_triggered())
 goto_lens_objective.finish()
 lens_get_key_objective.announce()
@@ -118,7 +152,7 @@ lens_goto_funeral_objective.finish()`,
       name: "lens_funeral_phase",
       region: "lens",
       short: "the funeral, the coffin",
-      comment: `the funeral. One objective, coffin_ghost_link_objective (its row carries no phase prefix; placing it here is ours), in the order one run of the live capture shows it. The sarcophagus object is placed as it starts, and so are the four deathsinger chants objects (ours). The funeral's squads (the bundle ${FUNERAL}, served with the sentry group on the entry to slice 32; the wizard, then the catwalk, tower and pit patrols, in the order that run shows them change) are placed as it starts (ours) and the objective is done once they are dead (ours: nothing observed says what counts). The phase's Crota ghost link and nav point are not written.`,
+      comment: `the funeral. One objective, coffin_ghost_link_objective (its row carries no phase prefix; placing it here is ours), in the order one run of the live capture shows it. The sarcophagus object is placed as it starts, and so are the four deathsinger chants objects (ours). The funeral's squads (the bundle ${FUNERAL}, served with the sentry group on the entry to slice 32; the wizard, then the catwalk, tower and pit patrols, in the order that run shows them change) are placed as it starts (ours) and the objective is done once they are dead (ours: nothing observed says what counts). The phase's Crota ghost link is not written.`,
       objectives: [],
       instances: [obj("coffin_ghost_link_objective")],
       decls: [["object", "sarcophagus_object"]],
@@ -158,6 +192,30 @@ set_activity_complete()`,
     },
   ],
   encounters: [
+    {
+      bundle: ABYSS,
+      id: 0x23064a8e,
+      header: `The abyss: the bundle 0x23064a8e (slice set 0; no name found for it). Written: the bridge and door devices and the sixteen checkpoints' triggers. Not written: eris_squad and its member, the invisibility hop-on, the Eris state machine, the player filter, and the kill and Eris volumes.`,
+      body(e) {
+        e.decl("device", "bridge_device");
+        e.decl("device", "door_device");
+        e.decl(`${W}_checkpoint`, "checkpoints");
+        return `# Position 0 first, position 1 in a later update, as one run of the live capture has them.
+def close_ways():
+    bridge_device.set_device_position(0)
+    door_device.set_device_position(0)
+
+def open_door():
+    door_device.set_device_position(1)
+
+def raise_bridge():
+    bridge_device.set_device_position(1)
+
+def arm_checkpoints():
+    for point in checkpoints:
+        point.arm()`;
+      },
+    },
     {
       bundle: SENTRY,
       id: 0xb6cb0732,

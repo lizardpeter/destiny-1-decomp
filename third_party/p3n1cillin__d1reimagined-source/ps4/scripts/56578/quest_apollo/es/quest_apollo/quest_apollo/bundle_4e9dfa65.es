@@ -53,6 +53,63 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("quest_apollo: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending():
+            if idle_after([forward_a_squad, forward_b_squad, rear_squad], []) > 0:
+                cw_0.give_up("forward_a_squad", forward_a_squad, false)
+                cw_1.give_up("forward_b_squad", forward_b_squad, false)
+                cw_2.give_up("rear_squad", rear_squad, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == forward_a_squad:
+        return cw_0.still_for()
+    if sq == forward_b_squad:
+        return cw_1.still_for()
+    if sq == rear_squad:
+        return cw_2.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -107,8 +164,8 @@ def begin_transit():
 
 script sc_transit():
     place_squads([forward_a_squad, forward_b_squad], [])
+    place_group([rear_squad])
     sleep_until(squads_dead([forward_a_squad, forward_b_squad], []))
-    place_squads([rear_squad], [])
     sleep_until(squads_dead([rear_squad], []))
     transit_done = true
 

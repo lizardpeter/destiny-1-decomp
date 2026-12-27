@@ -60,6 +60,7 @@ def render(session, names):
         # The only game-derived inputs: your own files, never in git, a backup that leaves the machine or a log.
         'D1_MANIFEST_FILE': os.environ.get('D1H_MANIFEST') or ROOT + '/manifests/later-56578-full_en.bin',
         'D1_EBOOT': os.environ.get('D1H_EBOOT') or ROOT + '/eboot/later-56578-eboot.elf',
+        'D1_SCRIPTS_MOD': '',   # a mission mod is for your own server: a shared set plays the project's scripts
     }
     if env.get('D1_ACTIVITY_HOST') == '1':
         forced.update({'D1_AH_HOST_TOKEN': '0xD1A0000000000001', 'D1_AH_HOST_TEXT': 'd1ah-d1a0000000000001', 'D1_AH_PORT': '4110'})

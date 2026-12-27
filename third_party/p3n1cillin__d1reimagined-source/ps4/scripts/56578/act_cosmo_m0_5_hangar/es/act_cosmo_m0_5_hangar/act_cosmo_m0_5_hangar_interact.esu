@@ -15,6 +15,9 @@ object _object
 object_filter _object_filter
 activity_flag _activity_flag
 interactable _use
+real scan_part = 0
+real scan_seconds = 0
+bool scan_stays = false
 
 def user_import():
     _use.import_only_bind(_object)
@@ -33,3 +36,25 @@ def disarm():
 
 def used():
     return _use.is_active()
+
+# The Ghost's scan, as recordings of the original show it: the object goes to a part position when it is used and to 1 when
+# the scan is done. It runs on its own thread: no caller waits for it. Our stand-in: a used object is then deleted so that the
+# Ghost comes back. The original keeps it (one recording shows 0.1, 1 about 3 s later and 0 about 29 s after that) and why its
+# Ghost returns is unknown; in a lab run ours stayed at the object until it was deleted.
+def scan(part, seconds):
+    scan_part = part
+    scan_seconds = seconds
+    sc_scan.wake()
+
+# The same for an object that is kept, as it may be a prop the party sees (a terminal, a monitor).
+def scan_standing(part, seconds):
+    scan_stays = true
+    scan(part, seconds)
+
+script sc_scan():
+    _object.set_device_position(scan_part)
+    sleep(scan_seconds)
+    _object.set_device_position(1)
+    sleep(1)  # ours
+    if used() and not scan_stays:
+        _object.delete_object()

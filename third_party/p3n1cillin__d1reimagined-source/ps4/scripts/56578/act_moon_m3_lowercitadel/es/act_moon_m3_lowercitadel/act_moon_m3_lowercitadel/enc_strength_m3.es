@@ -6,15 +6,15 @@
 # Strength: the bundle enc_strength_m3 (slice set 88). The squads, tasks, delays and order are
 # taken from the 56578 reference notes' encounter (every task named is a task of obj_strength_m3
 # in the export), written here from tables. begin_kill() is the bubble: a second on and again a
-# second the console is created, the two guard squads go in on their task and the doors are
-# created and set to 1; the thrall and the entry guards go in a second after pt_intro_thrall, the
-# stairs squads three and six seconds after pt_guard_entry. The reference starts on the bubble
-# volume; the party has crossed it when the kill starts, so this starts at once (ours). The kill
-# is the two guards' deaths or pt_obj (the reference counts eight deaths). begin_interact() is the
-# guards being dead: the volume reset, the console created and, a second on, the doors.
-# begin_defend() is the console used, a table of waits and steps (the cage, the console at 0.3,
-# the spec ops marker, the doors, the squads in waves, the console at 1 at 77 s after the use, the
-# cage going a second later). The reference's cave squads are not placed.
+# second the console is created, the two guard squads go in on their task and the doors (standing
+# shut since shut_way()) are set to 1; the thrall and the entry guards go in a second after
+# pt_intro_thrall, the stairs squads three and six seconds after pt_guard_entry. The reference
+# starts on the bubble volume; the party has crossed it when the kill starts, so this starts at
+# once (ours). The kill is the two guards' deaths or pt_obj (the reference counts eight deaths).
+# begin_interact() is the guards being dead: the volume reset, the console created and, a second
+# on, the doors. begin_defend() is the console used, a table of waits and steps (the cage, the
+# console at 0.3, the spec ops marker, the doors, the squads in waves, the console at 1 at 77 s
+# after the use, the cage going a second later). The reference's cave squads are not placed.
 
 @activity_bundle("enc_strength_m3")
 bool kill_done = false
@@ -52,6 +52,7 @@ object o_gate_selection
 object o_gate_selection_b
 act_moon_m3_lowercitadel_squadwait cw_0
 act_moon_m3_lowercitadel_squadwait cw_1
+encounter_handle bundle_e2388efa  # recorded sequences
 
 def arm_squad(sq):
     pass
@@ -84,6 +85,60 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_moon_m3_lowercitadel: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending():
+            if idle_after([sq_m3_guard_front, sq_m3_guard_rear], []) > 0:
+                cw_0.give_up("sq_m3_guard_front", sq_m3_guard_front, false)
+                cw_1.give_up("sq_m3_guard_rear", sq_m3_guard_rear, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_m3_guard_front:
+        return cw_0.still_for()
+    if sq == sq_m3_guard_rear:
+        return cw_1.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -136,19 +191,24 @@ def wait_fall(boss):
 # stand-in (ours): opened when the area's objective starts; the trigger is not in the rows
 def open_doors():
     o_gate_rush.create()
-    o_gate_rush.set_device_position(1)
     o_gate_intro.create()
-    o_gate_intro.set_device_position(1)
     o_gate_selection.create()
-    o_gate_selection.set_device_position(1)
     o_gate_selection_b.create()
-    o_gate_selection_b.set_device_position(1)
 
 def field(sq, task):
     sq.set_objective(obj_strength_m3)
     sq.set_task(task)
     carry_mark(sq)
     sq.place()
+
+# a door made anew stands shut for a moment: one already ordered open is left as it is
+def make_door():
+    if o_m3_doors.get_device_position() != 1:
+        o_m3_doors.create()
+
+# the way stands shut until the kill starts: one run of the live capture shows it opening only after the goto is done
+def shut_way():
+    o_m3_doors.create()
 
 def begin_kill():
     open_fight.wake()
@@ -161,8 +221,7 @@ script open_fight():
     field(sq_m3_guard_front, "0xE44052CC")
     field(sq_m3_guard_rear, "0xE44052CC")
     pt_obj.reset()
-    o_m3_doors.create()
-    o_m3_doors.set_device_position(1)
+    o_m3_doors.set_device_position(1)  # shut since shut_way()
     at_intro.wake()
     at_stairs.wake()
     sleep_until(squads_dead([sq_m3_guard_front, sq_m3_guard_rear], []))
@@ -196,8 +255,9 @@ def begin_interact():
 script wake_console():
     pt_bubble.reset()
     o_m3_console_scan.create()
+    make_door()
     sleep(1)
-    o_m3_doors.create()
+    o_m3_doors.set_device_position(1)  # open since the kill; again for a start at this phase
 
 def begin_defend():
     scan_run.wake()
@@ -212,7 +272,7 @@ script scan_run():
     sleep(1)
     pt_bubble.reset()
     sleep(2)
-    o_m3_doors.create()
+    make_door()
     sleep(2)
     field(sq_m3_rear, "0x4EA73E1E")
     field(sq_m3_thrall_a, "0xF705539D")
@@ -239,3 +299,16 @@ def spec_ops_up():
 
 def scan_done():
     return o_m3_console_scan.get_device_position() >= 1
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_m3_guard_front.area_entered()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sq_m3_push_a_a.was_reported_alive())
+    sleep_until(sq_m3_push_a_a.alive_count() == 0)
+    sleep(2.5)
+    bundle_e2388efa.seq_d_o2_s04.cue_start()
+# end of recorded sequences

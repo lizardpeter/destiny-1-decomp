@@ -1,0 +1,13 @@
+# A short session for modrun:  modrun mods/chat mods/chat/events.txt
+connect
+net {"mod":"chat","op":"state","you":{"name":"You","title":null,"admin":0},"channels":["fireteam","global"],"fireteam":2,"muted":[]}
+net {"mod":"chat","op":"line","id":1,"ch":"global","from":"Ada","title":"Founder","text":"anyone up for a strike?","t":0}
+net {"mod":"chat","op":"line","id":901,"ch":"global","from":"Ada","title":null,"text":"**** yes","said":"damn yes","t":0}
+frame
+key enter
+text on my way
+frame
+key enter
+net {"mod":"chat","op":"note","kind":"refused","text":"Links aren't allowed in chat.","n":1}
+at 2
+frame

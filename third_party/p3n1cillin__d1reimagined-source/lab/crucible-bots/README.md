@@ -90,7 +90,8 @@ re-deriving and review before anything here is trusted or wired into the launche
    there yet, so Rumble plays as two teams and the bots walk without routes. A later pull request brings them.
 
 `py -3 lab/crucible-bots/bodylab/matchbots.py` keeps watching; `matchbots.py once` handles one match.
-`D1_RUN_STAGING` (run folders) and `D1_SHAD_LOG` (the emulator log) override the default locations.
+`D1_RUN_STAGING` (run folders) and `D1_SHAD_LOG` (the game's log) override the default locations. On Linux and macOS the run folder
+is found through the file the running game writes to, else in `D1_DATA`.
 
 The match HUD, clock and scores in a native Private Match come from the activity host (#1009), not from here,
 and the `crucible-bot-join` / `crucible-bot-report` control lines only do something on a host with #1009.
@@ -98,10 +99,54 @@ and the `crucible-bot-join` / `crucible-bot-report` control lines only do someth
 This is a lab tool: every bot lives inside your one client, so a match simulates a 6v6 rather than exercising
 Crucible matchmaking. Bots that join through `d1-mp`/shadnet matchmaking would test that, later.
 
+## Bots every player sees (`together.py`)
+
+The bots above live inside one client: nobody else sees them. With `"pve_bots": true` and `"shared_bots": true` in `mod.json`, `matchbots.py` fills strikes, raids,
+missions and patrols with players of the fireteam's own session instead, as many as the fireteam is short of. The servers need two
+settings: `D1_AH_SHARED_INSTANCES=1` for the activity host and `D1_BOT_CARDS=1` for the responder (both off by default).
+
+1. The activity host lists them as members of the activity, with the machine id of the console that holds the session: that console plays
+   them. `fireteam-bots N` in its control file says how many seats the fireteam has in all (0: no bots); the host lists N less the
+   fireteam's players, at most 11, so a player who joins takes a bot's place in that list. They go when that console leaves, and an
+   instance somebody else holds (a public area) lists none. The line does not say which console ordered: the first connection in an
+   instance to read the control file takes it, and the holder of that instance's simulation is taken to play the bots. With more
+   than one person or instance on the server that can be the wrong console, so order with only your own fireteam on it.
+2. That console puts them on the session's player list with the game's "find or add player" (`together.c`). The game sends the list to the
+   others, and to whoever joins later, and every game makes the players itself.
+3. The console that holds the session builds their bodies and runs the brains.
+4. The responder answers for their accounts with the cards of the server's own player, under the bots' keys and the names "Bot 1", "Bot 2"
+   (`bot_cards.rs`), so that the others can show a Guardian with gear.
+
+A game takes one player of a console and no more, and each game sees to that itself. So **every** game of the fireteam needs the change
+(`together.py join`; `matchbots.py` makes it), not only the one that plays the bots. Only for one's own server.
+
+By hand, in an activity, on the PC of whoever holds the session (the first one in): `together.py 3` (three bots), then `brainsrun.py` as above.
+`together.py 0` takes them out, `together.py look` says who is on the list.
+
+**Seen in the game:** with one person in Crota's End (56578, tester release 0.1.38, emulator 0f031901), `matchbots.py` filled the raid with five bots;
+all five had bodies, moved with their brains and were still there minutes later, and in an earlier run `together.py 0` took the bots' bodies away. **Not tried yet:** a second person in the fireteam, so how the others see the bots move is open, and whether a
+friend can get into a session whose player list the bots have filled (their place is freed in the server's list, not yet in the game's);
+joining in orbit (they join when the activity has loaded); the Crucible, which still has the bots of one client.
+`tests/test_crucible_bots_together.py` runs the game's own session code on made-up sessions: every console has the same list.
+
 ## Running it
 
-You need Windows, Python 3, the project's emulator build and the local servers, set up as in
-`tools/ps4_setup/README.md`. The scripts read game memory through `tools/ps4_setup/d1-winguest.py`.
+You need Python 3 with numpy, a client of the project and the local servers, set up as in `tools/ps4_setup/README.md`
+(Linux: `linux/d1-linux.sh`). `bodylab/guest.py` is the only file that knows which system and which client it is; everything
+else asks it. The addresses are the same in both clients.
+
+| | With the emulator | Without it (`native/`) |
+|---|---|---|
+| Windows | played, before `guest.py`; with it only tried against a stand-in for the game | the same code; not tried with a match yet |
+| Linux | written; not tried in the game | every hook goes into the real program and it runs on, tried without a level; no match yet |
+| macOS | written; never run. Needs `sudo`, and an emulator that lets itself be opened | (there is no such client) |
+
+- **Linux** lets a program look into another one only when it started it. The bots say so and name the command that allows it
+  until the next restart: `sudo sysctl kernel.yama.ptrace_scope=0`. They stop the game for about a millisecond at a time to
+  put their code in: every thread stands still, and one that is in the middle of the bytes to change is let out first.
+- Pictures of the window (`shot.py`) are made on Windows only.
+- Type `python3` where `py -3` is written, on Linux and macOS.
+
 
 1. Start a session on local servers and load into a Crucible map. The lab used Rusted Lands (135).
 2. Add the bots, then run a match:
@@ -115,6 +160,10 @@ You need Windows, Python 3, the project's emulator build and the local servers, 
    `bodylab/brainsrun.txt`, which ends with hits, crits, kill credits, look error and the aim calibration.
    Writing `stop` to `bodylab/brain-control.txt` ends it early.
 3. Optional: `py -3 lab/crucible-bots/bodylab/spawnscan.py 20` records the map's spawn points.
+
+`matchbots.py` does this by itself for every match you start, for as long as it runs. When a round goes wrong it writes why to `bodylab/matchbots.txt` and starts over; a
+brain run that ended with an error is written down with its last lines. A brain run that a closed game left behind is told to end before the next one begins (and ended
+after twelve seconds), and none of its helper programs opens a window over the game.
 
 ### In a strike (PvE)
 
@@ -191,6 +240,52 @@ no use for the way in below. And it needs:
 
 Without the way in or without the places, `raid.py` gives nobody a job and `holds.py` has the plates, as in any other place.
 
+### In Crota's End (`crota.py`, `hands.py`, `carry.py`)
+
+In `moon_raid_1` each bot has a job for each part, too:
+
+| Part | What they do |
+|---|---|
+| The Hellmouth, the Abyss | On the plate until the bridge stands; from lamp to lamp before you, never long at one (mod.json `raid_lead`, `false`: beside you) |
+| The bridge | One on the plate, one at each totem, the others at the Swordbearer. One takes his sword over and kills the Gatekeeper; three over there hold the far plate for who is left |
+| The hall | With you, the Shriekers first |
+| Ir Yut | Two to each side, to its Wizard and its Shrieker; then all at her |
+| Crota | Boomers, then the Swordbearer. One takes the sword, the others break his shield as it gets to him. The Oversoul is up: everybody at that |
+
+What you do nobody else does: a plate you stand on, a totem you are at, the sword when you go for it. When you stand about for a while they go on without you, as far
+as a part can be done that way.
+
+**How a bot takes a sword.** The game offers what lies on the ground only to the player at the screen. So a bot goes to the sword, holds Square as you would, and then
+its own body's action system is asked for it with the same request the console sends (`bodyops.c`, `TAKE`, made by the game's own thread). Whether it may have it is the
+game's own answer. `carry.py` reads from the game where the swords lie, who has one and for how long.
+
+It needs what the Vault needs (above), with your own files for `moon_raid_1`, and one more: `<world>.squadmap.json` from `lab/script-runner/tools/squadmap.py`, for where the
+squads come from and where they stand. No place of the raid is written down in the code. The lamps of the Abyss have no tool yet: without them (`extra.route` in the places
+file) the bots stay beside you there.
+
+### In King's Fall, the Hall of Souls (`oryx.py`)
+
+In `raid_epiphany` the bots know the first part, the six statues. Two of them go for the Relics, one to each side, and each has somebody with him who clears his way, out
+and home again; the others hold the steps. At the statue the first waits for the second. Take a Relic yourself, and the bot that wanted it stays with the others. When all
+six hum they lead you to the Portal. In the parts after it they stay with you.
+
+A Relic is taken as the sword is: Square held, then the console's own request, from the bot's own body. The game says itself who has it. The raid's way in
+(`raid/raid_hands.mjs`) puts the bot's key on that report, and reports for him that he used the statue.
+
+It needs King's Fall's scripts and the host that goes with them, and your own files for `raid_epiphany`. Some Relics lie where nobody can walk. How to leap for them has no
+tool here yet: without it (`extra.leaps` in the places file: take-off, highest point, landing) no bot gets those: take them yourself. `CB_BOT_KEYS=1` gives every bot a
+name of its own; in a mission the host is then asked for a player bundle for each, so that what the raid puts on one player stays on the bot that earned it.
+
+What came with it for every mode:
+
+- **Eye height.** The bots' shots leave from the eye. How high that is was read once from your body when they started, and a Guardian who crouched just then sent every
+  shot over the heads. It is now a number to begin with (`CB_EYE`) that their own hits correct as they play.
+- **Weak spots.** Where each kind of enemy has its weak spot is learned from the critical hits, yours as well. Until then a few heights are tried, never above the head.
+- **What blows up** (Cursed Thrall) is shot while it is far off, and not at all when it is upon a bot.
+- **Edges.** In a raid nobody steps off the floor the walking map knows, sideways or backwards in a fight either (`CB_PIT_GUARD=0`: off).
+- **A gun's damage** goes out with the body's team as well, where `CB_DAMAGE_TEAMS` applies.
+- The coach marks what became of the shots, and the class shares what the best shot of them learned.
+
 ### What came with the raid and changed for every mode
 
 The Crucible, strikes and patrols use the same brains. These are not behind a setting unless one is named. They were seen in the raid
@@ -219,6 +314,9 @@ Off unless you ask for them:
 | `CB_DAMAGE_TEAMS=1` | A new bot's damage goes out with its team, so its shots spare its own side. Unset: in the raid only; `0`: nowhere |
 | `CB_CRASHCATCH=1` | `crashcatch.py` keeps who called whom when the game ends (`_private/crashes`, the game's memory: it stays on your PC) |
 | `CB_AIMLOG=1` | What every bot's aim did with the game's own enemies (`_private/tmp/aimlog-*.csv.gz`) |
+
+What a run writes without being asked: in a raid, where everybody was once a second (`bodylab/teacher/bots-*.csv`, about 1 MB an hour, a new
+file each run; nothing removes them), and the walking map it worked out (`%LOCALAPPDATA%\matchmaking-bots`, one file per map; it can be deleted).
 
 All of it is 56578 only, unverified.
 
@@ -263,6 +361,8 @@ a row says otherwise.
 | Matchmade Crucible (16 Dec) | A tester on release 0.1.22 (source `1e185823`, emulator `576a1ce`), running this branch's `matchbots.py` and brain: bots filled a **matchmade** Crucible match on the Moon for the first time, and in Private Matches the same day. The tester's verdict: they now play "like bad players, not the unusable ones they were". They still fire and kill, but react slowly after seeing you, rush often (mostly shotgun pushes) and miss a target that stands still by a little. One super was seen. |
 | Crash guards (`guard*.py`) | Each patches a client crash seen after bot rebuilds or in PvE. Each checks the 7-12 bytes it replaces (exactly the bytes its jump overwrites) and that its 14-byte trampoline slot is empty, and refuses to install otherwise. Build 56578 only, unverified. |
 | The Vault of Glass (`raid.py`) | One player with five bots, release 0.1.34 with a host of our own (22 Dec, emulator 0964f419): from the opening to the Gatekeepers' last waves. They hold the plates and the Confluxes, shoot Oracles, take part in the Templar's fight and carry the past's pillar. Still weak: slow at the Oracles, and they die more than a player would. Not seen: Atheon. |
+| Crota's End (`crota.py`) | One player with five bots, release 0.1.34 with a host of our own (emulator 0964f419), started at the bridge: the bridge, the hall and Ir Yut's part to their ends. Every bot picked a sword up by itself and came over; the Gatekeepers died by the sword. Crota was fought and not beaten. Weak: they took long to find a place from which they see Ir Yut's Wizards, and broke Crota's shield at the wrong moment. The Hellmouth and the Abyss: played with an earlier state; there the bots fell off edges and were late at the lamps. |
+| King's Fall, the Hall of Souls (`oryx.py`) | One player with bots, release 0.1.38 with a host of our own (24 Dec), build 56578; the bots' files were an earlier state of these. Bots took Relics by themselves, a second after they came to one. One was carried home to its statue; the second did not come in time, and no statue has been finished with Relics the game itself gave them. Weak: a Phalanx throws a bearer off the bridge, and the brains once stood still for half a minute. |
 
 ## Where help is wanted
 
@@ -283,7 +383,11 @@ a row says otherwise.
 | `bodylab/coach.py` | With no route (raids, arenas): stars and marks per bot change its habits (how early it slows near a place to hold, how far it hunts from you), kept per world |
 | `bodylab/holds.py` | Which places of a raid want holding now (mod.json `holds`), from the script host's call trace and your own volume tables |
 | `bodylab/raid.py`, `bodylab/eyes.py` | The Vault of Glass: one job per bot for each part; where an Oracle can be seen from |
-| `raid/sidecar.mjs`, `raid/raid_state.mjs`, `raid/raid_people.mjs` | The raid's way in: the project's script sidecar with the bots' view of the raid, the volumes' counts and the party's death |
+| `bodylab/crota.py` | Crota's End: one job per bot for each part |
+| `bodylab/oryx.py` | King's Fall: the Hall of Souls |
+| `bodylab/hands.py`, `bodylab/carry.py` | A bot picks up a sword or a Relic, carries it, hits with it and leaps; which of them the game has, and in whose hands |
+| `bodylab/sightmap.py` | The walking map as a picture: what stands between two places |
+| `raid/sidecar.mjs`, `raid/raid_state.mjs`, `raid/raid_people.mjs`, `raid/raid_hands.mjs` | The raid's way in: the project's script sidecar with the bots' view of the raid, the volumes' counts, who carries what and the party's death |
 | `raid/bundletags.py`, `raid/raid_places.py`, `raid/point_sets.py`, `raid/nav_from_packages.py`, `raid/bundle_volumes.py` | Your own places, patrol ways and walking map out of your packages |
 | `bodylab/bodyops.c`, `bodylab/bodyops.py` | Writes into bodies, made by the game's own thread between two frames. The second carries the first compiled; `tests/test_crucible_bots_bodyops.py` runs both on a made-up world and compares |
 | `bodylab/guardcac.py`, `bodylab/crashcatch.py` | A guard for a crash at an area change; who called whom when the game ends (`CB_CRASHCATCH=1`) |

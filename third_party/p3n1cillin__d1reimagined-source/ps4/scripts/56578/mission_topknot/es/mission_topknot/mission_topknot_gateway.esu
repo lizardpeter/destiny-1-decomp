@@ -7,13 +7,14 @@
 # .startup_fx_object). That the object stands from the start of the assault, and that activating
 # it creates the effect and sets the object's device position to 1, is read from the row names;
 # the value is ours (the sibling missions' open). The prefab's device row (gateway_device) is not
-# written, as nothing is sent for one; nor are its two push objects. Our name for the class.
+# written: one run of the live capture shows it only at 0, never open, so that nobody is shut out.
+# Nor are its two push objects. Our name for the class.
 
 object gateway_object
 object startup_fx_object
 
 def place():
-    gateway_object.create()
+    pass
 
 def activate():
     startup_fx_object.create()

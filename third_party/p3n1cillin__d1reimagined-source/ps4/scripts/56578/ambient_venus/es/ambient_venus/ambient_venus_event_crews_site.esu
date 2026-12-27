@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_venus\ambient_venus_event_crews_site.esu
+#
+# One drill site of the extraction crews (rows <event>.pf_point[n].*): its crew, its drill, the
+# beacon over it, the cover around it and the volume that tells who came. Generated
+# (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
+# Bungie's script.
+
+squad sq_event_dropship_troops
+objective obj_event_dropship_pt
+object o_event_dropship_beacon_pt
+object o_event_fiction_device_temp
+static_array<object, 7> o_dropship_cov
+trigger_volume cv_event_dropship_pt
+player_trigger pt_event_dropship bind(cv_event_dropship_pt)
+control_point_set cps_dropship_point_enter
+control_point_set cps_dropship_point_exit
+
+bool leaving = false
+
+def arm():
+    sq_event_dropship_troops.set_objective(obj_event_dropship_pt)
+    sc_gone.wake()
+
+# The objective has two orders, by name (content): "task" holds the crew at its drill, "exit" sends it away.
+def hold():
+    sq_event_dropship_troops.set_task("task")
+
+def mark():
+    o_event_dropship_beacon_pt.create()
+    pt_event_dropship.reset()
+
+def set_up():
+    o_event_fiction_device_temp.create()
+    for cover in o_dropship_cov:
+        cover.create()
+
+def work():
+    o_event_fiction_device_temp.set_device_position(0.2)
+
+def met():
+    return pt_event_dropship.is_triggered()
+
+def beaten():
+    return sq_event_dropship_troops.held_down(1)
+
+# A crew that was not beaten leaves; the drill and the cover around it pack up at once (recorded: the positions).
+def over(last):
+    way = 0.4
+    if last:
+        way = 0.3
+    if not beaten():
+        sq_event_dropship_troops.set_task("exit")
+    o_event_dropship_beacon_pt.set_device_position(1)
+    o_event_fiction_device_temp.set_device_position(way)
+    for cover in o_dropship_cov:
+        cover.set_device_position(way)
+    pt_event_dropship.disable()
+    leaving = true
+
+script sc_gone():
+    while true:
+        sleep_until(leaving)
+        leaving = false
+        sleep(10)  # open value, ours
+        o_event_dropship_beacon_pt.delete_object()
+        o_event_dropship_beacon_pt.set_device_position(0)
+        o_event_fiction_device_temp.delete_object()
+        o_event_fiction_device_temp.set_device_position(0)
+        for cover in o_dropship_cov:
+            cover.delete_object()
+            cover.set_device_position(0)
+
+# The next event may use the place again: whoever is still there goes, and fades away.
+def fades():
+    sq_event_dropship_troops.activate_temperament("temper_despawn")
+
+def clear():
+    sq_event_dropship_troops.remove()
+    sq_event_dropship_troops.deactivate_temperament("temper_despawn")

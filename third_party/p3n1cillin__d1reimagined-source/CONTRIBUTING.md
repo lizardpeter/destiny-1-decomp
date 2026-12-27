@@ -30,6 +30,11 @@ quiet. Everything merged is credited in [CREDITS.md](CREDITS.md) and the release
 With PowerShell, run `./tiger.ps1 doctor` for a path-free readiness summary and tool availability.
 Run `./tiger.ps1 check` for contributor checks; run `./tiger.ps1 check --scripts` separately for mission scripts.
 
+## Working on missions
+
+The [mission sandbox](docs/SANDBOX.md) runs a mission's scripts without the game, in your browser: look at it, take it
+apart, change it, test it, and turn the change into a pull request.
+
 ## Opening a pull request
 
 1. Fork, branch from `main`, and keep the change small and focused.
@@ -40,9 +45,13 @@ Run `./tiger.ps1 check` for contributor checks; run `./tiger.ps1 check --scripts
    Run the optional d1-live process tests separately with matching `D1_GUEST_SYMBOLS` and permission for the
    tracing helper to trace its sibling fixture. See [the CI split](docs/TESTING.md). CI has no game files, so those
    tests skip there.
-4. Run the conventions check, `python3 .github/scripts/check_pr.py --title "area: summary"`, then fill in
-   the template: the change, what you ran (skips and failures included), and what you saw in the game, if
-   anything. Run an analysis tool's controls before citing its output, and don't claim in-game behaviour
+4. Run the conventions check against the branch your pull request targets. If `origin` is your fork and
+   `upstream` is the project, run `git fetch upstream main`, then
+   `python3 .github/scripts/check_pr.py --base upstream/main --title "area: summary"`.
+   The default `origin/main` works for a direct clone but can include unrelated changes when a fork
+   falls behind. `python3 tools/check.py` also accepts `--base upstream/main`.
+5. Fill in the template with the change, what you ran (skips and failures included), and what you
+   saw in the game, if anything. Run an analysis tool's controls before citing its output, and don't claim in-game behaviour
    from unit tests or static exports alone. Working with an AI agent? Point it at [AGENTS.md](AGENTS.md).
 
 Never include game files, extracted assets, firmware, credentials, keys, account records, personal paths

@@ -12,6 +12,9 @@
 # The phase's volume tv_hive and nav point np_core are not written.
 
 quest_radium_goto_nav sp_objective_goto_terminal
+encounter_handle bundle_bc9a36c7
+encounter_handle bundle_c2348fd9
+encounter_handle bundle_8cde803a
 
 script init(): pass
 
@@ -20,6 +23,9 @@ script complete(): pass
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    bundle_bc9a36c7.open_door()
+    bundle_c2348fd9.open_doors()
     sp_objective_goto_terminal.announce()
-    sleep_until(sp_objective_goto_terminal.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(sp_objective_goto_terminal.reached() or bundle_8cde803a.entered())
     sp_objective_goto_terminal.finish()

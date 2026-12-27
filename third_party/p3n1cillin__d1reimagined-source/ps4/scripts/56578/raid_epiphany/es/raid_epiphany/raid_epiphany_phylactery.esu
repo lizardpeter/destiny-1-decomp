@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\raid_epiphany\raid_epiphany_phylactery.esu
+#
+# The Oculus above the Warpriest (row phylactery.o_phylactery_active): there from the
+# start, its device at 1 from the moment he calls upon it until some seconds after it
+# has looked, as in the one run of the original seen. Our name for the class.
+
+object o_phylactery_active
+
+def raise():
+    o_phylactery_active.create()
+    o_phylactery_active.snap_device_position(0)
+
+def open():
+    sc_shut.kill()
+    o_phylactery_active.snap_device_position(1)
+
+def shut():
+    sc_shut.restart()
+
+script sc_shut():
+    sleep(7)                   # open value
+    o_phylactery_active.snap_device_position(0)

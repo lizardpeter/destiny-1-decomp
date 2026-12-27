@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\raid_epiphany\raid_epiphany_blight.esu
+#
+# Where the Taken come out (rows be_<place>.blight; the row be_<place>.sq_taken
+# beside it stood empty in the one run of the original seen, and is not used).
+# The blight is there some seconds before they are, and goes by itself. Those who
+# come out of it stand still at first (temper_blight_spawn): the encounter's
+# squads, so the encounter says which. Our name for the class.
+
+object blight
+
+def open():
+    sc_blight.restart()
+
+script sc_blight():
+    blight.create()
+    sleep(7)                   # open value
+    blight.delete_object()
+
+def shut():
+    sc_blight.kill()
+    blight.delete_object()

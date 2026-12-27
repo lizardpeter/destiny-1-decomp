@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_elevator\mission_elevator_elevator_door.esu
+#
+# The lower door device of a ball elevator prefab (row <name>.d_door_bottom). Our name for the
+# class.
+
+device d_door_bottom
+object o_elevator
+
+def open_bottom():
+    d_door_bottom.set_device_position(1)

@@ -1,0 +1,120 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_accel_com01\patrol_accel_com01_race_17.esu
+#
+# "Energy Spike", the race (rows <name>._player_objective, ._patrol_race_trigger[0] to [16] and ._patrol_race_trigger_gold[0] to [2]), as
+# who made it at Bungie describes it (jonsova.com, "Destiny: The Taken King"): every spike the players go through gives charge, and it
+# drains; 100% is the mission. Fast enough, those still there turn gold and offer Overcharge: five races more, each with more charge a
+# spike and a faster drain, over at 0%, and each done pays more. Row: the objective's texts, 0 the race, 1 to 5 the Overcharges, 11 the
+# offer; 6 to 10 are taken to be what is said of an Overcharge that was done. Capture (one race): one of seven incidents when taken, two
+# before it is done, a second apart, and its own when done. 40 Vanguard reputation and 10 more for each Overcharge (destiny.fandom.com,
+# "Patrol": a faction's 20 and 5 more, half the Vanguard's). Ours: every other number, that one Overcharge follows the other at once, and
+# that the lines after the race's last ones in the client's list belong to the offer. Not written: music, _ho_haste_foot, _nav_pt.
+
+player_objective _player_objective
+static_array<patrol_accel_com01_race_trigger, 17> _patrol_race_trigger
+static_array<patrol_accel_com01_race_trigger, 3> _patrol_race_trigger_gold
+bool dropped = false
+
+def drop():
+    dropped = true
+
+def put_out(spikes):
+    for spike in spikes:
+        spike.put_out()
+
+def take_away(spikes):
+    for spike in spikes:
+        spike.take_away()
+
+# The offer: true when somebody goes through a spike in time, one of those still there or a gold one.
+def overcharge():
+    int left = 300  # tenths of a second
+    bool taken = false
+    for spike in _patrol_race_trigger:
+        spike.shine(1.0)
+    put_out(_patrol_race_trigger_gold)
+    _player_objective.set_directive(11)
+    announce_incident(0xd9dc7f90 + random_range(0, 1))
+    _player_objective.set_active()  # incoming would take it off the screen
+    while left > 0 and not taken and not dropped:
+        sleep(0.1)
+        left = left - 1
+        for spike in _patrol_race_trigger_gold:
+            if spike.passed():
+                taken = true
+        for spike in _patrol_race_trigger:
+            if spike.passed():
+                taken = true
+    take_away(_patrol_race_trigger_gold)
+    take_away(_patrol_race_trigger)
+    for spike in _patrol_race_trigger:
+        spike.shine(0.0)
+    return taken
+
+def show(level):
+    _player_objective.set_directive(level)
+    _player_objective.set_active()
+
+def run():
+    int charge = 0  # hundredths of a percent
+    int shown = 0
+    int time = 0  # tenths of a second
+    int level = 0  # the Overcharge that runs; 0: the race itself
+    int done = 0  # the last one that was done
+    bool over = false
+    dropped = false
+    _player_objective.set_patrol(8)
+    _player_objective.set_directive(0)
+    _player_objective.progress_activate(0, 100)
+    _player_objective.set_incoming()
+    put_out(_patrol_race_trigger)
+    sleep(2)
+    _player_objective.set_active()
+    announce_incident(0x70b0e78a)  # the one of the seven that the capture has; silent in the game, before the spikes are there and after: why is open
+    while not over and not dropped:
+        sleep(0.1)
+        time = time + 1
+        charge = charge - 10 - 8 * level  # 1% a second, and 0.8% more for each Overcharge
+        for spike in _patrol_race_trigger:
+            if spike.step():
+                charge = charge + 1000 + 200 * level
+        if charge <= 0:
+            charge = 0
+            over = level > 0
+        if charge >= 10000:
+            done = level
+            shown = 100
+            _player_objective.progress_update(shown)
+            if level == 0 and time > 900:
+                over = true
+            if level == 5:
+                over = true
+            if not over and level == 0:
+                if overcharge():
+                    put_out(_patrol_race_trigger)
+                else:
+                    over = true
+            if not over:
+                level = level + 1
+                charge = 2500
+                show(level)
+        if not over and charge // 100 != shown:
+            shown = charge // 100
+            _player_objective.progress_update(shown)
+    take_away(_patrol_race_trigger)
+    if not dropped:
+        announce_incident(0x25f89b13)
+        sleep(1)
+        announce_incident(0x454a2b2c)
+        sleep(1.5)
+        if done > 0:
+            _player_objective.set_directive(5 + done)
+        else:
+            _player_objective.set_directive(0)
+        _player_objective.progress_update(100)
+        pay_patrol_mission(40 + 10 * done, 50 + 100 * done, 250 + 50 * done, 0x955a8821)
+        _player_objective.show_complete()
+        sleep(5)  # as long as the game keeps it on the screen
+    _player_objective.clear()

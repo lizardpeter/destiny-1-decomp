@@ -19,6 +19,7 @@ script complete(): pass
 # the fight beside it was never reported cleared and the phase never ended): the place trigger is armed
 # first and the phase ends on it alone; the encounter keeps running on its own thread.
 script main():
+    enc_turtle_lowercitadel_dlc03.place_area_3()
     pf_tv_lowercitadel_entrance.announce()
     enc_turtle_lowercitadel_dlc03.begin_hall()
     # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.

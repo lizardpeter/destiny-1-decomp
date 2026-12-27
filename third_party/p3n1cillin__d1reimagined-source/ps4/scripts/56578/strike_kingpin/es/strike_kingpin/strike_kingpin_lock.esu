@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\strike_kingpin\strike_kingpin_lock.esu
+#
+# A lock of the wormway's door (rows lock[0..2].lock_device in the wormway bundle). Only its
+# device is declared: the lock's objects, key and interaction are not written. Our name for the
+# class.
+
+device lock_device

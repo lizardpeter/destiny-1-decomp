@@ -1,0 +1,11 @@
+# The patrols run by scripts (ps4/scripts/56578/patrol_*) with D1_AH_PUBLIC_AMBIENT=1, beside D1_AH_SCRIPTS_ACTIVITIES (a row
+# there wins), where they have an export (script_bridge.rs `Patrols`). Same form as activities.txt. The groups, start slice
+# sets and hashes are worlds/activities.tsv's; `lifetime=3`: a patrol is active from its first list, as it was without scripts.
+# Venus starts in a private slice set: its first list is that area's own.
+9 patrol_accel_com01 0x349cdad1 @generated start=8 lifetime=3 hash=0x08e75fe9
+10 patrol_shat_com01 0x7cf2807b @generated start=24 lifetime=3 hash=0x937f5faf
+11 patrol_plains_com01 0xed129a7d @generated start=144 lifetime=3 hash=0x198732a1
+93 patrol_deltas_com01 0x0ec11855 @generated start=56 lifetime=3 hash=0x09fa9d74
+95 patrol_plains_com01 0xed129a7d @generated start=144 lifetime=3 hash=0x8ef59712
+96 patrol_accel_com01 0x349cdad1 @generated start=8 lifetime=3 hash=0x4990ddce
+97 patrol_shat_com01 0x7cf2807b @generated start=24 lifetime=3 hash=0x79ea1946

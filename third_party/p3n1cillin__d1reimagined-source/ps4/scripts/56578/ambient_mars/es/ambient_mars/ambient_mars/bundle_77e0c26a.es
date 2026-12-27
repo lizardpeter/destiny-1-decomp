@@ -3,17 +3,20 @@
 #
 # es\ambient_mars\ambient_mars\bundle_77e0c26a.es
 #
-# Mars, slice set 112: ambient bundle 0x77e0c26a, 12 groups, 16 squads. Generated
-# (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad counts.
-# Inferred from the row names: a group's squads take its objective and its monitor opens it. Ours:
-# place on a player or after 20 s, and again once the whole group has been dead 120 s (a group
-# with a monitor row: and no player is in its volume). Open: both numbers. Not Bungie's script.
+# Mars, slice set 112: ambient bundle 0x77e0c26a, 12 groups, 16 squads, 2 patrol beacons.
+# Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad
+# counts. Inferred from the row names: a group's squads take its objective and its monitor opens
+# it. Ours: place on a player or after 20 s, and again once the whole group has been dead 120 s (a
+# group with a monitor row: and no player is in its volume). Open: both numbers. Not Bungie's
+# script. The beacons are there from the start, as the original's were in recorded missions of
+# these areas (act_mars_m01_valley). They are the posts alone: what a player uses at one is the
+# patrol's own (patrol_*).
 
 @activity_bundle(0x77e0c26a)
-ambient_mars_group_1 sp_dropship_grotto
-ambient_mars_group_1 sp_dropship_lz_east
-ambient_mars_group_2 sp_dropship_lz_path
-ambient_mars_group_1 sp_dropship_lz_west
+ambient_mars_group_1_harvester_place sp_dropship_grotto
+ambient_mars_group_1_harvester_place sp_dropship_lz_east
+ambient_mars_group_2_harvester_place sp_dropship_lz_path
+ambient_mars_group_1_harvester_place sp_dropship_lz_west
 ambient_mars_group_1 sp_simple_carrot
 ambient_mars_group_1 sp_simple_garage_ext
 ambient_mars_group_1 sp_simple_garage_int
@@ -22,6 +25,12 @@ ambient_mars_group_2 sp_simple_tower1
 ambient_mars_group_2 sp_simple_tower2
 ambient_mars_group_2 sp_simple_tunnel_front
 ambient_mars_group_1 sp_simple_tunnel_rear
+static_array<object, 2> patrol_beacons
+
+@startup()
+script sc_patrol_beacons():
+    patrol_beacons[0].create()
+    patrol_beacons[1].create()
 
 @startup()
 script sc_ambient():
@@ -58,21 +67,21 @@ script sc_sp_dropship_grotto():
         sp_dropship_grotto.start()
 
 script sc_sp_dropship_lz_east():
-    sleep_until_timeout(sp_dropship_lz_east.reached(), 20)  # open value, ours
+    sleep_until_timeout(sp_dropship_lz_east.reached(), 35)  # open value, ours
     sp_dropship_lz_east.start()
     while true:
         sleep_until(sp_dropship_lz_east.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         sp_dropship_lz_east.start()
 
 script sc_sp_dropship_lz_path():
-    sleep_until_timeout(sp_dropship_lz_path.reached(), 20)  # open value, ours
+    sleep_until_timeout(sp_dropship_lz_path.reached(), 50)  # open value, ours
     sp_dropship_lz_path.start()
     while true:
         sleep_until(sp_dropship_lz_path.back())  # dead 120 s (open value, ours); monitored: no player in its volume
         sp_dropship_lz_path.start()
 
 script sc_sp_dropship_lz_west():
-    sleep_until_timeout(sp_dropship_lz_west.reached(), 20)  # open value, ours
+    sleep_until_timeout(sp_dropship_lz_west.reached(), 65)  # open value, ours
     sp_dropship_lz_west.start()
     while true:
         sleep_until(sp_dropship_lz_west.back())  # dead 120 s (open value, ours); monitored: no player in its volume

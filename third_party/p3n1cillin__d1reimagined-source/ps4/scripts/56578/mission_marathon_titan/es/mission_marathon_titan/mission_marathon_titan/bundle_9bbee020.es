@@ -175,6 +175,87 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_marathon_titan: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending():
+            if idle_after([sq_beam_emitter01, sq_beam_emitter02, sq_beam_focus01, sq_ambush01, sq_ambush02, sq_ambush03, sq_ambush04, sq_ambush05, sq_ambush06, sq_ambush07, sq_ambush08], []) > 0:
+                cw_0.give_up("sq_beam_emitter01", sq_beam_emitter01, false)
+                cw_1.give_up("sq_beam_emitter02", sq_beam_emitter02, false)
+                cw_2.give_up("sq_beam_focus01", sq_beam_focus01, false)
+                cw_3.give_up("sq_ambush01", sq_ambush01, false)
+                cw_4.give_up("sq_ambush02", sq_ambush02, false)
+                cw_5.give_up("sq_ambush03", sq_ambush03, false)
+                cw_6.give_up("sq_ambush04", sq_ambush04, false)
+                cw_11.give_up("sq_ambush05", sq_ambush05, false)
+                cw_12.give_up("sq_ambush06", sq_ambush06, false)
+                cw_13.give_up("sq_ambush07", sq_ambush07, false)
+                cw_14.give_up("sq_ambush08", sq_ambush08, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_beam_emitter01:
+        return cw_0.still_for()
+    if sq == sq_beam_emitter02:
+        return cw_1.still_for()
+    if sq == sq_beam_focus01:
+        return cw_2.still_for()
+    if sq == sq_ambush01:
+        return cw_3.still_for()
+    if sq == sq_ambush02:
+        return cw_4.still_for()
+    if sq == sq_ambush03:
+        return cw_5.still_for()
+    if sq == sq_ambush04:
+        return cw_6.still_for()
+    if sq == sq_ambush05:
+        return cw_11.still_for()
+    if sq == sq_ambush06:
+        return cw_12.still_for()
+    if sq == sq_ambush07:
+        return cw_13.still_for()
+    if sq == sq_ambush08:
+        return cw_14.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:

@@ -19,7 +19,7 @@ OBJECTIVE_WRAPPER, TASKS, NAMES = 0x80800560, 0x8080050B, 0x80800070
 
 
 def refs(d, me):
-    return [v for v in (struct.unpack_from('<I', d, i)[0] for i in range(0, len(d) - 3, 4)) if v >> 24 == 0x80 and v >> 16 != 0x8080 and v != me]
+    return [v for v in (struct.unpack_from('<I', d, i)[0] for i in range(0, len(d) - 3, 4)) if v >> 24 in (0x80, 0x81) and v >> 16 != 0x8080 and v != 0x811C9DC5 and v != me]
 
 
 def block(d, cls, size):

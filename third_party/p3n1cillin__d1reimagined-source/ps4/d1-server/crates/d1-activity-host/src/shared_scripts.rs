@@ -35,9 +35,9 @@
 //! Off (shared instances unset), each connection's handle is its own bridge, the instance of one
 //! member, and nothing changes.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::encounter_framework::Event;
 use crate::messages::ReplicateMembership as RM;
@@ -56,23 +56,39 @@ struct Outbox {
 }
 
 /// The slice set of a client's report (udt 21) that it is in an area: a named or public (empty-name
-/// hash) current slice set, as `State::track_current_slice` reads it. The area is its bits 3-8.
+/// hash) current slice set. The area is its bits 3-8. Every game's first report, slice set 0 without a
+/// name, comes while it still loads and is none.
 fn reported_area(msg: &ClientMessage) -> Option<u32> {
     let ClientMessage::ClientAuthoritativeDataUpdate { struct_image } = msg else { return None };
-    let u = |o: usize| struct_image.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-    u(0xB8).filter(|index| index & 0x3FF != 0x3FF && u(0xBC).is_some_and(|hash| hash != 0))
+    current_set(struct_image)?
+}
+
+/// The slice set a udt 21 says the game is in: Some(None) between two; None when it does not say (a delta without
+/// that record, or the unset record, told from slice set 0 as `State::track_current_slice` does).
+pub(crate) fn current_set(image: &[u8]) -> Option<Option<u32>> {
+    let u = |o: usize| image.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let (index, hash, target) = (u(0xB8)? & 0x3FF, u(0xBC)?, u(0x158)? & 0x3FF);
+    let unset = index == 0 && hash == 0x811C_9DC5 && (target != 0x3FF || image.get(0x1F8) == Some(&0));
+    (hash != 0 && !unset).then(|| (index != 0x3FF).then_some(index))
 }
 
 /// The udt 5 authority blocks: one per area (bubble) of the world, and the world itself.
 const BLOCKS: usize = 65;
 const WORLD_BLOCK: usize = BLOCKS - 1;
 
+/// How long after a game gives an area up (udt 32) it gets it back. The original did so in 445 of 616 cases in the live
+/// captures, wherever the game was going, 0.29 s to 1.93 s later (median 0.42 s): before the game arrives and makes the
+/// area's objects.
+pub(crate) const GIVE_BACK: Duration = Duration::from_millis(400);
+
 /// Who owns each area of a shared world.
 ///
 /// The live hosts granted a lone player every area, and a player who joined another's instance only
-/// the area it was in, with that area's next sequence number; an area taken away went out as
-/// machine 0, sequence 0 (notes/ps4-56578-public-bubble-join-2026-11-06.md). The earliest member
-/// starts as every area's owner and keeps one until it is elsewhere and another member is in it.
+/// the area it was in, with that area's next sequence number
+/// (notes/ps4-56578-public-bubble-join-2026-11-06.md). The earliest member starts as every area's
+/// owner and keeps one until it is elsewhere and another member is in it. An area is taken away
+/// with `applied` set: to the game any new sequence number, 0 too, is a grant it takes up on entering
+/// the area, and only `applied` ends one (eboot 0x2A1AB0, #1306).
 #[derive(Default)]
 struct Areas {
     /// The world these grants are for, and its list's own table.
@@ -81,6 +97,8 @@ struct Areas {
     owner: BTreeMap<usize, (u64, u16)>,
     /// The blocks each member was ever granted: only those need taking away.
     told: BTreeMap<u64, u128>,
+    /// The areas a member's game has given up (udt 32), and when each is due back.
+    gave_up: BTreeMap<(u64, usize), Instant>,
     /// The area each member last reported, and its machine id.
     at: BTreeMap<u64, usize>,
     machines: BTreeMap<u64, [u8; 8]>,
@@ -132,6 +150,13 @@ impl Areas {
         changed
     }
 
+    /// Give `block` its next sequence number, if `member` owns it; whether it did.
+    fn renew(&mut self, member: u64, block: usize) -> bool {
+        let Some((_, seq)) = self.owner.get_mut(&block).filter(|(owner, _)| *owner == member) else { return false };
+        *seq = seq.wrapping_add(1).max(1);
+        true
+    }
+
     /// `member`'s table: its areas, and those taken from it. None when it was never granted any.
     fn table(&self, member: u64) -> Option<SensorAuthority> {
         let (base, told) = (self.base.as_ref()?, *self.told.get(&member)?);
@@ -146,7 +171,10 @@ impl Areas {
                     }
                     entry[8..10].copy_from_slice(&seq.to_le_bytes());
                 }
-                None => entry.fill(0),
+                None => {
+                    entry.fill(0);
+                    entry[10] = u8::from(told >> i & 1 == 1);
+                }
             }
         }
         Some(table)
@@ -168,11 +196,43 @@ struct Shared {
     areas: Areas,
     /// Two or more members shared the instance: the areas are granted by member.
     split: bool,
-    /// Two or more members were served the instance's unscripted world.
+    /// The instance's unscripted world has its table from [`ScriptHandle::cast_table`]: two or more
+    /// members were served it, or a member's game gave up an area of it.
     cast: bool,
+    /// Such areas of an unscripted world (member, area), due their next number.
+    renewals: BTreeSet<(u64, usize)>,
 }
 
 impl Shared {
+    /// A game that moves between two slice sets of one area (a film's end), or leaves an area, gives it up and does
+    /// not take it back by itself: from then on nothing in it lives, no enemy and no door (over 300 such moves inside
+    /// an area in the hosted logs; and an area left and come back to stayed silent). It gets it again ([`GIVE_BACK`]).
+    fn renew(&mut self, member: u64, block: usize) {
+        let granted = if !self.bridge.scripted() {
+            // A social space: [`ScriptHandle::cast_table`] has its table, and may not have loaded it yet.
+            self.renewals.insert((member, block));
+            false
+        } else if !self.split {
+            self.bridge.renew_authority(member, block)
+        } else if self.areas.renew(member, block) {
+            self.areas.table(member).map(|table| self.bridge.grant(member, table)).is_some()
+        } else {
+            false
+        };
+        if granted {
+            tracing::info!("⭐ shared scripts: member {member} gave up area {block}: granted again");
+        }
+    }
+
+    /// The areas given up that are due back by `now`.
+    fn give_back(&mut self, now: Instant) {
+        let due: Vec<(u64, usize)> = self.areas.gave_up.iter().filter(|(_, at)| **at <= now).map(|(k, _)| *k).collect();
+        for (member, block) in due {
+            self.areas.gave_up.remove(&(member, block));
+            self.renew(member, block);
+        }
+    }
+
     /// Keep the areas' owners and what each member was told current. `arrived`: a member whose game
     /// is only now in the world and dropped what came before it.
     fn areas(&mut self, arrived: Option<u64>) {
@@ -243,7 +303,7 @@ impl std::fmt::Debug for ScriptHandle {
 impl ScriptHandle {
     /// A bridge of its own: the instance has one member.
     pub fn solo(bridge: ScriptBridge) -> Self {
-        let shared = Arc::new(Mutex::new(Shared { bridge, outboxes: BTreeMap::new(), next: 0, players: BTreeMap::new(), areas: Areas::default(), split: false, cast: false }));
+        let shared = Arc::new(Mutex::new(Shared { bridge, outboxes: BTreeMap::new(), next: 0, players: BTreeMap::new(), areas: Areas::default(), split: false, cast: false, renewals: BTreeSet::new() }));
         Self::attach(shared)
     }
 
@@ -304,13 +364,25 @@ impl ScriptHandle {
                 }
             }
             s.bridge.set_reporter(s.players.get(&member).copied());
+            let alone = s.outboxes.len() < 2;
+            s.bridge.set_alone(alone);
             s.bridge.on_client_message(msg, activity_index, host_id, now);
             if let ClientMessage::JoinRequest { struct_image } = msg {
+                if let Some(o) = s.outboxes.get_mut(&member) {
+                    o.arrived = false; // another activity on the same connection: a new load
+                }
+                s.areas.at.remove(&member);
                 if let Some(machine) = struct_image.get(RM::JOIN_REQUEST_IDENTITY..RM::JOIN_REQUEST_IDENTITY + 8) {
                     s.areas.machines.insert(member, machine.try_into().unwrap());
+                    s.areas.gave_up.retain(|(m, _), _| *m != member);
+                    s.renewals.retain(|(m, _)| *m != member);
                 }
             }
-            let alone = s.outboxes.len() < 2;
+            if let ClientMessage::Other { user_defined_type: 32, struct_image } = msg {
+                if let Some(block) = struct_image.first().filter(|b| **b < 64) {
+                    s.areas.gave_up.insert((member, usize::from(*block)), now + GIVE_BACK);
+                }
+            }
             let mut arrived = None;
             if let Some(index) = reported_area(msg) {
                 s.areas.at.insert(member, (index >> 3 & 0x3F) as usize);
@@ -331,17 +403,23 @@ impl ScriptHandle {
     }
 
     /// The areas this member runs of an unscripted `world` whose list grants `base` (a social
-    /// space). `None`: the world was never shared, so the list goes out as built, table and all.
+    /// space). `None`: the world was never shared and no given-up area was come back to, so the
+    /// list goes out as built, table and all.
     /// `Some(None)`: it is shared and nothing was ever granted to this member.
     pub fn cast_table(&self, world: u64, base: &SensorAuthority) -> Option<Option<SensorAuthority>> {
         let member = self.member;
         self.with(|s| {
-            s.cast |= s.outboxes.len() > 1;
+            s.cast |= s.outboxes.len() > 1 || !s.renewals.is_empty();
             if !s.cast {
                 return None;
             }
             let present: Vec<u64> = s.outboxes.keys().copied().collect();
             s.areas.load(world, base, *present.first()?);
+            for (m, block) in std::mem::take(&mut s.renewals) {
+                if s.areas.renew(m, block) {
+                    tracing::info!("⭐ shared scripts: member {m} gave up area {block}: granted again");
+                }
+            }
             s.areas.settle(&present);
             Some(s.areas.table(member))
         })
@@ -356,14 +434,37 @@ impl ScriptHandle {
         self.with(|s| s.bridge.teleport_finished(region, now));
     }
 
+    /// See [`ScriptBridge::world_restart`]: the same for every member.
+    pub fn world_restart(&self) -> Option<crate::script_bridge::WorldRestart> {
+        self.with(|s| s.bridge.world_restart())
+    }
+
+    /// See [`ScriptBridge::restart_arrived`].
+    pub fn restart_arrived(&self, epoch: u8) {
+        self.with(|s| {
+            s.bridge.set_reporter(s.players.get(&self.member).copied());
+            s.bridge.restart_arrived(epoch);
+        });
+    }
+
     /// See [`ScriptBridge::client_sensed`]: any member's udt 6.
     pub fn client_sensed(&self, now: Instant) {
-        self.with(|s| s.bridge.client_sensed(now));
+        self.with(|s| s.bridge.client_sensed_by(s.players.get(&self.member).copied(), now));
+    }
+
+    /// See [`ScriptBridge::player_team_sensed`]: each member reports its own player's team.
+    pub fn player_team_sensed(&self, rows: &[crate::script_bridge::PlayerRowSense]) {
+        self.with(|s| s.bridge.player_team_sensed(rows));
     }
 
     /// See [`ScriptBridge::player_row_sense`]: each member reports its own player's senses.
     pub fn player_row_sense(&self, key: &str, rows: &[crate::script_bridge::PlayerRowSense], now: Instant) {
         self.with(|s| s.bridge.player_row_sense(key, rows, now));
+    }
+
+    /// See [`ScriptBridge::guest_joins`]: somebody plays along who is no member.
+    pub fn guest_joins(&self, key: [u8; 8]) {
+        self.with(|s| s.bridge.guest_joins(key));
     }
 
     /// See [`ScriptBridge::sandbox`] (`D1_SANDBOX`).
@@ -391,11 +492,17 @@ impl ScriptHandle {
         self.with(|s| s.bridge.set_served_start(region));
     }
 
+    /// [`Shared::give_back`] for a social space, whose rows do not come through [`Self::sensor_due`].
+    pub fn give_back(&self, now: Instant) {
+        self.with(|s| s.give_back(now));
+    }
+
     /// See [`ScriptBridge::sensor_due`]: a frame the bridge built goes to every member; this
     /// returns this member's next one.
     pub fn sensor_due(&self, now: Instant) -> Option<Vec<u8>> {
         let member = self.member;
         self.with(|s| {
+            s.give_back(now);
             if let Some(frame) = s.bridge.sensor_due(now) {
                 // A list built before a second member came carries the table: the owner's alone.
                 let (first, carries) = (s.outboxes.keys().next().copied(), frame.get(1).is_some_and(|b| b & 0x80 != 0));
@@ -540,6 +647,7 @@ mod tests {
 
     fn entry(t: &SensorAuthority, block: usize) -> (u8, u16) {
         let e = 4 + 12 * block;
+        assert_eq!(t.image[e + 10] == 1, t.changed >> block & 1 == 1 && t.image[e] == 0, "applied: taken away, and only then");
         (t.image[e], u16::from_le_bytes([t.image[e + 8], t.image[e + 9]]))
     }
 
@@ -561,7 +669,7 @@ mod tests {
         assert_eq!(areas.settle(&[A, B]), [A, B]);
         let (a, b) = (areas.table(A).unwrap(), areas.table(B).unwrap());
         assert_eq!((entry(&a, 7), entry(&a, 8), entry(&a, WORLD_BLOCK)), ((0, 0), (0xAA, 1), (0xAA, 1)), "taken away");
-        assert_eq!((b.changed, entry(&b, 7)), (1 << 7, (0xBB, 2)), "only the area it is in, with its next sequence");
+        assert_eq!((b.changed, entry(&b, 7), entry(&b, 8)), (1 << 7, (0xBB, 2), (0, 0)), "only the area it is in, with its next sequence");
         assert!(areas.runs_its_area(A) && areas.runs_its_area(B));
 
         // A comes back: B keeps it. B follows to 8, which A left for 7: they swap.

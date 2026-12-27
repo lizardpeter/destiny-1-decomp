@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_shat_com01\patrol_shat_com01_loot.esu
+#
+# "Collect" (rows <name>._player_objective and ._loot[0]): some of the enemies of one kind the players kill drop a piece (the row's
+# content: 7 of 10), the client's own work while the loot row is enabled, and it says which row's piece was picked up. Incidents by
+# name hash: one of four, the ones beside the recorded one; done, bounty_complete and the one recorded for it. 40 Vanguard
+# reputation as since the update of April 2016 (Game Informer, 3 April 2016). Ours: 5 pieces, 50 Glimmer and 250 XP.
+
+player_objective _player_objective
+static_array<loot, 1> _loot
+bool dropped = false
+
+def drop():
+    dropped = true
+
+def run():
+    int done = 0
+    dropped = false
+    announce_incident(0xcdb445e0 + random_range(0, 3))
+    _player_objective.set_patrol(4)
+    _player_objective.progress_activate(0, 5)
+    _player_objective.set_incoming()
+    _loot[0].enable()
+    sleep(2)
+    _player_objective.set_active()
+    while done < 5 and not dropped:
+        sleep_until(_loot[0].get_count() != done or dropped)
+        done = _loot[0].get_count()
+        if done > 5:
+            done = 5
+        _player_objective.progress_update(done)
+    _loot[0].disable()
+    if not dropped:
+        pay_patrol_mission(40, 50, 250, 0x03e95200)
+        _player_objective.show_complete()
+        sleep(5)  # as long as the game keeps it on the screen
+    _player_objective.clear()

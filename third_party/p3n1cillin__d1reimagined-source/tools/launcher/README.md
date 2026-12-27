@@ -16,7 +16,7 @@ does this folder.
 ## What you need
 
 - The lab set up as in [tools/ps4_setup/README.md](../ps4_setup/README.md): your own 56578 copy, the project's
-  shadPS4 fork, `D1_ROOT` (or `%APPDATA%\d1reimagined\paths.json`), and the contained lab network
+  shadPS4 fork, `D1_ROOT` (or `%APPDATA%\ProjectTiger\paths.json`), and the contained lab network
   (`tools/ps4_setup/d1-lab-net.cmd`, run once by you; see [docs/full-game-test.md](../../docs/full-game-test.md)).
   Destiny.exe changes none of that: no firewall rule, no hosts entry. Destiny.exe never elevates itself; in a tester release the Setup window can start tools\ps4_setup\d1-lab-net.cmd as administrator through Windows' own UAC prompt, only when the tester presses "Set up network (administrator)".
 - PowerShell 7 (`pwsh.exe`): the lab scripts start `pwsh` themselves. A tester release carries the official portable
@@ -38,7 +38,7 @@ no network setup, no game-data preparation and no PowerShell install (`bin\pwsh`
 2. **Your tester key**: paste the key from `/tester-key` in the Discord (**Paste**, or Ctrl+V into the box; the box hides what
    is typed). The text is trimmed of blanks and quotes, lower case is accepted and raised (`d1t_` stays), and a text that is
    not shaped like a key (`d1t_` and 32 characters of 0-9, A-Z without I, L, O, U) is refused at once with a plain sentence and
-   no request (`d1l::parseTesterKey`). A kept key is replaced atomically in `%LOCALAPPDATA%\d1reimagined\tester-key.txt` (one
+   no request (`d1l::parseTesterKey`). A kept key is replaced atomically in `%LOCALAPPDATA%\ProjectTiger\tester-key.txt` (one
    line, UTF-8, readable by this Windows user only) and shown with all but its last four characters hidden, with **Change key**.
    **Open Discord** opens `https://d1reimagined.com/discord`. The key is never logged, shown in full after saving, put in a report
    (it is in the report redaction), on a command line or in the environment.
@@ -67,7 +67,7 @@ no network setup, no game-data preparation and no PowerShell install (`bin\pwsh`
    Cancel. Exit code 76 (a new key the VPS has not learned): every 15 s for at most 3 minutes, then the key dialog. Neither is a
    crash: no error dialog and no crash-report offer (`d1l::nextRetry`). Cancel during a countdown returns to Home at once.
 6. **Settings > Servers** (tester release): "Our servers (recommended)" or "This PC", written as `D1_SERVERS` in `launcher.env`;
-   "This PC" needs the one-time network setup and prepared game data (the steps below). The tab also has **Change key**.
+   "This PC" needs prepared game data (the steps below) and changes nothing in Windows. The tab also has **Change key**.
    Our servers are multiplayer only, as the original game is: every Play on Our servers (Home tiles, `--orbit` / `--mission1` / `--tower`,
    the Missions & strikes list) starts the session `together`, the shared server set where testers invite each other from the game's own
    roster. The test server (`D1_TEST_RELAY_URL`) keeps its own session choices, and has a **Play together** button for its own shared set
@@ -85,11 +85,12 @@ of the game is in the zip.
 1. Unzip anywhere and run `Destiny.exe`. With no game dump set, the **Setup** screen opens by itself and looks for the
    dump (it is also the **Setup** tile and the status pill at the top right of the home screen, to run it again).
    The home screen shows **one** primary button, the next step from the failing checks (`d1l::nextStepFor`):
-   **Find your game**, **Prepare game data**, **Set up the network (needs admin once)**, then **Play**.
+   **Find your game**, **Prepare game data**, then **Play**. The network steps below appear only with an older emulator, which
+   has no network of its own: **Set up the network (needs admin once)**.
    **Set up everything** (the big button at the top of Setup) does those steps in order and stops when one needs the tester:
-   it finds the game (`-FindGame`), runs **Prepare game data** (`-MakeManifest`), then the network setup (`d1-lab-net.cmd`, one
-   Windows administrator prompt), then checks again; a row of four marks (Find your game, Prepare game data, Set up the network,
-   Check everything) shows done, running and needs-you. Each step never repeats in one run (`d1l::guidedNext`), so a step that
+   it finds the game (`-FindGame`), runs **Prepare game data** (`-MakeManifest`), then, for an older emulator, the network
+   setup (`d1-lab-net.cmd`, one Windows administrator prompt), then checks again; a row of marks (Find your game, Prepare game
+   data, Set up the network when it is listed, Check everything) shows done, running and needs-you. Each step never repeats in one run (`d1l::guidedNext`), so a step that
    did not work stops the run with a plain sentence instead of looping. When every check passes, Setup closes by itself and the
    home screen opens with **Play** focused. Each step also has its own button (**Find my game**, **Prepare data**, **Set up
    network**, **Check again**) and its own **Fix** button on the failing check.
@@ -98,10 +99,14 @@ of the game is in the zip.
    a network or CD drive. It returns `{"candidates":[{"path","title_id","version","region","supported","reason"}],"searched":[...],"timed_out":bool}`.
    One supported candidate fills the **Game dump** box and the checks run; several are listed in the right-hand panel
    ("Use this"); unsupported ones are listed with the region message. A dump chosen with **Browse** is treated the same.
-   **Data folder**: where game data and run files go (default `%LOCALAPPDATA%\D1Reimagined`).
+   **Data folder**: where game data and run files go (default `%LOCALAPPDATA%\ProjectTiger`). The folders under `%APPDATA%` and
+   `%LOCALAPPDATA%` that launchers up to 0.1.39 used are renamed to `ProjectTiger` at the first start, with a hidden junction left at the
+   old name, so saved paths and an older launcher keep using the same files. Nothing is copied or deleted; a folder that cannot be
+   renamed stays in use under its old name and is tried again at the next start (`src/folders.cpp`). Going back to an older release: its
+   network-rule removal does not know the new firewall group name (`Project Tiger servers`), so remove the rules with this release first.
    **Game dump**: the `CUSA00219` folder (it holds `eboot.bin`, `sce_sys\param.sfo` and `packages\`), or the folder
    that contains exactly one `CUSA00219` folder. Choosing one writes
-   `%APPDATA%\d1reimagined\paths.json`, or the file `D1_PATHS_CONFIG` names as in `tools/ps4_setup/D1Paths.ps1` (`root`, `game`, `shadps4`, `server_bin`; other keys already in it are kept) and runs
+   `%APPDATA%\ProjectTiger\paths.json`, or the file `D1_PATHS_CONFIG` names as in `tools/ps4_setup/D1Paths.ps1` (`root`, `game`, `shadps4`, `server_bin`; other keys already in it are kept) and runs
    `pwsh -NoProfile -ExecutionPolicy Bypass -File tools\ps4_setup\d1-tester-setup.ps1 -Json`. Each check (pwsh, game, eboot_pin, param_sfo,
    packages, manifest, eboot_elf, emulator, emulator_config, servers, network; an id the launcher does not know is shown as a plain row) is a row: a tick or a cross, what was found, and the fix.
 3. **Prepare game data** runs by itself after a supported dump is chosen, when the manifest or eboot_elf check fails (it runs the same script with `-MakeManifest`; it can take a
@@ -115,7 +120,7 @@ of the game is in the zip.
    process' PATH does not list yet) and checks everything by itself. Without `winget` it opens the download page (https://aka.ms/powershell)
    and says so. Destiny.exe elevates nothing for this: `winget` asks Windows itself if it needs to.
 6. When every row passes, close the Setup screen (Esc) and press **Play** on **Orbit** or **Mission 1** (the last session you
-   started is selected next time; it is kept in `%APPDATA%\d1reimagined\launcher-state.txt`). In tester mode
+   started is selected next time; it is kept in `%APPDATA%\ProjectTiger\launcher-state.txt`). In tester mode
    **The Tower** plays with either servers (Settings > Servers): it runs a short Mission 1 that finishes by itself after a few
    minutes (`lab-agr-quick-only-steps.txt`, as our servers' tower session) and you hold CONTINUE on the rewards screen to go
    to the Tower (#660).
@@ -159,7 +164,7 @@ of the game is in the zip.
    of the files in the zip are hidden like their contents. The files are gathered on a worker thread (Save bug report shows a
    message and then the result; the Send dialog shows "Gathering the files..." with Send disabled until they are ready), so the window keeps
    drawing; closing the dialog or the launcher meanwhile is safe.
-8. **Send report…** (home screen, next to Save bug report) sends that same report to the project, only after you press **Send**. The dialog has a box for what happened, an optional contact, the list of files that go (one zip, at most 25 MB; if it is larger, the largest logs are left out first and report.txt says so), **Open the zip** to look at exactly what is sent, and this sentence: "Logs can contain details about your PC. User folders and the PC name are replaced before sending. Reports are kept for 90 days, then deleted; quote the report id to have one deleted." With it goes a small JSON `meta` part: launcher version, release and emulator commit (from `RELEASE.txt`), Windows version, CPU, graphics adapter and RAM (through the same redaction as the logs), the last session started, the time, your description and contact, and an install id: a random UUID made once and kept in `%LOCALAPPDATA%/d1reimagined/install-id.txt` (not from any hardware or account); `relay_session` is read from the last run folder's `relay-session.txt` when a hosted-server session wrote one, else null; `tester` is the tester id from that start's relay answer, sent as the last key only for a hosted-server start of this launcher run whose report is about the latest start (a This PC start, or a run folder from an earlier start, sends none, and the key is left out rather than sent empty). The Send dialog shows "tester id: t........" when it is sent, so you see what goes out. The request is `POST https://d1reimagined.com/api/reports` over TLS with the normal certificate checks (WinHTTP, `src/report_upload.cpp`; the pure parts are `include/d1l/upload.h`, tested by `tests/upload_tests.cpp`). On success it shows the report id with a Copy button. After a start that failed the dialog that explains it also offers **Send a crash report…**, which opens the same dialog. When the network or the server is not available, **Send later** keeps the zip and meta in `%LOCALAPPDATA%/d1reimagined/pending-reports/`; the next start tries once, at most 3 attempts per report in all (the first Send counts), then deletes it and says so once. A rejected report (400, 413) is not retried; a rate limit (429) is kept for the next start. Automatic reports (crash, run end) are written to that folder first (attempts 0) and deleted only once the server stores them (201), so a launcher that closes mid-send loses nothing: the next start sends it again. Every report carries a random `upload_uid` (UUID v4, made once and kept in the queued meta, so each retry sends the same one) after `tester`. The emulator's `user\log\d1_crash.txt` is renamed to `d1_crash.previous.txt` when a session starts, so a report only carries a crash from that run; the report never includes the `.previous` file. Nothing is sent except the reports you send with Send and, while the tester terms are accepted, the automatic reports (a failed start, a crash, a session ending); **Withdraw** or the **Automatic reports** switch in Settings turns those off. When an automatic report goes, the home screen shows a small "Report sent (id)" note. The Send dialog lists the files, the play trace and the install id.
+8. **Send report…** (home screen, next to Save bug report) sends that same report to the project, only after you press **Send**. The dialog has a box for what happened, an optional contact, the list of files that go (one zip, at most 25 MB; if it is larger, the largest logs are left out first and report.txt says so), **Open the zip** to look at exactly what is sent, and this sentence: "Logs can contain details about your PC. User folders and the PC name are replaced before sending. Reports are kept for 90 days, then deleted; quote the report id to have one deleted." With it goes a small JSON `meta` part: launcher version, release and emulator commit (from `RELEASE.txt`), Windows version, CPU, graphics adapter and RAM (through the same redaction as the logs), the last session started, the time, your description and contact, and an install id: a random UUID made once and kept in `%LOCALAPPDATA%/ProjectTiger/install-id.txt` (not from any hardware or account); `relay_session` is read from the last run folder's `relay-session.txt` when a hosted-server session wrote one, else null; `tester` is the tester id from that start's relay answer, sent as the last key only for a hosted-server start of this launcher run whose report is about the latest start (a This PC start, or a run folder from an earlier start, sends none, and the key is left out rather than sent empty). The Send dialog shows "tester id: t........" when it is sent, so you see what goes out. The request is `POST https://d1reimagined.com/api/reports` over TLS with the normal certificate checks (WinHTTP, `src/report_upload.cpp`; the pure parts are `include/d1l/upload.h`, tested by `tests/upload_tests.cpp`). On success it shows the report id with a Copy button. After a start that failed the dialog that explains it also offers **Send a crash report…**, which opens the same dialog. When the network or the server is not available, **Send later** keeps the zip and meta in `%LOCALAPPDATA%/ProjectTiger/pending-reports/`; the next start tries once, at most 3 attempts per report in all (the first Send counts), then deletes it and says so once. A rejected report (400, 413) is not retried; a rate limit (429) is kept for the next start. Automatic reports (crash, run end) are written to that folder first (attempts 0) and deleted only once the server stores them (201), so a launcher that closes mid-send loses nothing: the next start sends it again. Every report carries a random `upload_uid` (UUID v4, made once and kept in the queued meta, so each retry sends the same one) after `tester`. The emulator's `user\log\d1_crash.txt` is renamed to `d1_crash.previous.txt` when a session starts, so a report only carries a crash from that run; the report never includes the `.previous` file. Nothing is sent except the reports you send with Send and, while the tester terms are accepted, the automatic reports (a failed start, a crash, a session ending); **Withdraw** or the **Automatic reports** switch in Settings turns those off. When an automatic report goes, the home screen shows a small "Report sent (id)" note. The Send dialog lists the files, the play trace and the install id.
 
 The portable logic (dump-folder pick, `paths.json` merge, check-line parsing, plain check labels, tester-mode detection) is in
 `src/setup.cpp` and tested by `tests/setup_tests.cpp`; the Setup screen is `src/setup_wizard.cpp`.
@@ -184,7 +189,7 @@ grows or a spinner turns).
   Then one large **Play** card with **What works now** beside it (the file `tools/launcher/what-works.txt`, read at start from the release;
   three headings, Works, Experimental, Not yet; a missing file leaves the panel out without a message). Play is the only way into the game
   from the home screen, and it **signs in to Orbit**, as the original game does; the player uses the Director. Where a new Guardian starts is up to the game and the servers,
-  not the launcher. **Settings > Servers > Start over on This PC** (with This PC chosen; after a confirm) renames `%LOCALAPPDATA%\d1reimagined\player-store` to `player-store.<time>` beside it, so the next Play on This PC finds no Guardian and the game opens its character creation. Nothing is deleted: rename the folder back to return to that Guardian. It refuses while the game, This PC's servers or the item manager run. There is no button that replays A Guardian Rises on its own, as in the original game: it is played again by creating a new Guardian in an empty character slot, and the Play card says so. First run, in order: Setup (game data), the account name ("the name other players see, like your PSN name"; on our servers the first Play does not start the game until the servers have a name for the tester: no name opens the Create dialog, and a rate limit, a pause or no connection shows the message with Retry; once a name is saved Play goes on without the answer. A This PC session has no name step: its session never takes a name; the tester terms are not a step: the first Play with no answer shows them, in `start()` in `src/destiny_main.cpp`), then Play.
+  not the launcher. **Settings > Servers > Start over on This PC** (with This PC chosen; after a confirm) renames `%LOCALAPPDATA%\ProjectTiger\player-store` to `player-store.<time>` beside it, so the next Play on This PC finds no Guardian and the game opens its character creation. Nothing is deleted: rename the folder back to return to that Guardian. It refuses while the game, This PC's servers or the item manager run. There is no button that replays A Guardian Rises on its own, as in the original game: it is played again by creating a new Guardian in an empty character slot, and the Play card says so. First run, in order: Setup (game data), the account name ("the name other players see, like your PSN name"; on our servers the first Play does not start the game until the servers have a name for the tester: no name opens the Create dialog, and a rate limit, a pause or no connection shows the message with Retry; once a name is saved Play goes on without the answer. A This PC session has no name step: its session never takes a name; the tester terms are not a step: the first Play with no answer shows them, in `start()` in `src/destiny_main.cpp`), then Play.
   Under the cards: **Options**, **Setup** (tester release, with "N of M" once checked), the two report buttons
   (tester release) and **Known issues** (the project's docs/KNOWN-ISSUES.md page in the browser). A tester release also has **Items**, **Missions & strikes** and, on Our servers, **Test server** (Orbit on the Test server); a Missions & strikes pick plays on the Test server too, and there Items opens This PC's item manager, as the web home's Test tools do. The command-line starts below
   (`--orbit`, `--mission1`, `--tower`, `--activity`) are unchanged. The footer shows the build, the Discord status
@@ -199,12 +204,12 @@ grows or a spinner turns).
   **Cancel** (the same stop as closing the window).
 - **Settings**: three tabs (Display, Controls, Keys) in the same look, opened from the gear or **Options**; **Save** writes the files
   described under "Settings" below, **Cancel** or Esc leaves without saving. In the web UI, **Options** opens the settings
-  pages, the same on Windows, Linux and macOS: Display, Controls, Game and, in a tester release, Servers (`ui/src/screens/DisplayScreen.tsx`, `ControlsScreen.tsx`, `GameScreen.tsx`, `ServersScreen.tsx`). Each saves
+  pages, the same on Windows, Linux and macOS: Display, Controls, Keys, Game and, in a tester release, Servers (`ui/src/screens/DisplayScreen.tsx`, `ControlsScreen.tsx`, `KeysScreen.tsx`, `GameScreen.tsx`, `ServersScreen.tsx`). Each saves
   its own keys only; **Other settings** opens this screen for the groups that have no page yet.
 - **Messages**: what used to be Windows message boxes (a start that failed, the bug report written, a step still running) are
   dialogs in the same look, with **Copy details** for the long ones; Enter or Esc presses the main button.
 
-The logo is the typographic "D1" mark in Space Grotesk (`branding/mark-512.png`, embedded by `src/destiny.rc` and drawn as a texture; see [branding/README.md](../../branding/README.md)), and `branding/logo.ico` is the exe, taskbar and window icon.
+The logo is the project's emblem (`branding/mark-512.png`, embedded by `src/destiny.rc`, drawn as a texture and served to the web UI as `/assets/mark.png`; see [branding/README.md](../../branding/README.md)), and `branding/logo.ico` is the exe, taskbar and window icon.
 
 Fonts (Inter and Space Grotesk, SIL OFL 1.1) are embedded in `Destiny.exe` as resources, so a tester release is still
 one exe. Licences and checksums: `third_party/` and [THIRD_PARTY.md](../../THIRD_PARTY.md).
@@ -221,7 +226,7 @@ The result is `tools/launcher/build/Release/bin/Destiny.exe`; `-Test` also build
 `launcher_tests` (the portable core: settings, session commands, key bindings, JSON). `-Config Debug` or
 `RelWithDebInfo` builds those instead.
 
-`-Version 0.1.8` stamps the release version into the exe (its user-agent `D1ReimaginedLauncher/0.1.8`, bug reports and log;
+`-Version 0.1.8` stamps the release version into the exe (its user-agent `ProjectTigerLauncher/0.1.8`, bug reports and log;
 CMake variable `D1L_RELEASE_VERSION`, default CMake's placeholder project version). The exe holds the text `D1L-VERSION=<version>`;
 `tools/release/New-TesterRelease.ps1` refuses a `-LauncherExe` whose text differs from its `-Version`. The updater reads the installed
 version from `RELEASE.txt`, not from the exe, and is unchanged.
@@ -256,6 +261,9 @@ so keep it inside the checkout (or set `D1_REPO` to it). A shortcut works from a
 | `Destiny.exe --dry-run [--orbit \| --mission1 \| --tower]` | prints the exact commands each session would run (all three by default), starts nothing |
 | `Destiny.exe --snapshot <folder> [--size WxH[,WxH...]] [--scale 1.0\|1.5]` | draws every screen from fixed sample data into one PNG each (`<screen>_<W>x<H>[@<scale>x].png`) and exits 0; no window is shown, no session starts, and `paths.json`, `launcher.env` and your dump are not read or written. `--size` is the window in pixels at 100% (several, comma separated: `1280x720,960x600,1920x1080`), `--scale` the display scale (the PNG is size x scale pixels). It is how the design is reviewed. |
 
+When the game ends, the launcher comes back to the home screen, so you can play again or report a problem. A start from
+the command line (`--orbit`, `--mission1`, `--tower`, `--activity`) closes the launcher with the game.
+
 The sessions, and the scripts behind each (all in `tools/launcher/Start-D1Session.ps1`):
 
 - **orbit**: `tools/ps4_setup/d1-full-game.ps1 -Profile tools/launcher/session-base.env`. That profile is
@@ -282,7 +290,13 @@ The sessions, and the scripts behind each (all in `tools/launcher/Start-D1Sessio
   game identifier, unlock flags for the operator, how the lab played it). Valid only with mission1 on hosted servers; else the script
   stops with a message. It passes `-RelayActivity <index>` down to `Start-D1ContainedBoot.ps1`, which gives the relay client
   `--activity <index>`; the Discord status is the activity's name; a bug report's session line reads `mission1 activity <index>`.
-  With This PC servers it is refused (a tester release lacks the content export and scripts table).
+  With This PC servers it is refused (the pick goes through the relay): there missions start from the Director.
+- **Mission scripts on This PC** (orbit): before the servers start, `tools/ps4_setup/d1-this-pc-scripts.py` reads the mission rows from the
+  player's own copy when they are not there yet (the Mission sandbox's setup and folder, `sandbox/bundles` in the Project Tiger data folder:
+  about 50 MB, once per game copy and row reader) and puts our servers' script values (`ps4/hosting/d1-orbit-env`) after `session-base.env`. The
+  release's own Node runs the scripts; the activity host starts one per activity and it ends with it. When anything is missing the session
+  starts as `session-base.env` alone has it (missions load, nothing in them happens) and the launcher shows "Mission scripts: off" with the
+  reason. The same on Linux and macOS (`mission_scripts` in `linux/d1-folders.sh`).
   The pick starts on the Test server (the shared set of Our servers has no activity choice). A mission picked here has no Orbit to go on to (the Activity Rewards screen's hold-triangle wants it). On every route the launcher stays reachable
   while the game runs: it is minimised, not hidden (taskbar, Alt+Tab), and its Playing screen shows a hint and an **End session** button (plus **Items**
   on Our servers). End session stops the session's
@@ -301,8 +315,8 @@ The sessions, and the scripts behind each (all in `tools/launcher/Start-D1Sessio
   phase-log regions for A Guardian Rises' phases 5 and 6, as in `docs/STATUS.md`) added to its row 164, written to the
   staging folder; if that row is not found the start stops and says so. Cutscenes are skippable as usual; hold CONTINUE
   (triangle, about 3 s) on the rewards screen. **Tower characters (on by default)** in Settings also places the characters of all
-  three Tower areas, in this session and in an **orbit** session on This PC servers (whose Tower otherwise has Tower North's characters only): `tools/ps4_setup/d1-tower-npcs.py` (PR #438) writes the list into a staged copy of the mission folder whose
-  `world-table-cine-live.txt` Tower rows name it, and the session adds `D1_AH_WORLD_TABLE` (the staged table) and
+  three Tower areas, in this session and in an **orbit** or **Mission 1** session on This PC servers (whose Tower otherwise has Tower North's characters only): `tools/ps4_setup/d1-tower-npcs.py` (PR #438) writes the list into a staged copy of the mission folder whose
+  world table (`world-table-cine-live.txt`, or `world-table-tower.txt` in Mission 1) names it in its Tower rows, and the session adds `D1_AH_WORLD_TABLE` (the staged table) and
   `D1_AH_SENSOR_AUTHORITY=3,1,0`. A checkout without that script says so and does not start.
 
 Each start checks first (the lab's path resolver, then the session's own `-DryRun`) and shows a dialog naming what
@@ -310,7 +324,7 @@ is missing: PowerShell, `D1_ROOT`, the emulator, an input file, a running lab. I
 a job object with kill-on-close, shows a start window with the last line of the start log, and minimises it (taskbar, Alt+Tab) when the
 game window appears. Closing the game window ends the job: every server, helper and the emulator it started. Closing
 the start window or pressing Cancel does the same, and so does the launcher being killed.
-The log is `%LOCALAPPDATA%\d1reimagined\destiny-launcher.log`; the lab's own run folders hold the rest.
+The log is `%LOCALAPPDATA%\ProjectTiger\destiny-launcher.log`; the lab's own run folders hold the rest.
 Before a start truncates the log, the previous one is kept as `destiny-launcher.prev.log` when it named a run folder (one
 generation; a start that got nowhere does not push it out). The bug report takes the run folder from the current log, else from
 the previous one, says which in `report.txt`, and includes both logs. Every session script says its run folder as soon as it
@@ -347,7 +361,7 @@ trace over 10 MB is always cut that way when it is read for a report, whatever t
 
 **Not accepting is the opt-out, and the game stays playable.** With no answer, **Don't accept** or **Withdraw**, no `D1_PLAYTRACE` is set, nothing is
 sent automatically, and a report you save or send by hand has no play trace in it (the report itself is still allowed: you chose to send it). The
-answer is stored in `%APPDATA%/d1reimagined/launcher-state.txt`: `terms_accepted_version=<version>` and `terms_accepted_utc`, or
+answer is stored in `%APPDATA%/ProjectTiger/launcher-state.txt`: `terms_accepted_version=<version>` and `terms_accepted_utc`, or
 `terms_declined_version=<version>` and `terms_declined_utc`; writing one pair removes the other (the latest decision wins), and a decision counts
 only while its version equals the `version` line of `terms.txt`, so a changed version asks again. **Settings > Servers > Tester terms** has **Read**
 (with **Accept** while they are not accepted) and **Withdraw** (it asks first, and is a decline). Withdrawing takes effect from the next Play:
@@ -359,7 +373,7 @@ report (or one with a trace) only while the terms are accepted. The lab (a devel
 
 ## Settings
 
-The Settings screen writes `%APPDATA%/d1reimagined/launcher.env`, next to the lab's `paths.json`: one
+The Settings screen writes `%APPDATA%/ProjectTiger/launcher.env`, next to the lab's `paths.json`: one
 `D1_KEY=VALUE` line per emulator knob (an empty value unsets the knob), and these launcher-only keys,
 `D1_LAUNCHER_WIDTH`, `D1_LAUNCHER_HEIGHT` (the render size), `D1_LAUNCHER_TOWER_NPCS`, `D1_LAUNCHER_FPS60`, `D1_LAUNCHER_NATIVE` and `D1_LAUNCHER_START_ITEMS`, which are not passed on.
 `D1_LAUNCHER_START_ITEMS=1` ("Start the item manager with the launcher", off by default) starts the item manager when you press Play on the Test server on This PC (bundled Python, no console, stopped when the launcher exits), without a message box and without opening the page again when it is already up. It acts only there, with the bundled Python and the item manager present; the item manager is a Test server feature, so Our servers and This PC never start it.
@@ -377,7 +391,7 @@ The knob names are the fork's (`d1/README.md`, `d1/PC-CONTROLS.md`).
 
 | Setting | Knob | Notes |
 |---|---|---|
-| Render size (1920x1080, 2560x1440, 3840x2160) | `D1_VIDEO=1` (at every size, so F10 opens the D1 Video panel at 1920x1080 too) with `D1_LAUNCHER_WIDTH`/`HEIGHT`, applied as `D1Video.width`/`height` in the emulator's `user/config.json` **for one session** | The fork's D1 Video controls read the size from `D1Video`; the lab keeps them off (`D1_VIDEO=0`). When the size in `config.json` differs from the one chosen, the launcher saves the original `config.json` bytes beside it (`config.json.d1launcher-backup`), writes the size, and when the session ends (game closed, Cancel, an error, the job kill) waits for the emulator to be gone and puts the original bytes back, checking the hash. If the launcher itself is killed, the backup is restored at the next start. The chosen size is always checked, 1920x1080 included: `config.json` is edited (and restored) only when its `D1Video` size differs from it, so a size the panel saved never beats the Settings choice, and with no size saved at 1920x1080 it is never touched. At 1920x1080 a `config.json` the launcher cannot read or parse (empty, cut short, edited by hand) is left as it is, with a note in the launcher's event log, and the game starts; at another size it stops the start with the reason. `D1_VIDEO` in `launcher.env` is ignored for launcher sessions (always on). The frame rate is not written to `config.json`: the emulator takes `D1_FPS` over a rate saved there, so the Settings choice wins. Changes made in the F10 panel are kept for the next start: when a session ends, before `config.json` is put back, the launcher writes a changed size and frame rate to `launcher.env` (the Settings values, so a later Settings change still wins) and the field of view, look and aim sensitivity, invert Y and stats mode to `%APPDATA%/d1reimagined/d1video.json`, which the next start merges into `D1Video` with the size. A `config.json` that does not parse carries nothing over. A look or aim sensitivity or invert Y changed in the Settings screen replaces the kept value. If the game or the PC is killed mid-session, that session's panel changes are not kept. |
+| Render size (1920x1080, 2560x1440, 3840x2160) | `D1_VIDEO=1` (at every size, so the settings panel (F10 unless you changed it) opens at 1920x1080 too) with `D1_LAUNCHER_WIDTH`/`HEIGHT`, applied as `D1Video.width`/`height` in the emulator's `user/config.json` **for one session** | The fork's D1 Video controls read the size from `D1Video`; the lab keeps them off (`D1_VIDEO=0`). When the size in `config.json` differs from the one chosen, the launcher saves the original `config.json` bytes beside it (`config.json.d1launcher-backup`), writes the size, and when the session ends (game closed, Cancel, an error, the job kill) waits for the emulator to be gone and puts the original bytes back, checking the hash. If the launcher itself is killed, the backup is restored at the next start. The chosen size is always checked, 1920x1080 included: `config.json` is edited (and restored) only when its `D1Video` size differs from it, so a size the panel saved never beats the Settings choice, and with no size saved at 1920x1080 it is never touched. At 1920x1080 a `config.json` the launcher cannot read or parse (empty, cut short, edited by hand) is left as it is, with a note in the launcher's event log, and the game starts; at another size it stops the start with the reason. `D1_VIDEO` in `launcher.env` is ignored for launcher sessions (always on). The frame rate is not written to `config.json`: the emulator takes `D1_FPS` over a rate saved there, so the Settings choice wins. Changes made in the F10 panel are kept for the next start: when a session ends, before `config.json` is put back, the launcher writes a changed size and frame rate to `launcher.env` (the Settings values, so a later Settings change still wins) and the field of view, look and aim sensitivity, invert Y and stats mode to `%APPDATA%/ProjectTiger/d1video.json`, which the next start merges into `D1Video` with the size. A `config.json` that does not parse carries nothing over. A look or aim sensitivity or invert Y changed in the Settings screen replaces the kept value. If the game or the PC is killed mid-session, that session's panel changes are not kept. |
 | Render size, Run without the emulator | `D1_RESOLUTION=2560x1440` (set by the session from the same Settings choice) | d1native renders at it from the start; `D1Video` is the emulator's. |
 | Window mode | `D1_FULLSCREEN` = `off`, `borderless`, `exclusive` (unset: the emulator's own setting) | |
 | Frame rate target | `D1_FPS` (no line or empty: the session's default, 60; `monitor`: "Match my monitor", at each start the primary monitor's refresh rate minus 3 (97 on 100 Hz), written as a number to `launcher.session.env` so the emulator never sees "monitor", and no cap when Windows reports no rate; `0`: uncapped; Settings writes no line for Default and an empty `D1_FPS=` is skipped, unlike other knobs where empty unsets) | |
@@ -385,10 +399,10 @@ The knob names are the fork's (`d1/README.md`, `d1/PC-CONTROLS.md`).
 | Keep game speed | `D1_FPS_FAST_GUARD` (`1` or `2`) and `D1_FPS_FLOOR` (10 to 60) | The guard from `d1/README.md`: `2` keeps game time at real time without lowering the frame rate. |
 | The PC layout | `D1_PC_LAYOUT=1` with `D1_MOUSE_CURSOR`, `D1_MOUSE_BUTTONS`, `D1_MOUSE_LOOK`, `D1_PAD_KEEP_KEYBOARD` | Off unsets all five. |
 | Keyboard keys in the game's prompts | `D1_KBM_PROMPTS=1` | Experimental in the fork. d1native (Run without the emulator) follows it too: off shows the controller's buttons, which the session says with `D1_KBM_PROMPTS=0`. |
-| F10 test teleport | `D1_TELEPORT=1` | Test server only: Teleport forward in the F10 panel (#671). Start-D1Session.ps1 drops it unless D1_LAUNCHER_SERVERS is `test` or `test-this-pc`. |
+| Test teleport (F1) | `D1_TELEPORT=1` | Test server only: Teleport forward in the settings panel (#671), also on F1 by default (the switch names your key; Keys, Shortcuts). Start-D1Session.ps1 drops it unless D1_LAUNCHER_SERVERS is `test` or `test-this-pc`. |
 | Look and aim sensitivity, invert look | `D1_MOUSE_LOOK_SENS`, `D1_MOUSE_ADS_SENS`, `D1_MOUSE_INVERT_Y=1` | Empty is the fork's default. |
-| Discord status | `D1_DISCORD` (set to `1` by every session; `0` in `launcher.env` turns it off), `D1_DISCORD_STATE` (the state line, up to 127 bytes; the session sets "In orbit", "A Guardian Rises" or "The Tower"; a value in `launcher.env` wins), `D1_DISCORD_APP_ID` (optional, 17 to 20 digits: another Discord application), `D1_DISCORD_STATUS_FILE` (optional path for the servers' live activity status; empty disables it) | Discord rich presence from the emulator, with the image `branding/mark-512.png` (rendered by `tools/branding/render-mark.py` from the geometry of `branding/logo.svg`). The header line reads "Playing <Discord application name>": since fork `d1` 45029954 (tester build 0.1.3) the emulator's default application is the project's own, so it reads "Playing Project Tiger" (older builds used shadPS4's); `D1_DISCORD_APP_ID` picks another application. The local servers and emulator use the same status-file override. Discord's activity sharing (User Settings, Activity Privacy) must be on. An emulator build without these knobs ignores them. **Settings -> Display -> Show what I'm playing in Discord** (default on) writes `D1_LAUNCHER_DISCORD=0` when off, which the session reads (`Start-D1Session.ps1`); a `D1_DISCORD=0` already in `launcher.env` still turns it off. |
-| Key bindings | `%APPDATA%/d1reimagined/input/d1-pc.ini` and `d1-kbm-prompts.ini` (the launcher's own copies), applied to the emulator's `user/input_config` for the session | The files the fork reads (F8 reloads them in game). Nothing is stored in the emulator's folder: at the start of a session the launcher copies your two files into `user/input_config` only if they differ from what is there, after saving the originals (or the fact that a file was absent) beside them, and puts the originals back byte for byte when the session ends. Back at the default keys, your copies are removed and the emulator's files are never touched. Side buttons (Mouse 4 and 5) and the wheel can be bound; with the PC layout on, Mouse 4 also presses square and Mouse 5 circle (the game layer's own buttons). Esc, F2-F12, Delete, keypad + and - (the emulator's own hotkeys) and the left, right and middle buttons cannot be bound. |
+| Discord status | `D1_DISCORD` (set to `1` by every session; `0` in `launcher.env` turns it off), `D1_DISCORD_STATE` (the state line, up to 127 bytes; the session sets "In orbit", "A Guardian Rises" or "The Tower"; a value in `launcher.env` wins), `D1_DISCORD_APP_ID` (optional, 17 to 20 digits: another Discord application), `D1_DISCORD_STATUS_FILE` (optional path for the live activity status, written by the servers on This PC and by the relay client on hosted servers; empty disables it). d1native reads the same knobs | Discord rich presence from the emulator, with the image `branding/mark-512.png` (rendered by `tools/branding/render-mark.py` from `branding/emblem-1024.png`). The header line reads "Playing <Discord application name>": since fork `d1` 45029954 (tester build 0.1.3) the emulator's default application is the project's own, so it reads "Playing Project Tiger" (older builds used shadPS4's); `D1_DISCORD_APP_ID` picks another application. The local servers and emulator use the same status-file override. Discord's activity sharing (User Settings, Activity Privacy) must be on. An emulator build without these knobs ignores them. **Settings -> Display -> Show what I'm playing in Discord** (default on) writes `D1_LAUNCHER_DISCORD=0` when off, which the session reads (`Start-D1Session.ps1`); a `D1_DISCORD=0` already in `launcher.env` still turns it off. |
+| Key bindings | `%APPDATA%/ProjectTiger/input/d1-pc.ini` and `d1-kbm-prompts.ini` (the launcher's own copies), applied to the emulator's `user/input_config` for the session | The files the fork reads (F8 reloads them in game). Nothing is stored in the emulator's folder: at the start of a session the launcher copies your two files into `user/input_config` only if they differ from what is there, after saving the originals (or the fact that a file was absent) beside them, and puts the originals back byte for byte when the session ends. Back at the default keys, your copies are removed and the emulator's files are never touched. Side buttons (Mouse 4 and 5) and the wheel can be bound; with the PC layout on, Mouse 4 also presses square and Mouse 5 circle (the game layer's own buttons). Esc, F2 to F6, F9, Delete, keypad + and - (the emulator's own hotkeys) and the left, right and middle buttons cannot be bound. The page's **Shortcuts** group moves the emulator's hotkeys: `hotkey_d1_teleport` (F1 by default), `hotkey_d1_panel` (F10), `hotkey_fullscreen` (F11), `hotkey_capture_frame` (the screenshot, F12; Alt+F12 stays as it is), `hotkey_toggle_mouse_to_joystick` (F7) and `hotkey_reload_inputs` (F8). The teleport and the panel take keyboard keys only. With the panel off F10 and something else on it, `hotkey_show_fps = unmapped` is written too. A line is written only for a changed one; a shortcut whose key goes to another action is written `unmapped` (the settings panel's never is: it goes back to F10); an emulator build that does not read a name ignores its line. d1native has its own keys (its settings panel, Controls). |
 
 The emulator's folder is where `tools/ps4_setup/D1Paths.ps1 ShadPS4` puts it. The fork's `d1/README.md` lists `D1_OVERLAY`,
 `D1_FULLSCREEN`, `D1_FPS_FAST_GUARD` and `D1_FPS_FLOOR`; an older emulator build drops any it lacks.
@@ -404,9 +418,9 @@ No `shadnet-server`, `d1-responder`, `d1-activity-host`, script host or `d1-orac
 |---|---|
 | `D1_SERVERS` | `local` (also missing or empty) or `hosted`; anything else stops the session before it starts. Not an emulator knob. |
 | `D1_RELAY_URL` | The relay's `wss://` address (the launcher gives it as `D1_LAUNCHER_RELAY_URL` in the child environment, which wins; this line is the older way). No default; hosted with none set stops with "Hosted servers: no relay address set." |
-| `D1_LOCAL_RELAY_URL` | Hosted mode only: a relay on this PC (the local servers kit). `ws://` or `wss://` (any letter case), host exactly `127.0.0.1`, `localhost` or `[::1]`, an optional `:port` (1 to 65535; default 80 / 443), then nothing or a path starting with `/`; printable ASCII, no blanks, quotes or backslash, at most 512 bytes (`d1l::parseLocalRelay`; the same rule for a plain `ws://` in `d1-relay client --url`, `Start-D1Session.ps1` and `Start-D1ContainedBoot.ps1`). When set, Play does not ask the website for an address, and no request that carries the tester key is made at all (Settings > Change name says "Not available while you play on your own local servers."); it uses the address exactly as it uses the website's (`D1_LAUNCHER_RELAY_URL` in the child environment) and reads the tester key from the same file; the maintenance notice is not polled and the emulator is given none; the update check and the public mission-status and client-knob requests (no key) are unchanged. Home says "Servers: your own local servers (host:port)". Reports made after a local session (meta `"servers":"local"`, session mode "local servers") are saved in `%LOCALAPPDATA%/d1reimagined/pending-reports/` with no attempt counted and are never uploaded, now or later: they stay there for the tester to hand over. A value that is wrong, a key written in another letter case (`d1_local_relay_url`), a `launcher.env` saved as UTF-16 or one that cannot be read is never taken for "not set": Home says "Servers: D1_LOCAL_RELAY_URL in launcher.env is not a local address (<reason>). Play will not start until it is fixed or removed." and Play stops with "D1_LOCAL_RELAY_URL in launcher.env is not a local address: <reason>"; there is no fallback to the hosted relay. No GUI field yet. |
-| `%LOCALAPPDATA%\d1reimagined\tester-key.txt` | One line, the tester key (from `/tester-key` in the Discord). Missing or empty stops with "Hosted servers: no tester key." The session never prints, logs or copies it: the relay gets the file's path (`--key-file`). |
-| `%LOCALAPPDATA%\d1reimagined\install-id.txt` | One lowercase UUIDv4 line. Made on the first hosted start and kept; a missing or invalid file is replaced. A `-DryRun` makes none. |
+| `D1_LOCAL_RELAY_URL` | Hosted mode only: a relay on this PC (the local servers kit). `ws://` or `wss://` (any letter case), host exactly `127.0.0.1`, `localhost` or `[::1]`, an optional `:port` (1 to 65535; default 80 / 443), then nothing or a path starting with `/`; printable ASCII, no blanks, quotes or backslash, at most 512 bytes (`d1l::parseLocalRelay`; the same rule for a plain `ws://` in `d1-relay client --url`, `Start-D1Session.ps1` and `Start-D1ContainedBoot.ps1`). When set, Play does not ask the website for an address, and no request that carries the tester key is made at all (Settings > Change name says "Not available while you play on your own local servers."); it uses the address exactly as it uses the website's (`D1_LAUNCHER_RELAY_URL` in the child environment) and reads the tester key from the same file; the maintenance notice is not polled and the emulator is given none; the update check and the public mission-status and client-knob requests (no key) are unchanged. Home says "Servers: your own local servers (host:port)". Reports made after a local session (meta `"servers":"local"`, session mode "local servers") are saved in `%LOCALAPPDATA%/ProjectTiger/pending-reports/` with no attempt counted and are never uploaded, now or later: they stay there for the tester to hand over. A value that is wrong, a key written in another letter case (`d1_local_relay_url`), a `launcher.env` saved as UTF-16 or one that cannot be read is never taken for "not set": Home says "Servers: D1_LOCAL_RELAY_URL in launcher.env is not a local address (<reason>). Play will not start until it is fixed or removed." and Play stops with "D1_LOCAL_RELAY_URL in launcher.env is not a local address: <reason>"; there is no fallback to the hosted relay. No GUI field yet. |
+| `%LOCALAPPDATA%\ProjectTiger\tester-key.txt` | One line, the tester key (from `/tester-key` in the Discord). Missing or empty stops with "Hosted servers: no tester key." The session never prints, logs or copies it: the relay gets the file's path (`--key-file`). |
+| `%LOCALAPPDATA%\ProjectTiger\install-id.txt` | One lowercase UUIDv4 line. Made on the first hosted start and kept; a missing or invalid file is replaced. A `-DryRun` makes none. |
 
 `Start-D1Session.ps1` passes these to `d1-full-game.ps1` (`launch:HOSTED=1`, `RELAY_KEY_FILE`,
 `RELAY_INSTALL_ID`, `RELAY_RELEASE`, `RELAY_SESSION`; the relay's address is not among them: it travels in the child environment only, as
@@ -430,7 +444,7 @@ to disk and renamed, and when the session ends (game closed, Cancel, an error, t
 the launcher waits for every process of the job to be gone (up to 30 s) and then puts the originals back and checks
 length and hash. If the launcher itself is killed, the next start restores them, but only when the stored length and
 hash of the backup verify: a partial, empty or mismatching backup leaves the file alone and keeps the backup for a person
-to look at. The start window says when a recovery ran, and `%LOCALAPPDATA%/d1reimagined/destiny-launcher-events.log`
+to look at. The start window says when a recovery ran, and `%LOCALAPPDATA%/ProjectTiger/destiny-launcher-events.log`
 keeps a line for it, for a settings value that was ignored, and for a restore that failed.
 
 ## The memory check before a start
@@ -444,6 +458,17 @@ again starts anyway (logged), so a wrong reading cannot lock a player out. When 
 launcher also tries the allocation itself (a page-file-backed mapping of the need without the margin, closed at once); if Windows
 refuses it, that is the same refusal, with the Windows error in the log. When the page-file growth cannot be read it
 logs a line in the events log and starts anyway.
+
+## Free space and old session folders
+
+Before a Play starts any script, the launcher removes old session folders and then checks the drive of its data folder and of the
+emulator: under 1 GB free it says which drive and stops (a second press of Play starts anyway).
+
+Removed: `full-game\` and `contained-boot\` folders in the staging folder named `<stamp>-play-<date>-<time>`, with their play-trace folder
+(on Linux and macOS, `runs/<stamp>[-hosted]`). Kept: the newest 10, the ones a bug report reads, the newest refused start and anything
+changed in the last 24 hours; with less than 5 GB free, only the newest 3 and the ones a bug report reads. Nothing is removed in a lab or
+developer workspace, and caches, player stores, saves and downloads are never touched.
+Players' sessions take no pictures of the window; only lab runs do.
 
 ## Updates while you play, and client knobs from the server
 
@@ -472,7 +497,7 @@ dropped and logged by key: the key must be `^D1_[A-Z0-9_]{1,60}$`, the value `^[
 never `D1_UPDATE_API`, `D1_CLIENT_KNOBS_URL`, `D1_NO_REMOTE_KNOBS`, `D1_NO_UPDATE_CHECK`, `D1_LAUNCHER_*`, or a key containing `PATH`,
 `DIR`, `ROOT`, `REPO`, `URL`, `API`, `HOST`, `ADDR`, `KEY`, `TOKEN`, `EXE` or `CMD`: no path, address, program or credential comes from
 the server. A knob the tester set (the process environment or `launcher.env`) always wins; the server only fills the rest. The accepted
-knobs go after `launcher.env`'s lines in `%APPDATA%\d1reimagined\launcher.session.env`, which the session script reads as its settings
+knobs go after `launcher.env`'s lines in `%APPDATA%\ProjectTiger\launcher.session.env`, which the session script reads as its settings
 (launcher.env itself is not changed), and the launcher log lists the applied keys (never values). A good document is kept as
 `client-knobs.cache.json` beside `Destiny.exe`; when the server cannot be reached, or answers something unusable, the cached copy is used
 (checked again), else nothing. A failure never stops the start.
@@ -494,7 +519,7 @@ one, a timeout, or an HTTP error counts as no notice: the tester never sees an e
 A notice shows as a banner on the home screen and on the in-session screen: the message, then, when `start` is set, the local time and a countdown
 ("in 12 min"; "now" once it has begun). The banner goes 5 minutes after `start`, or when the server stops sending the notice. Play stays allowed.
 
-For the emulator, a session's start script is given `D1_NOTICE_FILE`: a file in the launcher's data folder (`%LOCALAPPDATA%\d1reimagined\notice-<id of
+For the emulator, a session's start script is given `D1_NOTICE_FILE`: a file in the launcher's data folder (`%LOCALAPPDATA%\ProjectTiger\notice-<id of
 this install>.txt`, not in the emulator's user folder). The launcher keeps it current while the session runs, replacing it atomically only when the
 content changes, and removes it when there is no notice, when the session ends and when the launcher exits. Its content is exactly three lines, each ending
 with a line feed:
@@ -505,11 +530,11 @@ v1
 <message>
 ```
 
-The session also gets `D1_LAUNCHER_SERVERS` (`ours`, `this-pc` or `test`) and `D1_MARK_FILE` (`marks-<UTC yyyymmdd-hhmmss>.tsv` in `%LOCALAPPDATA%\d1reimagined`, the
+The session also gets `D1_LAUNCHER_SERVERS` (`ours`, `this-pc` or `test`) and `D1_MARK_FILE` (`marks-<UTC yyyymmdd-hhmmss>.tsv` in `%LOCALAPPDATA%\ProjectTiger`, the
 folder the bug report reads the launcher's logs from); a bug report includes the newest such file when it is under 256 KiB. To try it offline, serve a
 static file over https and set `D1_NOTICE_URL` to its address.
 
-It also gets `D1_REPORT_REQUEST` (`report-request.json`) and `D1_REPORT_RESULT` (`report-result.json`), both in `%LOCALAPPDATA%\d1reimagined`, for the F10
+It also gets `D1_REPORT_REQUEST` (`report-request.json`) and `D1_REPORT_RESULT` (`report-result.json`), both in `%LOCALAPPDATA%\ProjectTiger`, for the F10
 panel's "Report a problem". Both files are deleted when a session starts and when it ends. The emulator writes the request atomically (`.tmp`, then rename):
 `{"schema":1,"requested_unix_ms":<int64>,"note":"<printable ASCII>","position":[x,y,z] or null,"screenshot_requested":true|false}`. While a session runs the
 launcher checks for it once a second on a worker thread, reads and deletes it, and sends a "bug" report the way the Report a problem button does, with the
@@ -529,7 +554,7 @@ the emulator accepts a result carrying its own `requested_unix_ms` or 0.
 On our servers the Items button works when the server offers the items stream. At each start the launcher picks a free port on `127.0.0.1` (it
 binds port 0, reads the port, closes it again, and tries once more if that fails) and passes it to the start script as `-ItemsPort <n>`, which gives it
 to the relay client as `--items-port <n>` (`-RelayItemsPort` on the boot scripts, `launch:RELAY_ITEMS_PORT` for orbit and tower). The launcher also
-gives the start script `D1_ITEMS_URL=http://127.0.0.1:<n>` (`d1l::sessionEnvAdditions`, only on our servers), which the emulator's F10 "Open item
+gives the start script `D1_ITEMS_URL=http://127.0.0.1:<n>` (`d1l::sessionEnvAdditions`, only on our servers), which the emulator's settings panel's "Open item
 manager" uses. The relay client prints one line after `ready`: `d1-relay: items port=<n>` (listening), `d1-relay: items not offered` or `d1-relay: items
 cannot bind`. The start script deletes any old `relay-items.txt` before it starts the relay, and writes the answer to `relay-items.txt` in the run
 folder: exactly the port number, the word `none` (the server does not offer items) or `cannot-bind`. It rewrites the file when a reconnect changes the
@@ -544,7 +569,7 @@ address are not in the launcher's own logs, and `relay-items.txt` is not part of
 
 `D1_ITEMS_URL` in the game's environment is decided once, when the game starts: the boot script keeps it only when the relay's answer is the chosen
 port by then (within the 2 seconds), and removes it otherwise. So the two buttons can disagree later: if the server stops offering items after a
-reconnect, the launcher's button greys out, but the in-game F10 "Open item manager" button still opens an address that does not load until the
+reconnect, the launcher's button greys out, but the in-game settings panel's "Open item manager" button still opens an address that does not load until the
 session is restarted. If the items line arrives only after the game started without the address, the launcher's button enables and works, and the
 in-game button needs a restart of the session.
 
@@ -600,7 +625,7 @@ in-game button needs a restart of the session.
 With `D1L_WEBVIEW_UI` the launcher shows a React home screen while it sits at Home (every other screen stays ImGui, which is also the whole UI
 where WebView2 is missing). Three choices: **Our servers** and **Our servers, hosted on this PC** (one Play button each: the Orbit start, which
 on Our servers is the shared set `-Session together`; the game's own menus do the routing) and **Test server** (Orbit, Missions and strikes
-with an optional activity number, or the Tower, plus a Test tools box: F10 test teleport = `D1_TELEPORT` and Open item manager). The test
+with an optional activity number, or the Tower, plus a Test tools box: Test teleport = `D1_TELEPORT` and Open item manager). The test
 server is Our servers' relay with a solo session (its own Guardian) or, from its **Play together** button (hosted only), the Test
 servers' own shared set `test-together` (never Our servers' set), or `D1_TEST_RELAY_URL=wss://...` in
 `launcher.env` when set (no request to the website). Either way the session gets `D1_LAUNCHER_SERVERS=test`.

@@ -18,6 +18,7 @@
 act_moon_m7_selection_goto_nav sp_objective_goto
 location launchtubes
 encounter_handle enc_launchtubes_m7
+encounter_handle enc_selection_m7
 player_monitor pm_launchtubes
 
 script init(): pass
@@ -30,5 +31,6 @@ script main():
     sp_objective_goto.announce()
     enc_launchtubes_m7.open_doors()  # stand-in (ours): opened when the area's objective starts
     enc_launchtubes_m7.begin_tubes()
-    sleep_until(sp_objective_goto.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(sp_objective_goto.reached() or enc_selection_m7.entered())
     sp_objective_goto.finish()

@@ -21,4 +21,5 @@ script main():
     sleep_until(enc_lowergarden_m07.minions_cleared())
     enc_lowergarden_m07.place_mino_a()
     sleep_until(enc_lowergarden_m07.mino_a_dead())
+    enc_lowergarden_m07.light_statue_a()
     sp_objective_kill.finish()

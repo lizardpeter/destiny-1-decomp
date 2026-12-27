@@ -3,11 +3,18 @@
 #
 # es\raid_epiphany\raid_epiphany\raid_epiphany_mission3.esp
 #
-# Phase 3, control_phase: the Totems. Through the door to the Basilica (the
-# canal volume behind the party closes), a Brand on each side carried to the
-# sigil in the middle: ten deposits a side open the way on (community
-# (Destinypedia), unverified). Each deposit lights more of the gate's runes.
+# Phase 3, control_phase: the Annihilator Totems. The first of the party is above the
+# canal: whoever is still over it is brought along by the game (the quarantine of the
+# lifetime, which names a volume and the spawn points for who is not in it). The door to
+# the Basilica opens as somebody comes to it and shuts once all are in, and the Totems
+# awake. Each rune of the gate takes ten stacks from either side; with the tenth paid it
+# is over, and the gate opens as the next phase begins.
+#
+# From one run of the original (one run is an example): the order, the names of the
+# spawn points, the devices' positions and the seconds, all open values. From here on
+# nobody comes back by himself, and it is lost when all are dead or a Totem has fired.
 
+@hard_wipe()
 raid_epiphany_objective po_control
 raid_epiphany_sigil sigil
 raid_epiphany_crystal epiphany_control_crystal_light
@@ -15,17 +22,22 @@ raid_epiphany_crystal epiphany_control_crystal_dark
 object no_control_gate_runes
 object no_epiphany_control_poison_fog_1
 object no_epiphany_control_poison_fog_2
+device d_control_gate
+device d_control_gate_runes
+device d_door_to_control
+trigger_volume tv_damage_light
+trigger_volume tv_damage_dark
+trigger_group t_damage_light bind(tv_damage_light)
+trigger_group t_damage_dark bind(tv_damage_dark)
 trigger_volume tv_door_to_control
 player_monitor pm_door_to_control bind(tv_door_to_control)
 trigger_volume tv_quarantine_canal
-player_monitor pm_quarantine_canal bind(tv_quarantine_canal)
 trigger_volume tv_quarantine_control
 player_monitor pm_quarantine_control bind(tv_quarantine_control)
+incident_listener feed
 encounter_handle raid_epiphany_control
-# community (Destinypedia), unverified: ten deposits per side
-int deposits_needed = 10
-int light_deposits = 0
-int dark_deposits = 0
+int all_in_seconds = 20        # how long the door waits for the last of them
+int runes = 10
 
 script init(): pass
 
@@ -33,38 +45,53 @@ script complete(): pass
 
 script main():
     po_control.announce()
-    sleep_until(pm_door_to_control.test_any_inside())
-    raid_epiphany_control.begin()
-    sigil.raise()
-    epiphany_control_crystal_light.raise()
-    epiphany_control_crystal_dark.raise()
+    d_control_gate.set_device_position(1)
+    d_control_gate_runes.snap_device_position(0)
+    d_door_to_control.snap_device_position(0)
+    no_control_gate_runes.create()
     no_epiphany_control_poison_fog_1.create()
     no_epiphany_control_poison_fog_2.create()
-    sc_light.wake()
-    sc_dark.wake()
-    sleep_until(light_deposits >= deposits_needed and dark_deposits >= deposits_needed)
-    no_control_gate_runes.set_device_position(1)
-    raid_epiphany_control.reveal_chest()
-    sleep_until(pm_quarantine_control.test_any_inside())
+    sigil.raise()
+    for totem in [epiphany_control_crystal_light, epiphany_control_crystal_dark]:
+        totem.raise()
+    t_damage_light.activate()
+    t_damage_dark.activate()
+    raid_epiphany_control.raise()
+    sleep(12)
+    c_lifetime_script_utilities.get_lifetime_sensor().set_quarantine(64, tv_quarantine_canal, "0xB3C81A32")
+    sleep_until(pm_door_to_control.test_any_inside() or pm_quarantine_control.test_any_inside(), 0.5)
+    d_door_to_control.set_device_position(1)
+    sleep_until(pm_quarantine_control.test_any_inside(), 0.5)
+    sleep_until_timeout(pm_quarantine_control.test_all_inside(), all_in_seconds)
+    raid_epiphany_control.alarm()
+    d_door_to_control.set_device_position(0)
+    feed.announce("0x2BC9486E")                # "The Annihilator Totems awaken"
+    c_lifetime_script_utilities.get_lifetime_sensor().set_quarantine(64, tv_quarantine_control, "0xA65C35EC")
+    sigil.wait()
+    raid_epiphany_control.begin()
+    sleep(1)
+    for totem in [epiphany_control_crystal_light, epiphany_control_crystal_dark]:
+        totem.awake()
+    # The first rune burns as soon as somebody gives back, the next one with every ten stacks of both sides.
+    sleep_until(raid_epiphany_control.is_paying(), 0.5)
+    burning = 1
+    d_control_gate_runes.snap_device_position(0.1)
+    while burning <= runes:
+        sleep_until(raid_epiphany_control.paid() >= burning, 0.5)
+        burning = burning + 1
+        if burning <= runes:
+            d_control_gate_runes.snap_device_position(0.1 * burning)
+    t_damage_light.deactivate()
+    t_damage_dark.deactivate()
+    sigil.rest()
+    for totem in [epiphany_control_crystal_light, epiphany_control_crystal_dark]:
+        totem.calm()
+    raid_epiphany_control.finish()
+    sleep(15)
     po_control.finish()
-
-# One side's deposits: take the Brand, carry it to the sigil, step off.
-script sc_light():
-    while light_deposits < deposits_needed:
-        sleep_until(raid_epiphany_control.light_brand_held())
-        sleep_until(sigil.occupied())
-        light_deposits = light_deposits + 1
-        light_runes()
-        sleep_until(not sigil.occupied())
-
-script sc_dark():
-    while dark_deposits < deposits_needed:
-        sleep_until(raid_epiphany_control.dark_brand_held())
-        sleep_until(sigil.occupied())
-        dark_deposits = dark_deposits + 1
-        light_runes()
-        sleep_until(not sigil.occupied())
-
-# The gate's runes light by the share of deposits made.
-def light_runes():
-    no_control_gate_runes.set_device_position((light_deposits + dark_deposits) / (2.0 * deposits_needed))
+    sleep(3)
+    no_epiphany_control_poison_fog_1.delete_object()
+    no_epiphany_control_poison_fog_2.delete_object()
+    d_control_gate.set_device_position(0)
+    sigil.fade()
+    c_lifetime_script_utilities.get_lifetime_sensor().clear_quarantine()

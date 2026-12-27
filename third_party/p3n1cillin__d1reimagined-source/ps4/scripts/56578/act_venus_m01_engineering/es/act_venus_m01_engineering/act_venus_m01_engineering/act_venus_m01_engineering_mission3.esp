@@ -11,6 +11,7 @@
 # line plays at the entrance and is waited for.
 
 act_venus_m01_engineering_objective pf_enter_academy
+nav_point ap_entrance
 encounter_handle bundle_529d4bdc
 trigger_volume tv_entrance
 player_trigger pt_entrance bind(tv_entrance)
@@ -28,8 +29,10 @@ script main():
     bundle_529d4bdc.music_step(2)
     cue_one_arrives.wake()
     pf_enter_academy.announce()
+    pf_enter_academy._player_objective.nav_point_activate(ap_entrance)  # waypoint: the live capture's
     pt_entrance.reset()
     sleep_until(pt_entrance.is_triggered())
+    pf_enter_academy._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_enter_academy.finish()
     bundle_529d4bdc.line_starts(bundle_529d4bdc.md_vn01_020_50)
     bundle_529d4bdc.line_ends(bundle_529d4bdc.md_vn01_020_50)

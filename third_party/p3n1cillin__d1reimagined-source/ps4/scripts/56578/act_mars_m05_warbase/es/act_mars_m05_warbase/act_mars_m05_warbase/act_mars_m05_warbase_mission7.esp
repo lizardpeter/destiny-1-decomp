@@ -13,17 +13,40 @@
 
 act_mars_m05_warbase_goto_nav pf_trigger_ascend
 act_mars_m05_warbase_objective pf_gen_obj_clear
+nav_point ap_clear_obj
 encounter_handle enc_warbase_m05
+trigger_volume sv_mars_m5_climax_1_so
+trigger_group tg_mars_m5_climax_1_so bind(sv_mars_m5_climax_1_so)
+encounter_handle bundle_3d68033c  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    tg_mars_m5_climax_1_so.activate()
     pf_trigger_ascend.announce()
     enc_warbase_m05.begin_bridge()
     sleep_until(pf_trigger_ascend.reached())
     pf_trigger_ascend.finish()
     pf_gen_obj_clear.announce()
+    pf_gen_obj_clear._player_objective.nav_point_activate(ap_clear_obj)  # waypoint: the live capture's
     sleep_until(enc_warbase_m05.bridge_cleared())
+    pf_gen_obj_clear._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_gen_obj_clear.finish()
+    tg_mars_m5_climax_1_so.deactivate()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_trigger_ascend.seq_is_up())
+    bundle_3d68033c.seq_d_o3_s03.cue_start()
+    bundle_3d68033c.seq_d_o3_s04.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_trigger_ascend.seq_is_done())
+    bundle_3d68033c.seq_d_o3_s06.cue_start()
+    bundle_3d68033c.seq_d_o3_s03.cue_stop()
+    bundle_3d68033c.seq_d_o3_s04.cue_stop()
+# end of recorded sequences

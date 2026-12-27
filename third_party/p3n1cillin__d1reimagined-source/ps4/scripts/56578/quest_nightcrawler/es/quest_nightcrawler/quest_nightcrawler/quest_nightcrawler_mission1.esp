@@ -16,6 +16,7 @@
 quest_nightcrawler_goto_nav turret_trigger_volume_objective
 quest_nightcrawler_objective kill_thrall_generic_objective
 encounter_handle bundle_94725a35
+encounter_handle bundle_49082d24
 
 script init(): pass
 
@@ -29,7 +30,8 @@ script main():
     sleep_until(turret_trigger_volume_objective.reached())
     turret_trigger_volume_objective.finish()
     kill_thrall_generic_objective.announce()
-    sleep_until(bundle_94725a35.front_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_94725a35.front_cleared() or bundle_49082d24.passed())
     bundle_94725a35.begin_rest()
-    sleep_until(bundle_94725a35.rest_cleared())
+    sleep_until(bundle_94725a35.rest_cleared() or bundle_49082d24.passed())
     kill_thrall_generic_objective.finish()

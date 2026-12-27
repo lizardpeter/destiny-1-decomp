@@ -6,16 +6,29 @@
 # Phase 5, clear_taken_mind_a_phase: clearing the Taken. One objective, clear_taken (no trigger of
 # its own). Ours: it is done once the entry's two snipers one run of the live capture serves
 # (entry_upper_sniper_squad, entry_lower_sniper_squad) are dead; which squads it counts is not
-# observed. The phase's volume (clear_taken_volume) is not written.
+# observed. The mind's strike door is ordered open again (for a start at this phase). The phase's
+# volume (clear_taken_volume) is not written.
 
 mission_turing_objective clear_taken
+nav_point mind_a_nav_point
 encounter_handle bundle_5e50029c
+encounter_handle bundle_0e629db4  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_5e50029c.open_strike_door()
     clear_taken.announce()
+    clear_taken._player_objective.nav_point_activate(mind_a_nav_point)  # waypoint: the live capture's
     sleep_until(bundle_5e50029c.entry_cleared())
+    clear_taken._player_objective.nav_point_clear()  # waypoint: the live capture's
     clear_taken.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(clear_taken.seq_is_done())
+    bundle_0e629db4.cdm_tur_020_050_dialogue_sequence.cue_start()
+# end of recorded sequences

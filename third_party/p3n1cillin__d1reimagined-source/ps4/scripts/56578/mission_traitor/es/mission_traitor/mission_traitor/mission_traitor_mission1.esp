@@ -15,6 +15,7 @@ location warp_ruins
 trigger_volume tv_venus_m09_cue1_alt2
 player_trigger pt_venus_m09_cue1_alt2 bind(tv_venus_m09_cue1_alt2)
 player_monitor warp_ruins_player_monitor
+encounter_handle bundle_253d3c66
 
 script init(): pass
 
@@ -24,5 +25,6 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     pf_enter_lower_tower.announce()
-    sleep_until(pf_enter_lower_tower.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_enter_lower_tower.reached() or bundle_253d3c66.entered())
     pf_enter_lower_tower.finish()

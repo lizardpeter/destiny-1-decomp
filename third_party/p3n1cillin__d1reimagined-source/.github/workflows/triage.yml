@@ -4,7 +4,8 @@
 # - conventions: moved to conventions.yml (pull_request), since GitHub restricts pull_request_target
 #   on public repositories by default (December 2026);
 # - triage: welcome a first issue or PR; the open-PR limit (3 ready PRs until an author has a PR merged,
-#   then 20, none from 20; drafts don't count); "needs review"; size labels; auto-merge for the maintainer's and Dependabot's PRs;
+#   then 20, none from 20; drafts don't count); "needs review"; size labels; auto-merge for the maintainer's and Dependabot's PRs
+#   (not for the emulator or the website: their builds are no required checks, so those are merged by hand once green);
 # - areas: labels from .github/labeler.yml (they group the weekly release notes);
 # - report: the automatic pre-review report on contributors' PRs (.github/scripts/pr_report.py).
 name: Triage
@@ -67,7 +68,16 @@ jobs:
 
             if (maintainer || author === 'dependabot[bot]') {
               if (add.length) await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: add });
-              if (!pr.draft && !pr.auto_merge) {
+              const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: pr.number, per_page: 100 });
+              const emulator = files.flatMap((f) => [f.filename, f.previous_filename || ''])
+                .some((n) => n.startsWith('emulator/') || n === '.gitmodules' || n === '.github/workflows/emulator.yml' || n.startsWith('website/'));
+              if (emulator) {
+                // also one switched on before an emulator change was pushed
+                if (pr.auto_merge) {
+                  await github.graphql('mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}', { id: pr.node_id })
+                    .catch((e) => core.warning(`auto-merge: ${e.message}`));
+                }
+              } else if (!pr.draft && !pr.auto_merge) {
                 await github.graphql('mutation($id:ID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH}){clientMutationId}}', { id: pr.node_id })
                   .catch((e) => core.warning(`auto-merge: ${e.message}`));
               }

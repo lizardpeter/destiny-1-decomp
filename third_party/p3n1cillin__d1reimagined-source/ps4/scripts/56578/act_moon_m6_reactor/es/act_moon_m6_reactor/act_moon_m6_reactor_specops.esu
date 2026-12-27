@@ -12,5 +12,4 @@ object o_reactor_core
 object o_reactor_machine
 
 def arm():
-    o_reactor_core.create()
-    o_reactor_machine.create()
+    pass

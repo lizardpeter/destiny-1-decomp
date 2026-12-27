@@ -10,13 +10,15 @@
 # goblins and the fodder, with their three dropship squads placed and not waited on), each group
 # after the one before is dead (ours). The objective is done when the phase's trigger
 # pt_complete_subway_action_phase (bound to its volume _tr_complete_subway_action_phase; inferred)
-# has fired or the squads are dead, whichever is first (ours). The phase's sequence, action point
-# and the bundle's three monitors are not written.
+# has fired or the squads are dead, whichever is first (ours). The phase's sequence and the
+# bundle's three monitors are not written.
 
 quest_paper_objective pf_obj_find_vekron
+nav_point ap_subway
 trigger_volume _tr_complete_subway_action_phase
 player_trigger pt_complete_subway_action_phase bind(_tr_complete_subway_action_phase)
 encounter_handle bundle_d1806916
+sequence _seq_way_to_subway_clear  # recorded sequences
 
 script init(): pass
 
@@ -24,7 +26,16 @@ script complete(): pass
 
 script main():
     pf_obj_find_vekron.announce()
+    pf_obj_find_vekron._player_objective.nav_point_activate(ap_subway)  # waypoint: the live capture's
     bundle_d1806916.begin_action()
     pt_complete_subway_action_phase.reset()
     sleep_until(pt_complete_subway_action_phase.is_triggered() or bundle_d1806916.action_cleared())
+    pf_obj_find_vekron._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_obj_find_vekron.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_obj_find_vekron.seq_is_done())
+    _seq_way_to_subway_clear.cue_start()
+# end of recorded sequences

@@ -83,16 +83,15 @@ pub const TAG_AUTHORITY: u32 = 0x8080_0CF7;
 /// three `(i32, i32, f32)` channels, in a prop state's command block (`0x808007D9` / `0x80800387`
 /// `+0x20` count, `+0x30` type, `+0x40` value). Channels 0-2 at `(1, 1, 1.0)` on The Breach's
 /// control and light props open the barrier to the starter rifle (01.24 JOIN210).
-/// `0x80801732`: the family-4/type-3 inventory element, carried as a post-game reward display
-/// entry in the kind-15 scoreboard's player row (`0x808008D0`). Without it the client's codec
-/// faults on the unresolved type (a negative `memset`); with it a one-reward scoreboard image
-/// round-trips byte-identical (2,388 bits).
+/// `0x808019A8`: an item on the ACTIVITY REWARDS screen, an entry of the kind-15 scoreboard's player row
+/// (`0x808008D0`): the item's own element (`0x80801732`) and what the tile draws. A bare `0x80801732` there
+/// encodes too, but the screen reads the entry as the longer type and draws a wrong picture.
 /// `0x80800004` (a 1-byte bool) and `0x80800007` (an i32 biased by `0x80000000`): the bool and int
 /// typed values of an activity option list (`0x8080533D`; entries `{u32 name; typed value}`). The
 /// client's well-known type table (`0x1997310`, cells from `0x28DB450`, bound by `0xEE100`) maps the
 /// bool cell to `0x80800004` and the int cell (`0x28DBD70`) to `0x80800007`; a bool entry is 66 bits
 /// and round-trips byte-identical (notes/ps4-56578-ghost-option-2026-11-08.md).
-pub const TYPED_VALUE_TYPES: &[u32] = &[0x8080_279A, 0x8080_1732, 0x8080_0004, 0x8080_0007];
+pub const TYPED_VALUE_TYPES: &[u32] = &[0x8080_279A, 0x8080_1732, 0x8080_19A8, 0x8080_0004, 0x8080_0007];
 /// `0x808027E9`: an object's countdown command (bool, the timer `0x80800AB3`, bool; 56578
 /// descriptor), which the activity host writes only behind `D1_AH_SCRIPTS_OBJECT_COUNTDOWN` (#1343) or,
 /// for the activities of `D1_AH_SCRIPTS_ROWS_ACTIVITIES`, `D1_AH_SCRIPTS_SQUAD_GENERATION`.
@@ -321,13 +320,21 @@ impl SensorPhaseUpdate {
     /// Encode the value struct through the client's own object codec, returning `(bit_count,
     /// payload)`. The payload is MSB-first with the final byte zero-padded.
     pub fn value_bits(&self) -> Result<(u32, Vec<u8>)> {
-        let e = ObjectOracle::new(TAG_SENSOR_VALUE)?.encode(&self.value_image(), 0x1_0000)?;
+        self.value_bits_with(&mut EntryCodecs::default())
+    }
+
+    fn value_bits_with(&self, codecs: &mut EntryCodecs) -> Result<(u32, Vec<u8>)> {
+        let e = codecs.phase()?.encode(&self.value_image(), 0x1_0000)?;
         Ok((e.bits, e.payload))
     }
 
     /// Encode the name reference through the client's own object codec.
     pub fn name_ref_bits(&self) -> Result<(u32, Vec<u8>)> {
-        let e = ObjectOracle::new(TAG_NAME_REF)?.encode(&self.name_ref_image(), 0x1_0000)?;
+        self.name_ref_bits_with(&mut EntryCodecs::default())
+    }
+
+    fn name_ref_bits_with(&self, codecs: &mut EntryCodecs) -> Result<(u32, Vec<u8>)> {
+        let e = codecs.name()?.encode(&self.name_ref_image(), 0x1_0000)?;
         Ok((e.bits, e.payload))
     }
 
@@ -337,8 +344,14 @@ impl SensorPhaseUpdate {
     /// fixed framing read out of `FUN_002A1210`. The result is byte-exact against the audited
     /// payloads (see [`controls`]).
     pub fn encode(&self) -> Result<Vec<u8>> {
-        let (name_bits, name_pay) = self.name_ref_bits()?;
-        let (value_bits, value_pay) = self.value_bits()?;
+        self.encode_with(None)
+    }
+
+    fn encode_with(&self, mut cache: Option<&mut EntryCodecs>) -> Result<Vec<u8>> {
+        // Keep the one-shot path's memory bound. Without a cache each large oracle
+        // is released as soon as its field is encoded, before building the next.
+        let (name_bits, name_pay) = self.name_ref_bits_with(cache.as_deref_mut().unwrap_or(&mut EntryCodecs::default()))?;
+        let (value_bits, value_pay) = self.value_bits_with(cache.as_deref_mut().unwrap_or(&mut EntryCodecs::default()))?;
         let mut w = BitWriter::default();
         w.put(u64::from(self.gen), 8);
         match &self.authority {
@@ -350,7 +363,8 @@ impl SensorPhaseUpdate {
                 }
                 // `0x2A1C40` decodes it with the REPLICATED decoder `0x2C9AE0` (presence bit, then
                 // the object), not the plain one the walker's A values use behind their own bits.
-                let e = ObjectOracle::new(TAG_AUTHORITY)?.encode_replicated(&a.image, 0x1_0000)?;
+                let e = cache.as_deref_mut().unwrap_or(&mut EntryCodecs::default())
+                    .authority()?.encode_replicated(&a.image, 0x1_0000)?;
                 w.raw(&e.payload, e.bits as usize);
             }
         }
@@ -363,7 +377,7 @@ impl SensorPhaseUpdate {
         w.put(1, 1); // fresh
         w.put(1, 1); // presence
         w.raw(&value_pay, value_bits as usize);
-        put_clients(&mut w, &self.clients, &mut EntryCodecs::default())?;
+        put_clients(&mut w, &self.clients, cache.unwrap_or(&mut EntryCodecs::default()))?;
         w.put(0, 1); // terminator (has_entry = 0)
         if !self.clients.is_empty() || self.authority.is_some() {
             // Zero-pad to a byte: the walker stops at the terminator and never reads past it. The
@@ -388,6 +402,7 @@ impl SensorPhaseUpdate {
 #[derive(Default)]
 struct EntryCodecs {
     name: Option<ObjectOracle>,
+    phase: Option<ObjectOracle>,
     values: std::collections::HashMap<u32, ObjectOracle>,
     authority: Option<ObjectOracle>,
 }
@@ -398,6 +413,14 @@ impl EntryCodecs {
             self.name = Some(ObjectOracle::new(TAG_NAME_REF)?);
         }
         Ok(self.name.as_mut().expect("just set"))
+    }
+
+    // Lifetime values use the plain registry. Client values below also resolve typed references.
+    fn phase(&mut self) -> Result<&mut ObjectOracle> {
+        if self.phase.is_none() {
+            self.phase = Some(ObjectOracle::new(TAG_SENSOR_VALUE)?);
+        }
+        Ok(self.phase.as_mut().expect("just set"))
     }
 
     fn value(&mut self, tag: u32) -> Result<&mut ObjectOracle> {
@@ -523,9 +546,9 @@ impl SensorEntryFrame {
     }
 }
 
-/// Builds [`SensorEntryFrame`]s with the client's codecs kept between frames, so a host sending a
-/// delta every tick starts each codec once rather than once per entry. Unicorn is `!Send`: build
-/// and use one on the thread that owns it.
+/// Builds [`SensorEntryFrame`]s and [`SensorPhaseUpdate`]s. Each codec starts on first use and
+/// stays live until the encoder is dropped. Unicorn is `!Send`, so build and use the encoder on
+/// the thread that owns it.
 #[derive(Default)]
 pub struct SensorFrameEncoder {
     codecs: EntryCodecs,
@@ -539,6 +562,11 @@ impl SensorFrameEncoder {
     /// Encode `frame` (stamp 0), returning the bytes and the stamp's bit offset.
     pub fn encode(&mut self, frame: &SensorEntryFrame) -> Result<(Vec<u8>, usize)> {
         frame.encode_with(&mut self.codecs)
+    }
+
+    /// Like [`SensorPhaseUpdate::encode`], retaining the codecs between calls.
+    pub fn encode_phase(&mut self, frame: &SensorPhaseUpdate) -> Result<Vec<u8>> {
+        frame.encode_with(Some(&mut self.codecs))
     }
 }
 
@@ -1228,6 +1256,25 @@ mod tests {
             let (bytes, stamp_bit) = enc.encode(&frame).expect("encoder");
             assert_eq!(bytes, frame.encode().expect("one-shot"));
             assert_eq!(super::known_stamp_bit(&bytes), Some(stamp_bit));
+        }
+    }
+
+    /// Reusing the same codecs across phase, authority and client changes must retain no frame state.
+    #[test]
+    fn phase_encoder_matches_one_shot_across_updates() {
+        if !crate::test_inputs::selected_eboot() {
+            return;
+        }
+        let mut enc = super::SensorFrameEncoder::new();
+        let phase = super::audit(3, None);
+        let mut changed = super::audit(6, Some((0, super::AUDIT_NAME_HASH)));
+        changed.authority = Some(super::SensorAuthority::all_to(14, 1));
+        changed.clients.push(super::SensorClientRef::parse_line("0x2fe7dbe6 0x6 0 1 0").unwrap());
+        for frame in [&phase, &changed, &phase] {
+            let bytes = enc.encode_phase(frame).expect("persistent encoder");
+            let stamp = super::known_stamp_bit(&bytes).expect("encoder recorded the stamp");
+            assert_eq!(bytes, frame.encode().expect("one-shot"));
+            assert_eq!(Some(stamp), super::known_stamp_bit(&bytes));
         }
     }
 

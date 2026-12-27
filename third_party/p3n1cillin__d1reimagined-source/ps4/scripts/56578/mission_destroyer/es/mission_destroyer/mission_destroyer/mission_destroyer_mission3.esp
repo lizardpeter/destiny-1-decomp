@@ -14,21 +14,43 @@
 
 mission_destroyer_goto_nav goto_carry
 mission_destroyer_objective get_key
+nav_point get_key_point
 mission_destroyer_objective place_key
+nav_point place_key_point
 encounter_handle bundle_b3cdc348
+encounter_handle bundle_92fe2532
+encounter_handle bundle_eb839ccf  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_92fe2532.open_gate()  # one run of the live capture opens it again during this phase (at the key); here as it starts
     goto_carry.announce()
     bundle_b3cdc348.begin_contain()
     sleep_until(goto_carry.reached())
     goto_carry.finish()
     get_key.announce()
+    get_key._player_objective.nav_point_activate(get_key_point)  # waypoint: the live capture's
     sleep(10)  # open value: ours, nothing observed says what completes the key pick-up
+    get_key._player_objective.nav_point_clear()  # waypoint: the live capture's
     get_key.finish()
     place_key.announce()
+    place_key._player_objective.nav_point_activate(place_key_point)  # waypoint: the live capture's
     sleep(10)  # open value: ours, nothing observed says what completes the key placing
+    place_key._player_objective.nav_point_clear()  # waypoint: the live capture's
     place_key.finish()
+    # One run of the live capture shuts the catacomb gate again as the key is placed; not written, so that nobody is shut out.
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(goto_carry.seq_is_up())
+    bundle_eb839ccf.dst0030_dialogue.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(get_key.seq_is_done())
+    bundle_eb839ccf.dst0040_dialogue.cue_start()
+# end of recorded sequences

@@ -8,6 +8,8 @@
 
 strike_pandora_goto_area_nav pf_goto_cell
 location cell
+encounter_handle enc_tower_pandora
+encounter_handle enc_cell_doors_pandora
 
 script init(): pass
 
@@ -17,6 +19,8 @@ def user_import():
     pf_goto_cell.bind_area(cell)
 
 script main():
+    enc_cell_doors_pandora.close_ways()
     pf_goto_cell.announce()
+    enc_tower_pandora.open_cell_door()
     sleep_until(pf_goto_cell.reached())
     pf_goto_cell.finish()

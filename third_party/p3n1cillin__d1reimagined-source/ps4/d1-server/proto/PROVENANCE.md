@@ -9,14 +9,14 @@ Vendored **verbatim** from the shadPS4 emulator, `src/shadnet/shadnet.proto`.
 | | |
 |---|---|
 | sha256 | `00caee32f645afbd0b6154dc4767a3632222e8d6886e7d7795ec2da0bcebba01` |
-| taken from | [project-tiger-shadps4](https://github.com/p3n1cillin/project-tiger-shadps4) branch `d1-upstream-1107` (fork PR #10), commit `79b8a71e96e16d108942283699eb7866110d638b` (7 November 2026: upstream shadPS4 50c5c1b merged into the fork, branch `d1-upstream-1107`, fork PR #10) |
+| taken from | project-tiger-shadps4 (the project's fork, now [emulator/](../../../emulator/)) branch `d1-upstream-1107` (fork PR #10), commit `79b8a71e96e16d108942283699eb7866110d638b` (7 November 2026: upstream shadPS4 50c5c1b merged into the fork, branch `d1-upstream-1107`, fork PR #10) |
 | earlier upstream commit | `8bdec718b6512ac8d17a44efa0039c06c6810f6e` |
 | upstream | <https://github.com/shadps4-emu/shadPS4> |
 | licence | GPL-2.0-or-later (header: rpcsn Project 2019-2026, shadNET Project 2026) |
 | messages | 98 |
 
-The emulator the project ships is the authority, so the schema is re-vendored from its `d1`
-branch whenever that branch moves on. Re-vendoring is a whole-file copy, never a hand edit, and the
+The emulator the project ships is the authority, so the schema is re-vendored from
+[`emulator/`](../../../emulator/) whenever that moves on. Re-vendoring is a whole-file copy, never a hand edit, and the
 controls below catch a copy that wasn't refreshed.
 
 **The hash above is not load-bearing.** It is re-derived at run time, from the file itself, and

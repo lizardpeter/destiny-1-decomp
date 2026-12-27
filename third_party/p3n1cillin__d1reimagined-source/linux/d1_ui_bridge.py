@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+# SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The Windows launcher's web UI on Linux and macOS: the bridge without any Qt.
 
@@ -8,8 +8,14 @@ builds the messages the host sends back, and serves the built files over loopbac
 Nothing here holds the tester key or the relay address: text that looks like either is replaced before it leaves the host.
 """
 import json
+import os
 import re
+import shutil
+import struct
+import subprocess
+import sys
 import threading
+import time
 import unicodedata
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +34,8 @@ HANDLERS = {
     "settings/save-controls": "ui_save_controls",
     "settings/get-game": "ui_get_game",
     "settings/save-game": "ui_save_game",
+    "settings/get-keys": "ui_get_keys",
+    "settings/save-keys": "ui_save_keys",
     "settings/get-servers": "ui_get_servers",
     "settings/set-servers": "ui_set_servers",
     "settings/rename-guardian": "ui_rename_guardian",
@@ -35,6 +43,7 @@ HANDLERS = {
     "settings/start-over": "ui_start_over",
     "tools/teleport": "ui_tools_teleport",
     "tools/open-items": "ui_tools_open_items",
+    "tools/open-sandbox": "ui_tools_open_sandbox",
     "friends/action": "ui_friends_action",
     "window/close": "ui_window_close",
     "open/external": "ui_open_external",
@@ -43,6 +52,7 @@ MODES = ("ours", "this-pc", "test", "test-this-pc")
 TEST_MODES = ("test", "test-this-pc")      # every test feature (session picker, activities, teleport, items, lab toggles) is for these only
 LOCAL_MODES = ("this-pc", "test-this-pc")
 SESSIONS = ("orbit", "mission1", "tower")
+GUARDIANS = ("this-pc", "ours", "test")      # whose Guardian "Start over" can set aside
 FRIEND_OPS = ("refresh", "request", "accept", "decline", "remove")
 EXTERNAL = ("discord", "logs-folder", "data-folder")
 HOME_TARGETS = ("settings", "setup", "report-send", "report-save", "activities", "known-issues")      # "activities" is test-only
@@ -52,6 +62,7 @@ LANGUAGES = (0, 1, 2, 3, 4, 5, 17)      # PS4 system language ids Destiny 1 ship
 PACKAGE_LOCALES = {1: 1, 2: 2, 3: 5, 4: 4, 5: 3, 6: 0, 7: 17}
 INFO_MAX = 16 * 1024
 PLAYERS_PATH, ROTATION_PATH, FRIENDS_URL = "/api/players-online", "/api/rotation", "https://d1reimagined.com/api/friends"
+NOTICE_PATH = "/api/notice"
 
 
 def clean_text(raw):
@@ -104,12 +115,16 @@ def parse_action(text):
         return None, controls_problem(p)
     if kind == "settings/save-game" and not all(isinstance(p.get(k), bool) for k in GAME_KEYS):
         return None, "settings/save-game requires every Game setting"
+    if kind == "settings/save-keys" and not (isinstance(p.get("keys"), dict) and all(isinstance(p["keys"].get(a[0]), str) and key_ok(a, p["keys"][a[0]]) for a in KEY_ACTIONS)):
+        return None, "settings/save-keys requires a key that can be bound for every action"
     if kind == "settings/set-servers" and p.get("servers") not in ("hosted", "local"):
         return None, "settings/set-servers requires payload.servers of hosted or local"
     if kind == "settings/save-key" and not isinstance(p.get("key"), str):
         return None, "settings/save-key requires payload.key"         # what is wrong with a key is said by the launcher (key_problem)
     if kind == "settings/start-over" and p.get("confirmed") is not True:
         return None, "settings/start-over requires payload.confirmed"
+    if kind == "settings/start-over" and p.get("server") not in GUARDIANS:
+        return None, "settings/start-over requires payload.server of this-pc, ours or test"
     if kind == "settings/rename-guardian" and not name_ok(p.get("name")):
         return None, "settings/rename-guardian requires a valid payload.name"
     if kind == "tools/teleport" and not isinstance(p.get("enabled"), bool):
@@ -123,8 +138,8 @@ def parse_action(text):
 
 
 FULLSCREEN = ("", "off", "borderless", "exclusive")
-# What the start script does not apply yet (the page leaves the choice out): d1-mac.sh reads neither the render size nor the 60 Hz clock.
-DISPLAY_UNSUPPORTED = {"linux": (), "macos": ("size", "fps60")}
+# What a start script does not apply yet (the page leaves the choice out).
+DISPLAY_UNSUPPORTED = {"linux": (), "macos": ()}
 FPS_MONITOR = -2        # "Match my monitor": D1_FPS=monitor in the settings file (kFpsMatchMonitor on Windows)
 
 
@@ -251,10 +266,118 @@ def init_message(version, release_label, tester_mode, servers_mode):
                             "serversMode": servers_mode if servers_mode in ("hosted", "local") else "hosted", "serversPage": True})
 
 
+GAME_VERSION = "01.33"
+# The build string inside eboot.bin: the game this project runs, and the disc's 1.00 program.
+GAME_BUILD, OLD_BUILD = "56578.17.04.12.1251", "41375.14.07.03.1501"
+_eboot_builds = {}
+
+
+def sfo_app_ver(path):
+    """APP_VER of a param.sfo, or None when it cannot be read (the layout of tools/ps4_setup/D1Sfo.ps1)."""
+    try:
+        with open(path, "rb") as fh:
+            b = fh.read(1 << 20)
+        magic, _version, keys, data, count = struct.unpack_from("<4sIIII", b)
+        for i in range(count if magic == b"\0PSF" else 0):
+            key, fmt, length, _max, at = struct.unpack_from("<HHIII", b, 20 + 16 * i)
+            if b[keys + key:keys + key + 8] == b"APP_VER\0" and fmt in (0x0004, 0x0204):
+                value = b[data + at:data + at + length].split(b"\0")[0].decode("ascii")
+                return value if re.fullmatch(r"[0-9A-Za-z._-]{1,16}", value) else None      # it goes into the client patch
+    except (OSError, struct.error, UnicodeDecodeError):
+        pass
+    return None
+
+
+def eboot_build(path, cache=""):
+    """GAME_BUILD, OLD_BUILD or "" (neither, or unreadable). Kept by path, size and time, in memory and in the file `cache`."""
+    try:
+        st = os.stat(path)
+        key = f"{os.path.realpath(path)}|{st.st_size}|{st.st_mtime_ns}"
+        if key in _eboot_builds:
+            return _eboot_builds[key]
+        known = {}
+        try:
+            with open(cache, encoding="utf-8") as fh:
+                known = dict(json.load(fh))
+        except (OSError, ValueError, TypeError):
+            pass
+        found = known.get(key)
+        if found is None:
+            found, tail = "", b""
+            with open(path, "rb") as fh:
+                while not found:
+                    chunk = fh.read(4 << 20)
+                    if not chunk:
+                        break
+                    data = tail + chunk
+                    found = next((b for b in (GAME_BUILD, OLD_BUILD) if b.encode() in data), "")
+                    tail = data[-32:]
+            if cache:
+                try:
+                    os.makedirs(os.path.dirname(cache) or ".", exist_ok=True)
+                    with open(cache, "w", encoding="utf-8") as fh:
+                        json.dump({**known, key: found}, fh)
+                except OSError:
+                    pass
+        _eboot_builds[key] = found
+        return found
+    except OSError:
+        return ""
+
+
+def start_folders(game, update="", native=False):
+    """(the update folder a start uses or "", every folder it loads from, the winning one first).
+    `game` is taken as given: the emulator names the overlays after the path it is started with. It overlays <game>-UPDATE, else
+    <game>-patch (a folder or a .zar), and <game>-mods on top, whatever D1_UPDATE says (fork src/core/file_sys/fs.cpp). d1native
+    (`native`) runs the folder D1_UPDATE names when it holds eboot.bin (native/d1native-emu.sh)."""
+    used = next((d for d in (game + "-UPDATE", game + "-patch") if os.path.isdir(d)), "")
+    if native:
+        used = update or used
+        used = used if used and os.path.isfile(os.path.join(used, "eboot.bin")) else ""
+        return used, [used, game] if used else [game]
+    return used, [game + "-mods", used, game] if used else [game + "-mods", game]
+
+
+def game_version_check(game, update="", native=False, cache=""):
+    """(state, words for the player, APP_VER of the param.sfo the start loads or ""). state: "ok", "bad" (the old 1.00 program) or
+    "unknown" (cannot tell: the start goes on). The program decides; the APP_VER label only when the program names neither build."""
+    game = game.rstrip("/" + os.sep)
+    named = next((d for d in (game + "-UPDATE", game + "-patch") if os.path.isdir(d)), "")
+    used, folders = start_folders(game, update, native)
+    if native:
+        folders = folders[:1]
+    sfo = next((p for p in (os.path.join(f, "sce_sys", "param.sfo") for f in folders) if os.path.exists(p)), "")
+    version = (sfo_app_ver(sfo) if sfo else None) or ""
+    if not native:      # an update archive or a mods program cannot be judged: never refuse then
+        archive = not os.path.isdir(game + "-UPDATE") and (os.path.isfile(game + "-UPDATE.zar")
+                                                          or not os.path.isdir(game + "-patch") and os.path.isfile(game + "-patch.zar"))
+        if archive or os.path.isfile(game + "-mods.zar") or os.path.isfile(os.path.join(game + "-mods", "eboot.bin")):
+            return "unknown", "An update archive or mods folder is there, so the game's version could not be checked.", "" if archive else version
+    eboot = os.path.join(used, "eboot.bin")
+    build = eboot_build(eboot if used and os.path.isfile(eboot) else os.path.join(game, "eboot.bin"), cache)
+    if build == GAME_BUILD or (not build and version == GAME_VERSION):
+        return "ok", "", version
+    if not build:
+        if not version:
+            return "unknown", "Could not read the game's version (sce_sys/param.sfo).", version
+        return "unknown", f"The game's version is {version}, not {GAME_VERSION}, and its program could not be checked.", version
+    name = os.path.basename(game)
+    if native and update and named and os.path.realpath(update) != os.path.realpath(named) \
+            and eboot_build(os.path.join(named, "eboot.bin"), cache) == GAME_BUILD:
+        return "bad", f"The update folder in Settings is missing or old. Clear it, or pick '{os.path.basename(named)}'.", version
+    text = f"Your game is the old 1.00 version, not {GAME_VERSION}. "
+    if used:
+        return "bad", text + f"The update folder '{os.path.basename(used)}' is used. Put the {GAME_VERSION} update in it.", version
+    other = os.path.basename(os.path.normpath(update)) if update and os.path.isdir(update) else ""
+    if other and other not in (name + "-UPDATE", name + "-patch"):
+        text += f"The update folder '{other}' is not used because of its name. "
+    return "bad", text + f"Rename your update folder to '{name}-UPDATE' and put it next to '{name}'.", version
+
+
 def info_message(rotation="", players="", status="", news="", teleport=False, language=1, setup="", setup_state="", setup_next="", setup_hint="",
-                 activities_why="", languages=None):
+                 activities_why="", languages=None, teleport_key="F1"):
     payload = {"rotation": sanitize(rotation), "players": sanitize(players), "status": sanitize(status),
-               "news": sanitize(news), "teleport": bool(teleport), "language": language if language in LANGUAGES else 1,
+               "news": sanitize(news), "teleport": bool(teleport), "teleportKey": sanitize(teleport_key), "language": language if language in LANGUAGES else 1,
                "setup": sanitize(setup), "setupState": sanitize(setup_state), "setupNext": sanitize(setup_next),
                "setupHint": sanitize(setup_hint), "activitiesWhy": sanitize(activities_why)}
     if languages is not None:       # the languages this copy of the game has data for; left out when that is not known
@@ -273,10 +396,10 @@ def controls_message(env, saved=False, error=""):
     return message("state/controls", {**controls_from_env(env), "saved": bool(saved), "error": sanitize(error)})
 
 
-def game_message(env, discord, has_native, mac=False, saved=False, error=""):
+def game_message(env, discord, has_native, saved=False, error=""):
     """The state/game message, as display_message. `discord`: the switch as the start scripts read it (discord_on in d1-launcher.py). The page
-    leaves out what is not there: d1native without its files, and on macOS the Tower characters (d1-mac.sh does not place them)."""
-    gone = [k for k, there in (("native", has_native), ("towerNpcs", not mac)) if not there]
+    leaves out what is not there: d1native without its files."""
+    gone = [] if has_native else ["native"]
     return message("state/game", {"discord": bool(discord), "native": env.get("D1_LAUNCHER_NATIVE") == "1", "towerNpcs": env.get("D1_LAUNCHER_TOWER_NPCS") != "0",
                                   "startItems": env.get("D1_LAUNCHER_START_ITEMS") == "1", "unsupported": gone, "saved": bool(saved), "error": sanitize(error)})
 
@@ -287,10 +410,186 @@ def game_to_env(p):
             "D1_LAUNCHER_START_ITEMS": "1" if p["startItems"] else ""}
 
 
-def servers_message(servers, guardian, key_saved, rename_why="", notice="", error=""):
+# The key bindings: the launcher keeps them in <its folder>/input/ (KEY_FILES) and a start lends them to the emulator (lend_keys below). The
+# tables and the files' text are those of tools/launcher/src/bindings.cpp (a test compares them): (id, label, default key, pad controls).
+KEY_FILES = ("d1-pc.ini", "d1-kbm-prompts.ini")
+KEY_ACTIONS = (
+    ("forward", "Move forward", "w", ("axis_left_y_minus",)), ("back", "Move back", "s", ("axis_left_y_plus",)),
+    ("left", "Move left", "a", ("axis_left_x_minus",)), ("right", "Move right", "d", ("axis_left_x_plus",)),
+    ("jump", "Jump", "space", ("cross",)), ("sprint", "Sprint", "lshift", ("l3",)), ("crouch", "Crouch", "lctrl", ("circle",)),
+    ("reload", "Reload", "r", ("square",)), ("interact", "Interact (hold)", "e", ("square",)), ("melee", "Melee", "c", ("r1",)),
+    ("grenade", "Grenade", "q", ("l1",)), ("super", "Super", "f", ("l1", "r1")), ("switch", "Switch weapon", "1", ("triangle",)),
+    ("heavy", "Heavy weapon (hold)", "3", ("triangle",)), ("character", "Character screen", "i", ("options",)),
+    ("ghost", "Ghost / Director", "tab", ("touchpad_center",)),
+    # the shortcuts: their control is a hotkey of the emulator's, written only when it is not the default
+    ("teleport", "Teleport forward (Test servers)", "f1", ("hotkey_d1_teleport",)), ("panel", "Settings panel", "f10", ("hotkey_d1_panel",)),
+    ("fullscreen", "Fullscreen", "f11", ("hotkey_fullscreen",)), ("screenshot", "Screenshot", "f12", ("hotkey_capture_frame",)),
+    ("mousestick", "Mouse as stick on / off", "f7", ("hotkey_toggle_mouse_to_joystick",)),
+    ("reloadkeys", "Reload the key file", "f8", ("hotkey_reload_inputs",)))
+# Every key a binding can use, with its label. Not here: what the emulator and the game layer keep for themselves (bindings.h).
+KEY_LABELS = {
+    **{c: c.upper() for c in "abcdefghijklmnopqrstuvwxyz0123456789"}, **{f"kp{n}": f"Numpad {n}" for n in range(10)},
+    "lshift": "Left Shift", "rshift": "Right Shift", "lctrl": "Left Ctrl", "rctrl": "Right Ctrl", "lalt": "Left Alt", "ralt": "Right Alt",
+    "space": "Space", "tab": "Tab", "enter": "Enter", "capslock": "Caps Lock", "backspace": "Backspace", "insert": "Insert", "home": "Home",
+    "end": "End", "pgup": "Page Up", "pgdown": "Page Down", "up": "Up", "down": "Down", "left": "Left", "right": "Right", "grave": "`",
+    "minus": "-", "equals": "=", "lbracket": "[", "rbracket": "]", "backslash": "\\", "semicolon": ";", "apostrophe": "'", "comma": ",",
+    "period": ".", "slash": "/", "kpenter": "Numpad Enter", "kpasterisk": "Numpad *", "kpslash": "Numpad /", "kpperiod": "Numpad .",
+    "sidebuttonback": "Mouse 4", "sidebuttonforward": "Mouse 5", "mousewheelup": "Wheel Up", "mousewheeldown": "Wheel Down",
+    "mousewheelleft": "Wheel Left", "mousewheelright": "Wheel Right",
+    "f1": "F1", "f7": "F7", "f8": "F8", "f10": "F10", "f11": "F11", "f12": "F12"}
+KEY_EXTRAS = (("triangle", "2"), ("triangle", "grave"), ("triangle", "mousewheelup"), ("triangle", "mousewheeldown"), ("circle", "backspace"),
+              ("touchpad_center", "m"), ("cross", "enter"), ("pad_up", "up"), ("pad_down", "down"), ("pad_left", "left"), ("pad_right", "right"),
+              ("triangle", "kp8"), ("circle", "kp6"), ("cross", "kp2"), ("square", "kp4"))
+KEYS_HEAD = """# Destiny PC key bindings. Written by the launcher (Settings, Keys); change them there.
+# Format: <controller control> = <key>. The mouse (look, fire, aim, menu clicks) and Esc are
+# handled by the game layer, not here. F8 reloads this file in game.
+
+"""
+KEYS_TAIL = """
+# Controller: any gamepad keeps working beside the keyboard
+triangle = triangle
+cross = cross
+square = square
+circle = circle
+l1 = l1
+l2 = l2
+l3 = l3
+r1 = r1
+r2 = r2
+r3 = r3
+options = options
+touchpad_center = back
+pad_up = pad_up
+pad_down = pad_down
+pad_left = pad_left
+pad_right = pad_right
+axis_left_x = axis_left_x
+axis_left_y = axis_left_y
+axis_right_x = axis_right_x
+axis_right_y = axis_right_y
+
+analog_deadzone = leftjoystick, 5, 127
+analog_deadzone = rightjoystick, 5, 127
+analog_deadzone = l2, 5, 127
+analog_deadzone = r2, 5, 127
+
+override_controller_color = false, 0, 0, 255
+"""
+
+
+def default_keys():
+    return {a[0]: a[2] for a in KEY_ACTIONS}
+
+
+def read_keys(folder):
+    """The launcher's own bindings (action id -> key name); the defaults for what the file in `folder` does not say or cannot be bound."""
+    keys = default_keys()
+    actions = {a[0]: a for a in KEY_ACTIONS}
+    try:
+        with open(os.path.join(folder, KEY_FILES[0]), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                m = re.fullmatch(r"[^=]*=([^=]*?)# d1l:(.*)", line.rstrip("\n"))
+                if m and m[2].strip() in keys and key_ok(actions[m[2].strip()], m[1].strip()):
+                    keys[m[2].strip()] = m[1].strip()
+    except OSError:
+        pass
+    return keys
+
+
+def is_shortcut(action):
+    return action[3][0].startswith("hotkey_")
+
+
+UNMAPPED = "unmapped"  # a shortcut that lost its key: the emulator's own default must not fire. Never a game action's or the panel's
+
+
+def key_ok(action, key):
+    if key == UNMAPPED:
+        return is_shortcut(action) and action[0] != "panel"
+    # the emulator's panel and teleport keys are keyboard keys only
+    return key in KEY_LABELS and not (action[0] in ("panel", "teleport") and ("button" in key or key.startswith("mousewheel")))
+
+
+def keys_ini(keys):
+    used = [keys[a[0]] for a in KEY_ACTIONS]
+    return (KEYS_HEAD + "".join(f"{control} = {keys[a[0]]}    # d1l:{a[0]}\n" for a in KEY_ACTIONS if not (is_shortcut(a) and keys[a[0]] == a[2]) for control in a[3]) +
+            # with the panel off F10, global.ini's frame counter would fire on F10 beside whatever has that key here
+            ("hotkey_show_fps = unmapped\n" if keys["panel"] != "f10" and "f10" in used else "") +
+            "\n# Fixed extras of the layout (left out when a binding above uses the key)\n" +
+            "".join(f"{control} = {key}\n" for control, key in KEY_EXTRAS if key not in used) + KEYS_TAIL)
+
+
+def prompts_ini(keys):
+    label = lambda a: "" if KEY_LABELS[keys[a]] in "[]" else KEY_LABELS[keys[a]]      # brackets are the game layer's own marks
+    return ("# Keyboard labels for the game's button icons. Written by the launcher (Settings, Keys) from the\n"
+            "# key bindings; an empty value leaves that icon as the game draws it.\n"
+            f"E000=Enter\nE001=Esc\nE002={label('reload')}\nE003={label('switch')}\nE006=LMB\nE007=RMB\n"
+            f"E008={label('grenade')}\nE009={label('melee')}\nE018={label('character')}\n")
+
+
+def replace_file(path, data):
+    tmp = f"{path}.tmp"
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def save_keys(folder, keys):
+    """Keep `keys` in `folder`. Back at the defaults the files go away, so that a start changes nothing of the emulator's. Raises OSError."""
+    if keys == default_keys():
+        for name in KEY_FILES:
+            Path(folder, name).unlink(missing_ok=True)
+        return
+    os.makedirs(folder, exist_ok=True)
+    for name, text in zip(KEY_FILES, (keys_ini(keys), prompts_ini(keys))):
+        replace_file(os.path.join(folder, name), text.encode("utf-8"))
+
+
+def keys_message(keys, env, has_native, saved=False, error=""):
+    """The state/keys message (KeysState in messages.ts)."""
+    return message("state/keys", {
+        "actions": [{"id": a[0], "label": a[1], "key": keys[a[0]], "defaultKey": a[2], "shortcut": is_shortcut(a)} for a in KEY_ACTIONS], "names": {**KEY_LABELS, UNMAPPED: "Not set"},
+        "pcLayout": env.get("D1_PC_LAYOUT", "") != "0", "native": has_native and env.get("D1_LAUNCHER_NATIVE") == "1", "saved": bool(saved), "error": sanitize(error)})
+
+
+def return_keys(input_config):
+    """Put back what lend_keys changed in the emulator's input_config, also after a start that was killed. An original comes back byte for byte;
+    a file that was not there goes away, unless it is no longer what the launcher wrote: then it is the player's (F10 in the game) and stays."""
+    for name in KEY_FILES:
+        file, before, added = (Path(input_config, name + s) for s in ("", ".before-launcher", ".added-by-launcher"))
+        if before.exists():
+            os.replace(before, file)
+        elif added.exists():
+            if file.exists() and file.read_bytes() == added.read_bytes():
+                file.unlink()
+        added.unlink(missing_ok=True)
+
+
+def lend_keys(folder, input_config):
+    """Before a start: the launcher's own key files, when there are any, go into the emulator's input_config until return_keys."""
+    return_keys(input_config)
+    for name in KEY_FILES:
+        try:
+            want = Path(folder, name).read_bytes()
+        except FileNotFoundError:
+            continue
+        file = Path(input_config, name)
+        os.makedirs(input_config, exist_ok=True)
+        if not file.exists():
+            replace_file(f"{file}.added-by-launcher", want)      # the note first: a kill in between leaves nothing behind
+        elif file.read_bytes() != want:
+            replace_file(f"{file}.before-launcher", file.read_bytes())
+        else:
+            continue
+        replace_file(str(file), want)
+
+
+def servers_message(servers, guardian, key_saved, rename_why="", notice="", error="", reset_why=""):
     """The state/servers message (ServersState in messages.ts). There is no field for the tester key, on purpose: only whether one is saved."""
     return message("state/servers", {"servers": "local" if servers == "local" else "hosted", "thisPcWhy": "", "keySaved": bool(key_saved), "guardian": guardian if name_ok(guardian) else "",
-                                     "renameWhy": sanitize(rename_why), "notice": sanitize(notice), "error": sanitize(error)})
+                                     "renameWhy": sanitize(rename_why), "resetWhy": sanitize(reset_why), "notice": sanitize(notice), "error": sanitize(error)})
 
 
 def byte_text(n):
@@ -333,6 +632,55 @@ def _json_object(body):
     except (TypeError, ValueError):
         return None
     return doc if isinstance(doc, dict) else None
+
+
+def parse_notice(body):
+    """The server's maintenance notice as (start, message), None for none. The rules are the Windows launcher's (tools/launcher/src/notice.h):
+    {"version": 1, "start": <unix seconds UTC or 0>, "message": "..."}; a document that breaks one is dropped whole."""
+    doc = _json_object(body if len(body.encode("utf-8")) <= 4096 else "")
+    if doc is None or type(doc.get("version")) is not int or doc["version"] != 1:
+        return None
+    start, text = doc.get("start", 0), doc.get("message")
+    if type(start) is not int or not 0 <= start <= 99999999999 or not isinstance(text, str):
+        return None
+    text = text.strip()
+    # as notice.cpp: control characters, and the ones that reorder or hide text
+    if not text or len(text.encode("utf-8", "replace")) > 200 or re.search("[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]", text):
+        return None
+    return start, text
+
+
+def notice_active(notice, now):
+    """Shown until five minutes after its start; for good while it gives no start."""
+    return notice is not None and (notice[0] == 0 or now < notice[0] + 300)
+
+
+def notice_banner(notice, now, local_time=""):
+    """The line the home shows ("" when there is nothing to show), worded as on Windows."""
+    if not notice_active(notice, now):
+        return ""
+    start, text = notice
+    if start == 0:
+        return text
+    left = start - now
+    if left <= 0:
+        return text + " (now)"
+    minutes = -(-int(left) // 60)
+    hours, days = minutes // 60, minutes // 1440
+    if left < 60:
+        when = "in less than a minute"
+    elif hours == 0:
+        when = f"in {minutes} min"
+    elif days == 0:
+        when = f"in {hours} h" + (f" {minutes % 60} min" if minutes % 60 else "")
+    else:
+        when = f"in {days} d" + (f" {hours % 24} h" if hours % 24 else "")
+    return f"{text} ({local_time + ', ' if local_time else ''}{when})"
+
+
+def notice_file_text(notice, now):
+    """What the emulator reads from D1_NOTICE_FILE; "" when there is no notice (the file goes away)."""
+    return f"v1\n{notice[0]}\n{notice[1]}\n" if notice_active(notice, now) else ""
 
 
 def players_text(body):
@@ -422,3 +770,186 @@ SHIM = """
   start();
 })();
 """
+
+
+# The same checks of the copy as the Windows Setup (tools/ps4_setup/d1-tester-setup.ps1, rows packages and modules), in its words.
+START_PACKAGES = ("ps4_client_bootstrap_unp4_0.pkg", "ps4_ui_startup_unp4_0.pkg", "ps4_ui_bootflow_unp4_0.pkg")
+REQUIRED_MODULES = ("libc.prx", "libscefios2.prx")
+GAME_MODULES = REQUIRED_MODULES + tuple(f"{n}.prx" for n in (
+    "libsceface", "libscesmart", "libscehand", "libsces3dconversion", "libsceheadtracker", "libscefacetracker", "libscehandtracker",
+    "libsceaudiolatencyestimation", "libscenptoolkit", "libscejobmanager", "libscenptoolkit2", "libscenpcppwebapi", "libscefontgsm"))
+COPY_AGAIN = "Make a full decrypted copy of your own game again, including the sce_module folder."
+
+
+def module_ok(path):
+    """Whether the emulator's loader takes this file (its header tests, fork src/core/loader/elf.cpp). None when it could not be read."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(32)
+            if len(head) < 32:
+                return False
+            at = 0
+            if head[:10] == bytes((0x4F, 0x15, 0x3D, 0x1D, 0, 1, 1, 0x12, 1, 1)):
+                at = 32 + 32 * int.from_bytes(head[24:26], "little")
+            fh.seek(at)
+            h = fh.read(64)
+    except OSError:
+        return None
+    def word(i, n=2):
+        return int.from_bytes(h[i:i + n], "little")
+    return (len(h) == 64 and h[:9] == b"\x7fELF\x02\x01\x01\x09\x00" and word(16) in (0xFE10, 0xFE18, 0xFE00) and word(18) == 0x3E
+            and word(20, 4) == 1 and word(54) == 56 and word(58) in (0, 64))
+
+
+def game_copy_check(game, update, cache, pkg_tool, table, native=False):
+    """(what stops this copy of the game or "", warnings). Nothing is said about an update kept in an archive: it cannot be looked into."""
+    game = game.rstrip("/" + os.sep)
+    if not native and any(os.path.isfile(game + s) for s in ("-UPDATE.zar", "-patch.zar", "-mods.zar")):
+        return "", []
+    folders = [d for d in reversed(start_folders(game, update, native)[1]) if os.path.isdir(d)]      # the later one wins below
+    warnings, dirs, packages, modules = [], [], {}, {}
+    for folder in folders:
+        for sub, suffixes, found in (("packages", (".pkg",), packages), ("sce_module", (".prx", ".sprx"), modules)):
+            try:
+                with os.scandir(os.path.join(folder, sub)) as entries:
+                    hits = [e for e in entries if e.name.lower().endswith(suffixes) and e.is_file()]
+                    found.update((os.path.join(folder, sub, e.name) if found is packages else e.name.lower(), e) for e in hits)
+            except OSError:
+                continue
+            if sub == "packages" and hits:
+                dirs.append(os.path.join(folder, sub))
+    names = {e.name.lower() for e in packages.values()}
+    if not packages:
+        return "Your copy of the game has no package files. It must include the packages folder beside eboot.bin.", []
+    missing = [n for n in START_PACKAGES if n not in names]
+    if missing:
+        return (f"{', '.join(missing)} missing from the packages folder; the game would close a few seconds after starting. "
+                "These files belong to the game's update. Copy the missing files from your own copy of the game, or copy it again."), []
+    if not modules:
+        return "Your copy of the game has no sce_module folder; the game would close a few seconds after starting. " + COPY_AGAIN, []
+    gone = [n for n in REQUIRED_MODULES if n not in modules]
+    if gone:
+        return f"{gone[0]} is missing from sce_module; the game would close a few seconds after starting. " + COPY_AGAIN, []
+    state = {n: module_ok(e.path) for n, e in modules.items()}
+    bad = sorted(n for n, ok in state.items() if ok is False)
+    stops = [n for n in bad if n in GAME_MODULES]
+    if stops:
+        return (f"{len(stops)} of {len(modules)} files in sce_module are not in a form the emulator can load (first: {stops[0]}). "
+                "The game copy is not fully decrypted or is damaged; the game would close a few seconds after starting. " + COPY_AGAIN), []
+    if bad:
+        warnings.append(f"{len(bad)} other file(s) in sce_module are not in a form the emulator can load (first: {bad[0]}). The game may still start.")
+    unread = sorted(n for n, ok in state.items() if ok is None)
+    if unread:
+        warnings.append(f"{len(unread)} file(s) in sce_module could not be read just now (first: {unread[0]}).")
+    stats = [e.stat() for e in packages.values()]
+    key = f"{len(stats)}|{sum(s.st_size for s in stats)}|{max(s.st_mtime_ns for s in stats)}"
+    try:
+        with open(cache, encoding="utf-8") as fh:
+            checked = json.load(fh)["passed"] == key
+    except (OSError, ValueError, TypeError, KeyError):
+        checked = False
+    if not checked:
+        try:
+            r = subprocess.run([pkg_tool, *(a for d in dirs for a in ("--dir", d)), "verify", "--sample"], capture_output=True, text=True, errors="replace")
+        except OSError:
+            r = None
+        damaged = [line[8:].strip() for line in (r.stdout + "\n" + r.stderr).splitlines() if line.startswith("DAMAGED ")] if r else []
+        if damaged:
+            return (f"{len(damaged)} of {len(stats)} game package files are damaged: {', '.join(damaged[:3])}{'...' if len(damaged) > 3 else ''}. "
+                    "Copy or dump the game again: these files do not match their own checksums."), []
+        if r is None or r.returncode != 0:
+            warnings.append("The contents of the game's package files could not be checked.")
+        else:
+            try:
+                with open(cache, "w", encoding="utf-8") as fh:
+                    json.dump({"passed": key}, fh)
+            except OSError:
+                pass
+    try:
+        with open(table, encoding="utf-8") as fh:
+            want = {f"{m[1]}_{g}" for m in (re.fullmatch(r"([0-9a-f]{4}) (\d+)", line.strip()) for line in fh) if m for g in m[2]}
+    except OSError:
+        want = set()
+    short = len(want - {f"{m[1]}_{m[2]}" for m in (re.search(r"_([0-9a-f]{4})_(\d+)\.pkg$", n) for n in names) if m})
+    if short:
+        warnings.append(f"{short} of the game's package files are missing. The copy probably stopped partway: copy the packages folders of the game "
+                        "and its update again from your own copy.")
+    return "", warnings
+
+
+def lab_workspace(environ):
+    """True when run folders may be a lab's or a developer's (or that cannot be told): then none is removed."""
+    if any(environ.get(k) for k in ("D1_STAGING", "D1_WORKSPACE", "D1_ROOT")):
+        return True
+    config = environ.get("XDG_CONFIG_HOME") or ""
+    if not os.path.isabs(config):      # unset, or relative: ignored (XDG spec)
+        config = os.path.join(environ.get("HOME") or str(Path.home()), ".config")
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "ps4_setup"))
+        import d1paths
+        file = Path(environ.get("D1_PATHS_CONFIG") or d1paths.user_folder(config) / "paths.json")
+        if not file.is_file():
+            return False
+        keys = json.loads(file.read_text(encoding="utf-8-sig"))
+        return "workspace" in keys or "staging" in keys
+    except (ImportError, OSError, ValueError, TypeError):
+        return True
+
+
+def clean_old_runs(data, environ=os.environ, free=None, now=None, root=None):
+    """Removes old <data>/runs/<stamp>[-hosted] folders and returns the log line. The rule of tools/launcher/include/d1l/preflight.h:
+    kept are the newest 10 (which holds the ones a bug report reads), the newest refused start and anything changed in the last 24 h;
+    with less than 5 GB free only the newest 3 and the newest refused start. The most recently changed one and the latest one not
+    changed after now are always kept (a clock set back: this session's files carry the wrong time too). Links are never followed. Only a release cleans (RELEASE.txt above this file), never a source checkout."""
+    if not (Path(root or Path(__file__).resolve().parent.parent) / "RELEASE.txt").is_file():
+        return "old session folders: left alone (not a release)"
+    if lab_workspace(environ):
+        return "old session folders: left alone (a lab or developer workspace)"
+    runs = Path(data) / "runs"
+    removed = total = 0
+    if runs.is_dir() and not runs.is_symlink():
+        low = (shutil.disk_usage(runs).free if free is None else free) < 5 << 30
+        now = time.time() if now is None else now
+        day_ago = now - 86400
+        found = sorted((d for d in runs.iterdir() if re.fullmatch(r"[0-9]{8}-[0-9]{6}(-hosted)?", d.name)
+                        and not d.is_symlink() and d.is_dir()), key=lambda d: d.name, reverse=True)
+        refused = next((d for d in found if (d / "boot-refused.txt").is_file()), None)
+        def changed(run):
+            try:
+                return max(p.lstat().st_mtime for p in [run, *run.iterdir()])
+            except OSError:
+                return 0
+        latest = max(found, key=changed, default=None)
+        recent = max((d for d in found if changed(d) <= now), key=changed, default=None)
+        for run in found[3 if low else 10:]:
+            try:
+                if run in (refused, latest, recent) or (not low and changed(run) > day_ago):
+                    continue
+                size = sum(os.lstat(os.path.join(top, f)).st_size for top, _, files in os.walk(run) for f in files)
+            except OSError:
+                continue
+            shutil.rmtree(run, ignore_errors=True)
+            if not run.exists():
+                removed += 1
+                total += size
+    return f"old session folders: removed {removed}, {total >> 20} MB"
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["clean"]:     # the start scripts' pre-start: clean DATA
+    print(clean_old_runs(sys.argv[2]))
+    sys.exit(0)
+if __name__ == "__main__" and sys.argv[1:2] in (["lend-keys"], ["return-keys"]):      # the start scripts: lend-keys FOLDER INPUT_CONFIG; return-keys INPUT_CONFIG
+    try:
+        (lend_keys if sys.argv[1] == "lend-keys" else return_keys)(*sys.argv[2:])
+    except OSError as e:
+        sys.exit(f"{e.__class__.__name__}: {e.strerror}")
+    sys.exit(0)
+if __name__ == "__main__" and sys.argv[1:2] == ["copy"]:      # the start scripts: copy GAME UPDATE CACHE PKG_TOOL TABLE [native]; exit 3 = this copy cannot start
+    stop, notes = game_copy_check(*sys.argv[2:7], native=sys.argv[7:] == ["native"])
+    print(stop or "\n".join(notes))
+    sys.exit(3 if stop else 0)
+if __name__ == "__main__":      # the start scripts: GAME UPDATE CACHE [native]; prints APP_VER then the words; exit 0 ok, 3 old game, 4 cannot tell
+    state, words, label = game_version_check(sys.argv[1], sys.argv[2], sys.argv[4:] == ["native"], sys.argv[3])
+    print(label)
+    print(words)
+    sys.exit({"ok": 0, "bad": 3, "unknown": 4}[state])

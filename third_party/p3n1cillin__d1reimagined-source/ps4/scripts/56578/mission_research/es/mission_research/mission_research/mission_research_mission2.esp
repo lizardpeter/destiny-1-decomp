@@ -10,9 +10,10 @@
 # side's squads are dead (ours: the bomb sides are inferred from the squad names; in game the
 # trigger wait would stall if it never fires). The capture zone, the hack device and the
 # interactable are raised when the trigger has fired, the first bomb's salvage object and the two
-# skiffs of the first bomb with it. The bomb's sequences and nav point are not written.
+# skiffs of the first bomb with it. The bomb's sequences are not written.
 
 mission_research_objective pobj_defuse_bomb1
+nav_point nav_bomb1
 object o_bomb1_capture_zone
 object o_bomb1_interactable
 object o_bomb1_hack_device
@@ -30,6 +31,7 @@ def user_import():
 
 script main():
     pobj_defuse_bomb1.announce()
+    pobj_defuse_bomb1._player_objective.nav_point_activate(nav_bomb1)  # waypoint: by analogy (ours)
     pt_bomb1.reset()
     sleep_until(pt_bomb1.is_triggered())
     o_bomb1_capture_zone.create()
@@ -39,4 +41,5 @@ script main():
     bundle_c7ffb218.begin_bomb1()
     sleep_until(_use_bomb1.is_active())
     sleep_until(bundle_c7ffb218.bomb1_cleared())
+    pobj_defuse_bomb1._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     pobj_defuse_bomb1.finish()

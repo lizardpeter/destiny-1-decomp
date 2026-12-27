@@ -13,14 +13,16 @@
 # squad never reported is carried on after 60 s, never a boss or the last fight). Then
 # seq_wave_start_<faction>, wave 2 4 s later together with the round's twist (destroy, defend or
 # vip; each ends with seq_success), then wave 3, then seq_round_end. Round 1 has no twist. A boss
-# round places the boss squad 4.5 s after the cue and its adds about 11 s after it. Which squads
-# come in which wave is the capture's; every offset and wait threshold here is ours. A hard wipe
-# resets this phase (the same annotation the strikes' phases carry) and its squads: the phase
-# starts again from its first line, so each round is guarded by where the party was (a counter in
-# the sequences script, which the reset does not rebuild) and the party resumes in the same round
-# with the same faction, twist and squads, without the airlock (ours). Not written: the step-start
-# incidents and the lifetime value between rounds (client and host details), the airlock's nav
-# point, the hop-ons and the field volumes.
+# round places the boss squad 4.5 s after the cue and holds him still until the film is reported
+# over (then seq_fade_in); its adds come about 11 s after the cue, never before the film is over.
+# Which squads come in which wave is the capture's; every offset and wait threshold here is ours.
+# A hard wipe resets this phase (the same annotation the strikes' phases carry) and its squads:
+# the phase starts again from its first line, so each round is guarded by where the party was (a
+# counter in the sequences script, which the reset does not rebuild) and the party resumes in the
+# same round with the same faction, twist and squads, without the airlock (ours). Not written: the
+# step-start incidents and the lifetime value between rounds (client and host details), the
+# airlock's nav point, the hop-ons and the field volumes (but the spawn override, switched off as
+# a recording does it).
 
 @hard_wipe()
 arena_champion_objective round_1_objective
@@ -36,12 +38,15 @@ encounter_handle arena_champion_vex
 encounter_handle arena_champion_cabal
 encounter_handle arena_champion_fallen
 encounter_handle arena_champion_sequences
+trigger_volume field_spawn_override_volume
+trigger_group field_spawn_override_volume_toggle bind(field_spawn_override_volume)
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    field_spawn_override_volume_toggle.deactivate()
     # the intro ran in pregame (see the intro phase): the rounds run active, and going active spawns the party
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     arena_champion_cabal.world_up()
@@ -225,8 +230,12 @@ script main():
         arena_champion_sequences.start_seq_cabal_boss()
         sleep(4.5)
         arena_champion_cabal.r5_boss()
-        sleep(6.5)
+        sleep(3.1)
+        arena_champion_cabal.r5_boss_freeze()
+        sleep_until_timeout(arena_champion_cabal.r5_film_over(), 60)  # open value: ours, for a client that never reports it over
+        arena_champion_cabal.r5_boss_free()
         arena_champion_cabal.r5_fade()
+        sleep_until(arena_champion_cabal.r5_adds_time())
         arena_champion_cabal.r5_adds()
         sleep_until(arena_champion_cabal.r5_boss_down())
         arena_champion_cabal.r5_adds_kill()

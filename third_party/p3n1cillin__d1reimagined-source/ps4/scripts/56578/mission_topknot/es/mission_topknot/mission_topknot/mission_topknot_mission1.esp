@@ -13,15 +13,31 @@
 
 mission_topknot_goto_nav goto_volume_wall
 encounter_handle bundle_4e8d6ed0
+encounter_handle bundle_6c4aec54
+encounter_handle bundle_9e35e180
+encounter_handle bundle_a8d24bcb  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_4e8d6ed0.open_recorded_1()
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     goto_volume_wall.announce()
+    # one run of the live capture creates both of these at position 1 as the party arrives
+    bundle_6c4aec54.open_stern_door()
+    bundle_4e8d6ed0.open_landing_zone()
     bundle_4e8d6ed0.place_patrols()
-    sleep_until(goto_volume_wall.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(goto_volume_wall.reached() or bundle_9e35e180.entered())
     goto_volume_wall.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(goto_volume_wall.seq_is_done())
+    sleep(0.4)
+    bundle_a8d24bcb.top0020_dialogue.cue_start()
+# end of recorded sequences

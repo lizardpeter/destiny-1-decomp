@@ -7,7 +7,9 @@
 # objective row that carries its phase's prefix; it has no incoming or completion sequence), shown
 # announced only in slice 80 in one run of the live capture, after the shard. It is announced,
 # held for a short time and completed (ours: nothing observed says what it waits for; the wait is
-# an open value of ours). The phase's third-door volume (no phase prefix) is not written.
+# an open value of ours). One run of the live capture shuts the boss door again as this objective
+# goes active; not written, so that nobody is shut out. The phase's third-door volume (no phase
+# prefix) is not written.
 
 player_objective dummy_objective
 

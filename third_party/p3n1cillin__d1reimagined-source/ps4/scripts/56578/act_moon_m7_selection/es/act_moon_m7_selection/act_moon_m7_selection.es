@@ -47,8 +47,30 @@ act_moon_m7_selection_mission2 moon_m7_phase_selection
 act_moon_m7_selection_mission3 moon_m7_phase_selection_hall
 act_moon_m7_selection_mission4 moon_m7_phase_selection_boss
 act_moon_m7_selection_mission5 moon_m7_phase_selection_final
+encounter_handle enc_strength_m7
+encounter_handle bundle_995fbd7f  # recorded sequences
 
 @startup()
 script ss_act_moon_m7_selection():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+@startup()
+script sc_recorded():
+    enc_strength_m7.make_area()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    sleep(3)
+    bundle_995fbd7f.seq_dialog_accelerator_intro.cue_start()
+    bundle_995fbd7f.seq_dialog_accelerator_moonbase_transition.cue_start()
+    bundle_995fbd7f.seq_dialog_moonbase_launchtubes_transition.cue_start()
+    bundle_995fbd7f.seq_music_intro.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_995fbd7f.seq_music_outro.cue_start()
+# end of recorded sequences

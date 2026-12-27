@@ -12,6 +12,7 @@
 
 mission_mutt_objective mutt_tanker_destroy_generic_objective
 encounter_handle bundle_5ea85051
+encounter_handle bundle_87934d52
 
 script init(): pass
 
@@ -20,5 +21,6 @@ script complete(): pass
 script main():
     mutt_tanker_destroy_generic_objective.announce()
     bundle_5ea85051.begin_ship()
-    sleep_until(bundle_5ea85051.ship_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_5ea85051.ship_cleared() or bundle_87934d52.passed())
     mutt_tanker_destroy_generic_objective.finish()

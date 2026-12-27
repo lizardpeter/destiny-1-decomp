@@ -6,7 +6,7 @@ A job is skipped only when every changed file is in a folder that job never read
 answer from git, runs it. Pushes to main always run everything."""
 import subprocess
 
-NOBODY = ("native/", "docs/", "linux/", "macos/", "tests/")  # read by none of these jobs
+NOBODY = ("native/", "docs/", "linux/", "macos/", "tests/", "emulator/", "website/")  # read by none of these jobs
 UNREAD = {
     # The Rust tests read ps4/ and replay scripts through tools/script-host.
     "rust": NOBODY + ("tools/launcher/",),
@@ -17,8 +17,14 @@ UNREAD = {
 }
 
 
+# The other way round, for a job that reads one folder: it runs only when that folder or the CI files change.
+ONLY = {"website": ("website/", ".github/")}
+
+
 def skips(paths):
-    return {job: bool(paths) and all(p.startswith(unread) for p in paths) for job, unread in UNREAD.items()}
+    out = {job: bool(paths) and all(p.startswith(unread) for p in paths) for job, unread in UNREAD.items()}
+    out.update({job: bool(paths) and not any(p.startswith(read) for p in paths) for job, read in ONLY.items()})
+    return out
 
 
 if __name__ == "__main__":

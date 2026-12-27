@@ -5,13 +5,14 @@
 #
 # Phase 5, cosmo_m2_phase04_dome_c: the last objective, obj_m2_o4b (no trigger of its own; the
 # phase's volume tv_obj_m2_04b is not written): the encounter's second placement
-# (obj_placement_m2_o4b, an object with an interactable) is armed and the objective is done once
-# it has been destroyed, or 30 s after the objective starts (ours). The mission then ends, by our
-# choice (nothing observed says how it ends): the lifetime ends the game after the results (30
-# follows the #506 scripts' usage, unverified).
+# (obj_placement_m2_o4b, the Fallen tap, made as the area loads) is armed and the objective is
+# done once the client has reported it destroyed (a net of ours of 180 s). The mission then ends,
+# by our choice (nothing observed says how it ends): the lifetime ends the game after the results
+# (30 follows the #506 scripts' usage, unverified).
 
 act_cosmo_m2_dome_c_objective_nav obj_m2_o4b
 encounter_handle enc_dome_c_m2
+encounter_handle bundle_82945a01  # recorded sequences
 
 script init(): pass
 
@@ -21,8 +22,28 @@ script complete():
 script main():
     obj_m2_o4b.announce()
     enc_dome_c_m2.arm_o4b()
-    sleep_until_timeout(enc_dome_c_m2.o4b_destroyed(), 30)  # shortcut: a stand-in of ours, until object destruction is reported
+    sleep_until_timeout(enc_dome_c_m2.o4b_destroyed(), 180)  # stand-in, ours: an unreported destruction never stops the mission
+    enc_dome_c_m2.disarm_o4b()
     sleep(0.4)  # the 56578 reference notes' timing
     obj_m2_o4b.finish()
     sleep(1.2)  # the 56578 reference notes' timing
     set_activity_complete()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_m2_o4b.seq_is_done())
+    sleep(2.8)
+    bundle_82945a01.seq_d_o2_s034.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(bundle_82945a01.seq_d_o2_s034.is_done())
+    sleep(2.7)
+    bundle_82945a01.seq_d_o2_s04.cue_start()
+
+@startup()
+script seq_cue_3():
+    sleep_until(bundle_82945a01.seq_d_o2_s034.is_done())
+    bundle_82945a01.seq_cosmo2_rasputin.cue_start()
+# end of recorded sequences

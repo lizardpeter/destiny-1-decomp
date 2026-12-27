@@ -3,28 +3,97 @@
 #
 # es\raid_epiphany\raid_epiphany_monolith.esu
 #
-# One of the Warpriest's three monoliths (rows monoliths[n].*): the glyph plate
-# the party holds to wake the Warpriest, and the stone to hide behind when the
-# Oculus looks. The nine shatter monitors per monolith are not used. Our name.
+# One of the Warpriest's three monoliths (rows monoliths[n].*): a plate with a glyph,
+# and the pillar that goes with it, whose sign the party reads and behind which it
+# hides from the Oculus. All three plates held at once wake the Warpriest; later they
+# are read one after the other. The trigger says who stepped on the plate, the monitor
+# whether somebody stands there. tv_monolith is the place behind the pillar, and the
+# three tv_monolith_shatter are its share of the arena.
+#
+# From one run of the original (one run is an example): the devices' positions, which
+# effect goes on whom, and that somebody on the plate is enough. Not used, for that run
+# did without them: at_activated_timer, tv_glyph_1 and of_all_players (the effects go on
+# everybody by themselves). Our name for the class.
 
 object o_glyph
-timer at_activated_timer
-player_monitor pm_glyph
-player_monitor pm_monolith
-player_trigger pt_glyph
+trigger_volume tv_glyph
+trigger_volume tv_monolith
+player_monitor pm_glyph bind(tv_glyph)
+static_array<player_monitor, 3> pm_monolith_shatter
+player_trigger pt_glyph bind(tv_glyph)
+hop_on ho_glyph_feedback
+hop_on ho_glyph_damage
+hop_on ho_wipe
 raid_epiphany_monolith_core monolith
 
-def raise_glyph():
+def raise(which):
     o_glyph.create()
+    o_glyph.snap_device_position(0)
+    monolith.raise(which)
 
-def raise_stone():
-    monolith.raise()
+def show(sign, plate):
+    monolith.show(sign)
+    o_glyph.snap_device_position(plate)
 
-def glyph_held():
+# The plates that wake the Warpriest: each shows whether somebody is on it.
+def call():
+    sc_call.wake()
+
+script sc_call():
+    while true:
+        show(0.2, 0.3)
+        sleep_until(pm_glyph.test_any_inside(), 0.5)
+        show(0.3, 0.1)
+        sleep_until(not pm_glyph.test_any_inside(), 0.5)
+
+def is_held():
     return pm_glyph.test_any_inside()
 
-def hidden_behind():
-    return pm_monolith.test_any_inside()
+def rest():
+    sc_call.kill()
+    ho_glyph_feedback.clear_filter()
+    show(0.1, 0)
 
-def spend():
-    monolith.shatter()
+# Its guardian is dead: the plate can be read.
+def ready():
+    o_glyph.snap_device_position(0.3)
+
+def watch():
+    pt_glyph.reset()
+
+# Since watch(): a trigger that is set again goes off again for whoever still stands there.
+def stepped_on():
+    return pt_glyph.tripped_by() != ""
+
+def by_whom():
+    return pt_glyph.tripped_by()
+
+# It is this one's turn; somebody stepped on it.
+def light():
+    monolith.show(0.2)
+    ho_glyph_feedback.keep_all_players()
+
+def read():
+    show(0.3, 0.1)
+
+# The sequence is broken: whoever stands on a plate pays for it, and the last time everybody does.
+def reject(last):
+    ho_glyph_feedback.clear_filter()
+    show(0.1, 0.2)
+    ho_glyph_damage.set_volume(tv_glyph)
+    if last:
+        ho_wipe.keep_all_players()
+
+def forgive():
+    ho_glyph_damage.clear_filter()
+    ready()
+
+def spare():
+    ho_wipe.clear_filter()
+
+# How many of the party are on its side of the arena.
+def party():
+    there = 0
+    for monitor in pm_monolith_shatter:
+        there = there + monitor.get_count()
+    return there

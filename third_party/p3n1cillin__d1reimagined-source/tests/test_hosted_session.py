@@ -49,6 +49,7 @@ if "%FAKE_MODE%"=="ready" (echo d1-relay: ready session=s-4242 slot=3& echo d1-r
 if "%FAKE_MODE%"=="items" (echo d1-relay: ready session=s-4242 slot=3& echo d1-relay: items port=%FAKE_ITEMS_PORT%& (for /L %%i in (1,1,60) do ping -n 2 127.0.0.1 >nul)& exit /b 0)
 if "%FAKE_MODE%"=="noitems" (echo d1-relay: ready session=s-4242 slot=3& echo d1-relay: items not offered& (for /L %%i in (1,1,60) do ping -n 2 127.0.0.1 >nul)& exit /b 0)
 if "%FAKE_MODE%"=="nobind" (echo d1-relay: ready session=s-4242 slot=3& echo d1-relay: items cannot bind& (for /L %%i in (1,1,60) do ping -n 2 127.0.0.1 >nul)& exit /b 0)
+if "%FAKE_MODE%"=="moved" (echo d1-relay: moved 80=20180& echo d1-relay: moved 8080=28180& echo d1-relay: ready session=s-4242 slot=3& (for /L %%i in (1,1,60) do ping -n 2 127.0.0.1 >nul)& exit /b 0)
 if "%FAKE_MODE%"=="refused" (echo d1-relay: refused: tester key not accepted& exit /b 3)
 if "%FAKE_MODE%"=="bind" (echo d1-relay: cannot bind 10.77.0.2:443: address in use 1>&2& exit /b 2)
 if "%FAKE_MODE%"=="denied" (echo d1-relay: cannot bind 127.77.0.2:80: Access denied. ^(os error 10013^) 1>&2& exit /b 2)
@@ -167,7 +168,7 @@ class FakeRelay(unittest.TestCase):
             "$p = [int](Get-Content (Join-Path $env:RUN_DIR 'relay.pid')); \"ALIVE=$([bool](Get-Process -Id $p -ErrorAction SilentlyContinue))\"")
         drv = self.tmp / 'driver.ps1'
         drv.write_text(EXTRACT + body, encoding='utf-8')
-        env = {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Start-D1Relay,Get-D1RelayLabWords,Format-RelayArg,Get-D1BindHint,Test-D1Wine,Get-D1RelayItemsResult,Sync-D1RelayItems', 'D1_TEST_PATHS': str(PATHS), 'FAKE_EXE': str(self.exe),
+        env = {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Start-D1Relay,Get-D1RelayLabWords,Format-RelayArg,Get-D1BindHint,Get-D1RelayItemsResult,Sync-D1RelayItems,Get-D1MovedPorts', 'D1_TEST_PATHS': str(PATHS), 'FAKE_EXE': str(self.exe),
                'KEY_FILE': str(self.key), 'REL': release, 'RUN_DIR': str(self.run_dir), 'FAKE_MODE': mode,
                'FAKE_ARGS': str(self.args), 'FAKE_ITEMS_PORT': '50123'}
         r = run_pwsh(['-File', str(drv)], env)
@@ -203,6 +204,14 @@ class FakeRelay(unittest.TestCase):
         for more in ("", " '127.77.0.2' 0", " '127.77.0.2'"):
             self.start('ready', release='0.1.4', more=more)
             self.assertNotIn('--low-port-offset', self.args.read_text(), more)
+
+    def test_moved_ports_are_asked_for_only_when_the_game_can_be_told_and_are_said_plainly(self):
+        out = self.start('moved', more=" '127.77.0.2' 0 0 0 $true")
+        self.assertIn('port 80 is used by another program; Destiny uses 20180 instead', out)
+        self.assertIn('port 8080 is used by another program; Destiny uses 28180 instead', out)
+        self.assertTrue(self.args.read_text().strip().endswith('--move-taken-ports'))
+        self.start('ready', more=" '127.77.0.2' 0 0 0 $false")
+        self.assertNotIn('--move-taken-ports', self.args.read_text())
 
     def test_the_activity_is_passed_to_the_relay_only_when_given(self):
         self.start('ready', release='0.1.4', more=" '' 0 168")
@@ -283,7 +292,7 @@ class FakeRelay(unittest.TestCase):
             "Set-D1NetLowPortEnv (Get-D1LowPortOffset); \"win-env=[$env:D1_NET_LOW_PORT_OFFSET]\"\n")
         drv = self.tmp / 'offset.ps1'
         drv.write_text(EXTRACT + body, encoding='utf-8')
-        r = run_pwsh(['-File', str(drv)], {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Get-D1LowPortOffset,Set-D1NetLowPortEnv,Test-D1Wine'})
+        r = run_pwsh(['-File', str(drv)], {'D1_TEST_SRC': str(BOOT), 'D1_TEST_FUNCS': 'Get-D1LowPortOffset,Set-D1NetLowPortEnv', 'D1_TEST_PATHS': str(PATHS)})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.split(), ['wine=20000', 'wine-env=20000', 'win=0', 'win-env=[]'])
 
@@ -296,7 +305,8 @@ class FakeRelay(unittest.TestCase):
         self.assertIn("Set-D1NetLowPortEnv $(if ($Contained) { $LowPortOffset } else { 0 })", text)
         self.assertIn("$(if ($Contained) { $ContainedHost } else { '' }) $LowPortOffset", text)
         self.assertIn('$_.LocalPort -eq (443 + $LowPortOffset)', text)
-        self.assertEqual(text.count('20000'), 1)
+        moving = text[text.index('function Get-D1ServerPorts'):text.index('function Assert-D1ServerPortsFree')]   # its own 20000: moved ports
+        self.assertEqual(text.count('20000') - moving.count('20000'), 1)
         # Windows: a program already on 80 or 443 (the system's HTTP service) moves them too, named in the log
         self.assertIn('$heldLow = @(Get-D1TcpListen | Where-Object { $_.LocalPort -in 80,443 })', text)
         self.assertIn('Get-D1LowPortOffset -Force', text)
@@ -432,9 +442,9 @@ class Structure(unittest.TestCase):
         self.assertIn('RelaySession = $RelaySession', hosted)
         self.assertNotIn('$env:', hosted)   # the settings are parameters, not the environment
         self.assertNotIn('-ActivityHost', hosted)
-        # the local call is the one it was
+        # the local call: as it was, plus the switch passed on
         local = ("else {\n& (Join-Path $PSScriptRoot 'Start-D1ContainedBoot.ps1') -Name $Name -LabIp 10.77.0.2 -Minutes $Minutes "
-                 "-OperatorInput -ActivityHost `\n    -Activity $World -ClientPatch $ClientPatch @bootBin `\n    -ExtraServerEnv $envs")
+                 "-OperatorInput -ActivityHost `\n    -Activity $World -ClientPatch $ClientPatch @bootBin -LocalContained:$LocalContained `\n    -ExtraServerEnv $envs")
         self.assertIn(local, served)
         agr = (REPO / 'tools' / 'ps4_setup' / 'd1-agr-run.ps1').read_text(encoding='utf-8')
         self.assertIn('if (-not $Hosted -and -not (WaitForHost $HostTimeoutSeconds)) { exit 2 }', agr)
@@ -464,12 +474,12 @@ class SessionDryRun(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
         self.appdata = self.tmp / 'localappdata'
-        (self.appdata / 'd1reimagined').mkdir(parents=True)
+        (self.appdata / 'ProjectTiger').mkdir(parents=True)
         self.lab = self.tmp / 'lab'
         self.lab.mkdir()
 
     def key(self, text=SECRET + '\n'):
-        (self.appdata / 'd1reimagined' / 'tester-key.txt').write_text(text)
+        (self.appdata / 'ProjectTiger' / 'tester-key.txt').write_text(text)
 
     def dry(self, session, settings, env=None):
         # Tester mode comes from either D1_GAME or the user's saved paths. Only the
@@ -549,7 +559,7 @@ class SessionDryRun(unittest.TestCase):
         self.assertEqual(r.returncode, 0, out)
         # the relay's address is never shown: (hidden), and not in the boot line, the -Set list or anywhere else
         self.assertIn('hosted servers: d1-relay.exe client --url (hidden) --key-file '
-                      + str(self.appdata / 'd1reimagined' / 'tester-key.txt') + ' --install-id ', out)
+                      + str(self.appdata / 'ProjectTiger' / 'tester-key.txt') + ' --install-id ', out)
         self.assertNotIn('relay.example', out)
         boot_line = next(l for l in out.splitlines() if 'Start-D1ContainedBoot.ps1' in l and l.strip().startswith('pwsh'))
         self.assertIn('--session orbit', out)
@@ -562,7 +572,7 @@ class SessionDryRun(unittest.TestCase):
             self.assertNotIn(knob, out)
         self.assertIn('D1_FPS', out)   # the other settings still go to the emulator
         # a dry run makes no install id
-        self.assertFalse((self.appdata / 'd1reimagined' / 'install-id.txt').exists())
+        self.assertFalse((self.appdata / 'ProjectTiger' / 'install-id.txt').exists())
 
     def test_the_tower_on_hosted_servers_takes_missions_path_with_relay_session_tower(self):
         self.key()
@@ -616,7 +626,7 @@ class SessionDryRun(unittest.TestCase):
         self.assertIn('--session mission1', out)
         self.assertNotIn(SECRET, out)
         self.assertNotIn('D1_RELAY_URL', out.split('emulator environment')[1].split('would remove')[0])   # not an emulator knob
-        self.assertFalse((self.appdata / 'd1reimagined' / 'install-id.txt').exists())
+        self.assertFalse((self.appdata / 'ProjectTiger' / 'install-id.txt').exists())
 
     def test_an_ambient_server_mode_does_not_change_a_local_session(self):
         # A machine-level D1_SERVERS=hosted (or relay variables) with launcher.env saying local: the session stays local, and the
@@ -767,7 +777,7 @@ class ListenerScope(unittest.TestCase):
         # one definition of each, and the port list lives only there
         self.assertEqual(text.count('function Assert-D1ServerPortsFree'), 1)
         self.assertEqual(text.count('function Get-D1ListenerScope'), 1)
-        self.assertEqual(text.count('80,443,8080,8788,3075,31313,31315,32556'), 1)
+        self.assertEqual(text.count('80, 443, 3075, 4110, 8080, 31313, 31315, 32556'), 1)
         # the relay is checked by its own pid, before the emulator, and stopped by it when it is outside
         self.assertIn('Get-D1ListenerScope @($relayRun.Process.Id)', hosted)
         self.assertRegex(hosted, r'if \(\$scope\.Outside\.Count\) \{ Stop-WinServers; throw')

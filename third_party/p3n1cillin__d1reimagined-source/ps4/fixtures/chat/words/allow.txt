@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Entries of the lists that are ordinary words in one of the chat's languages (or in the game): left as typed. One per line.
+# de/nl
+nicht
+bitte
+die
+dick
+mist
+gat
+hol
+pot
+muts
+paal
+griet
+knor
+toeter
+beurt
+balen
+bekken
+schatje
+standje
+stootje
+watje
+wippen
+naaien
+lummel
+matje
+mufti
+ische
+kimme
+nippel
+rosette
+popel
+# fr
+con
+folle
+gueule
+bite
+suce
+meuf
+tanche
+bander
+péter
+trique
+# es
+drogas
+asno
+chupada
+concha
+infierno
+martillo
+maldito
+asesinato
+trio
+heroína
+semen
+# pt
+aborto
+amador
+aranha
+ariano
+burro
+cerveja
+comer
+consolo
+cona
+cu
+dum raio
+frango assado
+inferno
+lolita
+mama
+pau
+pinto
+saco
+torneira
+consolo
+# it
+anale
+balle
+battere
+biga
+bordello
+brinca
+cadavere
+casci
+cesso
+cozza
+fava
+monta
+montare
+mona
+mussa
+nave scuola
+palle
+patacca
+pecorina
+pesce
+pippa
+pompa
+porco
+quaglia
+regina
+sbattere
+sega
+soccia
+spagnola
+topa
+vacca
+vangare
+# pl
+cyc
+dmuchać
+syf
+# nl (English "shit" is rustrict's)
+asbak
+anita
+pik
+poot
+# the same spelling without accents, or an everyday word in another language
+ano
+bourre
+del
+negro
+pede
+veado
+bicha
+hell
+bum
+wenig
+tard
+douche
+negra
+bicho
+vecchio
+weinig
+dik
+hoe
+retard
+pedal

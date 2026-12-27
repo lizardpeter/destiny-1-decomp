@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_shat_com01\patrol_shat_com01_taken_boss.esu
+#
+# The boss of a Taken hunt and its two squads (rows <name>._blight[0], the boss, to [2], and ._navpoint). Not written:
+# pm_blight_group_trigger and the volumes: ours is that they are there from when the group's turn comes.
+
+static_array<patrol_shat_com01_taken_boss_blight, 3> _blight
+nav_point _navpoint
+
+def place_of():
+    return _navpoint
+
+def begin():
+    _blight[0].begin(1)
+    _blight[1].begin(2)
+    _blight[2].begin(2)
+
+def step(calm):
+    for blight in _blight:
+        blight.step(calm, seen())
+
+def seen():
+    for blight in _blight:
+        if blight.seen():
+            return true
+    return false
+
+def is_done():
+    for blight in _blight:
+        if not blight.is_done():
+            return false
+    return true
+
+def remove():
+    for blight in _blight:
+        blight.remove()

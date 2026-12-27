@@ -13,6 +13,8 @@
 
 mission_darksnow_goto_nav investigate_base_trigger_volume_objective
 encounter_handle bundle_0e747941
+encounter_handle bundle_15823806
+encounter_handle bundle_1702136e  # recorded sequences
 
 script init(): pass
 
@@ -22,6 +24,16 @@ script main():
     bundle_0e747941.begin_base()
     sleep(2)
     investigate_base_trigger_volume_objective.announce()
-    sleep_until(investigate_base_trigger_volume_objective.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(investigate_base_trigger_volume_objective.reached() or bundle_15823806.entered())
     sleep(3)
     investigate_base_trigger_volume_objective.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(investigate_base_trigger_volume_objective.seq_is_up())
+    bundle_1702136e.phm_dks_990_070_dialogue_sequence.cue_start()
+    bundle_1702136e.phm_dks_990_090_dialogue_sequence.cue_start()
+    bundle_1702136e.phm_dks_990_100_dialogue_sequence.cue_start()
+# end of recorded sequences

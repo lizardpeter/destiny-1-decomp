@@ -606,10 +606,11 @@ pub fn controls() -> Vec<Control> {
         Ok(t) => t,
         Err(e) => return vec![no("index-table", e.to_string())],
     };
-    if !crate::oodle::default_pkgdir().is_dir() {
+    let dirs = crate::oodle::default_pkgdirs();
+    if !dirs.iter().all(|d| d.is_dir()) {
         return vec![no(
             "estate",
-            format!("{} is absent - nothing here ran", crate::oodle::default_pkgdir().display()),
+            format!("{} is absent - nothing here ran", crate::oodle::display_dirs(&dirs)),
         )];
     }
     let mut c = match Content::open_default() {
@@ -833,7 +834,7 @@ mod tests {
     /// and `gjallarhorn-arrangement` goes red immediately.
     #[test]
     fn the_walks_reproduce_every_pinned_anchor() {
-        if !d1_build::reference_selected() || !crate::oodle::default_pkgdir().is_dir() {
+        if !d1_build::reference_selected() || !crate::oodle::default_pkgdirs().iter().all(|d| d.is_dir()) {
             eprintln!("SKIP: 01.29 reference facts - run with D1_BUILD=01.29 and its estate present");
             return;
         }

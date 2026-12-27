@@ -18,6 +18,7 @@
 act_moon_m3_lowercitadel_goto_nav pf_obj_ultra_trigger
 act_moon_m3_lowercitadel_objective_loot_nav pf_objective_loot
 encounter_handle enc_lowercitadel_amb1
+encounter_handle bundle_e2388efa  # recorded sequences
 
 script init(): pass
 
@@ -39,3 +40,11 @@ script main():
     sleep_until_timeout(pf_objective_loot._loot.get_count() >= 1, 30)
     pf_objective_loot.finish()
     sleep(2)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_loot.seq_is_done())
+    sleep(1.9)
+    bundle_e2388efa.seq_d_o1_s07.cue_start()
+# end of recorded sequences

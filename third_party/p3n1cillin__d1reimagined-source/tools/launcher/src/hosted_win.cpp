@@ -1,9 +1,10 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - playing on the hosted servers, the Windows side (see hosted_win.h). TLS certificates are always validated (no security
 // flag is ever turned off) and redirects are never followed, as for "Send report".
 #include "hosted_win.h"
+#include "d1l/folders.h"
 
 #include <shellapi.h>
 #include <sddl.h>
@@ -54,7 +55,7 @@ struct Handle {
 
 std::wstring keyFolder() {
     const std::wstring base = d1lw::envVar(L"LOCALAPPDATA");
-    return base.empty() ? std::wstring() : base + L"\\d1reimagined";
+    return d1l::userFolder(base);
 }
 
 // An owner-only security descriptor ("D:P(A;;FA;;;<this user's SID>)"): nobody else, no inherited entries. Null when it cannot be made.
@@ -162,7 +163,7 @@ d1l::Servers servers(bool testerMode) {
     const std::wstring appdata = d1lw::envVar(L"APPDATA");
     std::string value;
     if (!appdata.empty()) {
-        const auto knobs = d1l::parseKnobs(d1lw::readFile(appdata + L"\\d1reimagined\\launcher.env"));
+        const auto knobs = d1l::parseKnobs(d1lw::readFile(d1l::userFolder(appdata) + L"\\launcher.env"));
         if (const auto it = knobs.find(d1l::kKnobServers); it != knobs.end()) value = it->second;
     }
     return d1l::serversFor(value, testerMode);
@@ -171,7 +172,7 @@ d1l::Servers servers(bool testerMode) {
 d1l::LocalRelay localRelay() {
     const std::wstring appdata = d1lw::envVar(L"APPDATA");
     if (appdata.empty()) return {};
-    const std::wstring file = appdata + L"\\d1reimagined\\launcher.env";
+    const std::wstring file = d1l::userFolder(appdata) + L"\\launcher.env";
     const DWORD attrs = GetFileAttributesW(file.c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES) {
         const DWORD e = GetLastError();
@@ -194,7 +195,7 @@ d1l::LocalRelay localRelay() {
 
 std::string testRelay() {
     const std::wstring appdata = d1lw::envVar(L"APPDATA");
-    return appdata.empty() ? std::string() : d1l::testRelayFromEnvText(d1lw::readFile(appdata + L"\\d1reimagined\\launcher.env"));
+    return appdata.empty() ? std::string() : d1l::testRelayFromEnvText(d1lw::readFile(d1l::userFolder(appdata) + L"\\launcher.env"));
 }
 
 bool localServersChosen() { return servers(true) == d1l::Servers::Hosted && localRelay().state != d1l::LocalRelay::State::Off; }
@@ -205,7 +206,7 @@ bool saveServers(d1l::Servers mode, std::string& error) {
         error = "Destiny cannot tell where to keep your settings on this PC.";
         return false;
     }
-    const std::wstring dir = appdata + L"\\d1reimagined";
+    const std::wstring dir = d1l::userFolder(appdata);
     const std::wstring file = dir + L"\\launcher.env";
     d1lw::makeDirs(dir);
     if (!d1lw::writeFile(file, d1l::setServersKnob(d1lw::readFile(file), mode))) {
@@ -233,7 +234,7 @@ HttpAnswer siteRequest(const wchar_t* method, const char* endpoint, const std::s
     if (!WinHttpCrackUrl(url.c_str(), 0, 0, &u) || u.nScheme != INTERNET_SCHEME_HTTPS) return fail;
     const std::wstring host(u.lpszHostName, u.dwHostNameLength);
     const std::wstring path = std::wstring(u.lpszUrlPath, u.dwUrlPathLength) + std::wstring(u.lpszExtraInfo, u.dwExtraInfoLength);
-    const std::wstring agent = widen(std::string("D1ReimaginedLauncher/") + D1L_VERSION);
+    const std::wstring agent = widen(std::string("ProjectTigerLauncher/") + D1L_VERSION);
     Handle session(WinHttpOpen(agent.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session.h) return fail;
     WinHttpSetTimeouts(session.h, 10000, 10000, 15000, 15000);
@@ -286,6 +287,20 @@ d1l::RelayAnswer fetchRelay(const std::string& key) {
     d1l::RelayAnswer answer = d1l::parseRelayAnswer(a.status, a.body, a.retryAfter);
     wipe(a.body);
     return answer;
+}
+
+d1l::ResetResult resetGuardian(const std::string& key, bool test) {
+    if (!test && localServersChosen()) return d1l::guardianResetAnswer(test, 404, {});  // a local relay has no such call
+    std::string url = test ? testRelay() : std::string();
+    if (url.empty()) {
+        d1l::RelayAnswer answer = fetchRelay(key);
+        if (answer.result != d1l::RelayResult::Ok) return {false, d1l::relayDialog(answer).text};
+        url = std::move(answer.url);
+    }
+    if (url.rfind("wss://", 0) != 0) return d1l::guardianResetAnswer(test, 0, {});
+    HttpAnswer a = siteRequest(L"POST", ("https://" + url.substr(6)).c_str(), key, d1l::guardianResetBody(test));
+    wipe(url);
+    return d1l::guardianResetAnswer(test, a.status, a.body);
 }
 
 d1l::LinkStart startLink() {

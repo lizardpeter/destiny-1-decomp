@@ -16,6 +16,7 @@ mission_memory_objective pobj_hinthangar
 object o_ghost_pulse
 object o_light_beacon
 encounter_handle bundle_82e0ce44
+encounter_handle bundle_dc87362c
 
 script init(): pass
 
@@ -26,7 +27,8 @@ script main():
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     pobj_hinthangar.announce()
     bundle_82e0ce44.begin_hangar()
-    sleep_until(bundle_82e0ce44.hangar_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_82e0ce44.hangar_cleared() or bundle_dc87362c.passed())
     o_ghost_pulse.create()
     o_light_beacon.create()
     pobj_hinthangar.finish()

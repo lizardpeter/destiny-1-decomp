@@ -16,11 +16,12 @@
 # snipers and goblins and the fifth cloud, the anchor, centre and second cloud, the defensive
 # centre squads, the right and left ledge snipers and clouds, the defensive anchors and the fourth
 # cloud), and the three monitors of the defensive front. The Vex block network object
-# (o_vex_block_network_a) is created when the block is armed (ours: read from the name, so the
-# conflux's model shows with its prompt). Not written: the door hack prefab, the minotaur, the
-# tier 2 anchors, the squad members, the marchers' control point paths, the spawn volumes and the
-# action point, the squad groups (the rows list no children), the candy objects and the loot: one
-# run of the live capture does not show them change and what places them is not in the rows.
+# (o_vex_block_network_a) is made when the area first loads, as a recording of the original has it
+# (recorded_area.mjs), so the conflux's model stands there before its prompt. Not written: the
+# door hack prefab, the minotaur, the tier 2 anchors, the squad members, the marchers' control
+# point paths, the spawn volumes and the action point, the squad groups (the rows list no
+# children), the candy objects and the loot: one run of the live capture does not show them change
+# and what places them is not in the rows.
 
 @activity_bundle("enc_entrance_m01")
 player_monitor pm_spawn02
@@ -50,6 +51,7 @@ squad sq_def_anchor01
 squad sq_def_anchor02
 squad sq_cloud04
 act_venus_m01_engineering_interact pf_vex_block
+static_array<object, 15> candy_dynamic_objects
 
 def arm_squad(sq):
     sq.set_objective(obj_entrance_m01)
@@ -96,16 +98,22 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
-# The block's model (the bundle's first row, o_vex_block_network_a: ours, read from the names) is created with the block, before the interaction is armed; a tester saw the interact prompt (pf_vex_block's own object) with no model, and nothing else creates it.
 def arm_block():
-    o_vex_block_network_a.create()
     pf_vex_block.arm()
+    pf_vex_block._object.set_device_position(0.1)  # it stands at 0.1 until it is used
 
 def block_used():
     return pf_vex_block.used()
 
 def block_disarm():
     pf_vex_block.disarm()
+    pf_vex_block.scan(0.1, 7)
+    sc_conflux_gone.wake()
+
+# one recording: the conflux goes about 0.8 s after the use
+script sc_conflux_gone():
+    sleep(0.8)
+    o_vex_block_network_a.set_device_position(0)
 
 def begin_dummies():
     place_squads([sq_dummies], [])
@@ -183,3 +191,31 @@ def place_anchors():
     arm_squad(sq_cloud04)
     sq_cloud04.set_task("0x467E1EA9")  # ours (name match)
     sq_cloud04.place()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_dummies.area_passed()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    candy_dynamic_objects[0].create()
+    candy_dynamic_objects[10].create()
+    candy_dynamic_objects[11].create()
+    candy_dynamic_objects[12].create()
+    candy_dynamic_objects[13].create()
+    candy_dynamic_objects[14].create()
+    candy_dynamic_objects[1].create()
+    candy_dynamic_objects[2].create()
+    candy_dynamic_objects[3].create()
+    candy_dynamic_objects[4].create()
+    candy_dynamic_objects[5].create()
+    candy_dynamic_objects[6].create()
+    candy_dynamic_objects[7].create()
+    candy_dynamic_objects[8].create()
+    candy_dynamic_objects[9].create()
+    o_vex_block_network_a.snap_device_position(1)
+    o_vex_block_network_a.create()
+
+@startup()
+script sc_area():
+    make_area()

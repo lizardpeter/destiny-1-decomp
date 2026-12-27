@@ -9,6 +9,10 @@
 # Authored from the row names; the order is ours (the rows say neither). Not written: the candy
 # objects (explosive), the 33 firing areas and their influencers, the squad groups (the rows list
 # no children), the back volumes' use (pt_back_mc01, pt_back_mc02) and the bundle's AI objective.
+# The upper sniper and the back squad are placed with the task two recordings of the original show
+# for them; both recordings show the back squad dead before the objective ends, so it is waited
+# for, and one shows the sniper still alive, so it is not. Placing them this late in the order is
+# ours.
 
 @activity_bundle("enc_archive_m05")
 bool fight_done = false
@@ -80,6 +84,78 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_venus_m05_vault: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending():
+            if idle_after([sq_downstairs_shanks, sq_downstairs01, sq_downstairs02, sq_anchor_vault01, sq_anchor_vault02, sq_back_mc], []) > 0:
+                cw_0.give_up("sq_downstairs_shanks", sq_downstairs_shanks, true)
+                cw_1.give_up("sq_downstairs01", sq_downstairs01, false)
+                cw_2.give_up("sq_downstairs02", sq_downstairs02, false)
+                cw_3.give_up("sq_anchor_vault01", sq_anchor_vault01, false)
+                cw_4.give_up("sq_anchor_vault02", sq_anchor_vault02, true)
+                cw_5.give_up("sq_back_mc", sq_back_mc, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_downstairs_shanks:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_anchor_vault02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_back_mc:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_downstairs_shanks:
+        return cw_0.still_for()
+    if sq == sq_downstairs01:
+        return cw_1.still_for()
+    if sq == sq_downstairs02:
+        return cw_2.still_for()
+    if sq == sq_anchor_vault01:
+        return cw_3.still_for()
+    if sq == sq_anchor_vault02:
+        return cw_4.still_for()
+    if sq == sq_back_mc:
+        return cw_5.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -143,10 +219,24 @@ script sc_fight():
     sq_downstairs_shanks.set_task("0xDD2300F0")  # ours (name match)
     carry_mark(sq_downstairs_shanks)
     sq_downstairs_shanks.place()
+    arm_squad(sq_upper_sniper)
+    sq_upper_sniper.set_task("0x9FF81187")  # as recorded
+    sq_upper_sniper.place()
+    sleep_until_timeout(group_dead([sq_downstairs_shanks, sq_downstairs01, sq_downstairs02]), 25)  # read from recordings of the original, one observation
+    place_group([sq_anchor_vault01])
+    sleep_until_timeout(group_dead([sq_downstairs_shanks, sq_downstairs01, sq_downstairs02]), 5)  # read from recordings of the original, one observation
+    place_group([sq_anchor_vault02])
+    arm_squad(sq_back_mc)
+    sq_back_mc.set_task("0x5DD69983")  # as recorded
+    carry_mark(sq_back_mc)
+    sq_back_mc.place()
     sleep_until(squads_dead([sq_downstairs_shanks, sq_downstairs01, sq_downstairs02], []))
-    place_squads([sq_upper_sniper], [])
-    fight([sq_anchor_vault01, sq_anchor_vault02, sq_back_mc], [])
+    sleep_until(squads_dead([sq_anchor_vault01, sq_anchor_vault02, sq_back_mc], []))
     fight_done = true
 
 def cleared():
     return fight_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_downstairs_shanks.area_entered()

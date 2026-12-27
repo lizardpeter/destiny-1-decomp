@@ -35,6 +35,7 @@ player_trigger pt_wisdom_hall bind(tv_wisdom_hall)
 objective obj_lowercitadel_amb1
 c_command_script __cs
 act_moon_m6_reactor_squadwait cw_0
+static_array<object, 10> dynamics
 
 def arm_squad(sq):
     sq.set_objective(obj_lowercitadel_amb1)
@@ -62,6 +63,57 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_moon_m6_reactor: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending():
+            if idle_after([sq_wisdom_wave1], []) > 0:
+                cw_0.give_up("sq_wisdom_wave1", sq_wisdom_wave1, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_wisdom_wave1:
+        return cw_0.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -189,3 +241,20 @@ script at_hall():
     sleep_until(pt_wisdom_hall.is_triggered())
     sleep(1)
     field(sq_hall_wisdom, "0xDE76F79F")
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    dynamics[0].create()
+    dynamics[1].create()
+    dynamics[2].create()
+    dynamics[3].create()
+    dynamics[4].create()
+    dynamics[5].create()
+    dynamics[6].create()
+    dynamics[7].create()
+    dynamics[8].create()
+    dynamics[9].create()
+
+@startup()
+script sc_area():
+    make_area()

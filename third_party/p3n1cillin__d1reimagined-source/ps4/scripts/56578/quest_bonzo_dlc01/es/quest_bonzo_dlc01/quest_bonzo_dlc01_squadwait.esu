@@ -79,9 +79,9 @@ def observe(sq, label, never, why):
         if quiet >= 60:
             quiet = 0
             if sq.was_reported_alive():
-                print("quest_bonzo_dlc01: " + label + " was reported alive and has not fallen yet (no cap)")
+                print("quest_bonzo_dlc01: " + label + " was reported alive and has not fallen yet (no cap in the shared wait)")
             elif never:
-                print("quest_bonzo_dlc01: " + label + " has not been reported alive yet (never carried on: " + why + "; the wait has no cap)")
+                print("quest_bonzo_dlc01: " + label + " has not been reported alive yet (never carried on: " + why + "; the shared wait has no cap)")
     return blocked
 
 def gone(sq, label, never, why):

@@ -31,6 +31,10 @@ script main():
     pf_io_door4.announce()
     enc_courtyard_portal1.arm_door4()
     sleep_until_timeout(enc_courtyard_portal1.door4_used(), 180)  # stand-in, ours: never a dead end
+    enc_courtyard_portal1.scan_door4()
     enc_courtyard_portal1.disarm_door4()
+    sleep(17)  # one run of the live capture's scan time
+    enc_courtyard_portal1.end_scan_door4()
+    sleep(2)  # ours: the Ghost is called back before the console's object goes
     enc_courtyard_portal1.open_door4()
     pf_io_door4.finish()

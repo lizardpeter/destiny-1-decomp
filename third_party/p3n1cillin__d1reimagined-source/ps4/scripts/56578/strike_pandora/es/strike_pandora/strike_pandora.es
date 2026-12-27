@@ -55,7 +55,12 @@ strike_pandora_mission6 pandora_cell_intro_phase
 strike_pandora_mission7 pandora_cell_boss_phase
 strike_pandora_mission8 pandora_cell_post_boss_phase
 
+# flags every player holds for the whole activity (recorded; no name found for them)
+activity_flag player1_activity_flag
+
 @startup()
 script ss_strike_pandora():
     print("script startup")
+    player1_activity_flag.import_only_bind("0x7A4E6BD0")
+    player1_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)

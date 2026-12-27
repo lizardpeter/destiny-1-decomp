@@ -28,7 +28,7 @@ FAKE_MAKE = r"""make() {
     printf '#!/bin/sh\n' > "$2/d1native"; chmod +x "$2/d1native"
 }
 """
-HELPERS = "".join(_func(SH, n) + "\n}\n" for n in ("native_build", "native_build_stop", "native_prepare")) + "\n".join(
+HELPERS = "".join(_func(SH, n) + "\n}\n" for n in ("can_load", "native_libs", "native_ready", "native_build", "native_build_stop", "native_prepare")) + "\n".join(
     line for line in SH.splitlines() if re.match(r"(is_native_emu|native_files|native_wanted)\(\)", line)) + "\n"
 SAY = 'say() { printf "%s\\n" "$*"; }\ndie() { printf "d1-linux: %s\\n" "$*" >&2; exit 1; }\n'
 
@@ -38,7 +38,7 @@ def script(path, text="#!/bin/sh\n"):
     path.chmod(0o755)
 
 
-def prepare(built=False, folder=True, missing="", fail=False, emu_bin="", switch="1"):
+def prepare(built=False, folder=True, missing="", fail=False, emu_bin="", switch="1", marker="", lost="", absent=""):
     """(exit code, stdout, stderr, D1_EMU_BIN, D1_FPS60, the make lines) of cmd_hosted's native step for a source folder like these."""
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
@@ -51,11 +51,17 @@ def prepare(built=False, folder=True, missing="", fail=False, emu_bin="", switch
             script(nd / "d1native-emu.sh")
         if built:
             script(nd / "d1native")
+        if marker:          # a release: RELEASE.txt and the ready-built d1native's marker
+            (t / "src" / "RELEASE.txt").write_text(f"Project Tiger tester release 0.0.0\n\nSource commit (project-tiger-source): {'a' * 40}\n",
+                                                   newline="\n")
+            (nd / "d1native.release").write_text(marker + "\n", newline="\n")
         if os.name == "nt":
             missing += " flock"          # Git Bash has none; the start goes on without the lock
         code = (f'set -euo pipefail\nT="{root}"\nFAIL="{"1" if fail else ""}"\n{SAY}has_cmd() {{ [[ " {missing} " != *" $1 "* ]]; }}\n'
                 f'D1_SRC="$T/src"\nD1_DATA="$T/data"\nD1_EMU_BIN="{emu_bin}"\nD1_FPS60=""\nD1_LAUNCHER_NATIVE="{switch}"\n'
-                + FAKE_MAKE + HELPERS + "! native_wanted || native_prepare\nprintf '%s|%s\\n' \"$D1_EMU_BIN\" \"$D1_FPS60\" > \"$T/result.txt\"\n")
+                + f'ldd() {{ printf "%s\\n" "libc.so.6 => /lib/libc.so.6" "{lost}"; }}\n'
+                + FAKE_MAKE + HELPERS
+                + f'can_load() {{ [[ " {absent} " != *" $1 "* ]]; }}\n' + "! native_wanted || native_prepare\nprintf '%s|%s\\n' \"$D1_EMU_BIN\" \"$D1_FPS60\" > \"$T/result.txt\"\n")
         r = subprocess.run([BASH, "-c", code], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
         out, log = t / "result.txt", t / "make.log"
         res = out.read_text().strip().split("|") if out.exists() else ["", ""]
@@ -83,7 +89,46 @@ class NativePrepare(unittest.TestCase):
         self.assertIn("vulkan/vulkan.h", err)
         self.assertIn("building d1native failed", err)
         self.assertIn("vulkan-loader-devel", err)
+        self.assertIn("ctype.h", err)
+        self.assertIn("turn off Run without the emulator in Settings", err)
         self.assertEqual((emu, fps), ("", ""))
+
+    def test_a_release_starts_its_ready_built_d1native_without_make(self):
+        for missing in ("", "gcc make python3"):
+            rc, out, err, emu, fps, makes = prepare(built=True, marker="a" * 40, missing=missing)
+            self.assertEqual((rc, emu, fps, makes), (0, "<T>/src/native/d1native-emu.sh", "1", []), err)
+            self.assertIn("ready-built", out)
+
+    def test_a_ready_built_d1native_that_cannot_start_names_what_is_missing(self):
+        rc, _out, err, emu, _fps, makes = prepare(built=True, marker="a" * 40, lost="libfoo.so.1 => not found")
+        self.assertEqual((rc, emu, makes), (1, "", []))
+        self.assertIn("ready-built d1native cannot start", err)
+        self.assertIn("libfoo.so.1 => not found", err)
+        self.assertNotIn("libc.so.6", err)
+
+    def test_a_missing_dlopened_library_stops_the_start_and_is_named(self):
+        for ready in ("a" * 40, ""):
+            rc, _out, err, emu, _fps, makes = prepare(built=True, marker=ready, absent="libSDL3.so.0 libssl.so.3")
+            self.assertEqual((rc, emu, makes), (1, "", []))
+            self.assertIn("libSDL3.so.0: SDL3", err)
+            self.assertIn("libssl.so.3: OpenSSL 3", err)
+            self.assertNotIn("libvulkan", err)
+
+    @unittest.skipIf(os.name == "nt", "the Linux loader")
+    def test_the_loader_is_asked_for_a_library(self):
+        code = _func(SH, "can_load") + "\n}\ncan_load libd1nothere.so.9 libc.so.6 && ! can_load libd1nothere.so.9 && echo ok\n"
+        r = subprocess.run([BASH, "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout, "ok\n", r.stderr)
+
+    def test_the_names_checked_are_the_ones_d1native_opens(self):
+        src = "".join((ROOT / "native" / "src" / f).read_text(encoding="utf-8") for f in ("input.c", "vk.c", "hle_net.c"))
+        for name in re.findall(r"can_load (lib\S+) (lib\S+) \|\|", SH):
+            for so in name:
+                self.assertIn(f'"{so}"', src)
+
+    def test_a_ready_built_d1native_of_another_commit_is_built_from_the_source(self):
+        rc, _out, err, _emu, _fps, makes = prepare(built=True, marker="b" * 40)
+        self.assertEqual((rc, len(makes)), (0, 1), err)
 
     def test_no_native_files_plays_with_the_emulator_and_says_so(self):
         # a release zip on the linux.env of a source checkout: Settings does not show the switch there
@@ -166,7 +211,7 @@ class NativePrepare(unittest.TestCase):
                 script(t / "native" / "d1native", '#!/bin/sh\necho "folder=$1 base=$D1_BASE"\n')
                 (t / "knobs").write_text("")
                 code = (f'set -euo pipefail\nD1_GAME="{t}/game"\n{pick}D1_EMU="{t}"\nD1_EMU_BIN="{t}/native/d1native-emu.sh"\nEMU_EXE="$D1_EMU_BIN"\n'
-                        'NET=lab; OFFSET=0; LAB_IP=10.77.0.2; pids=()\nclient_patch() { echo p.xml; }\nset_npid() { :; }\napply_language() { :; }\napply_emu_env() { :; }\n'
+                        'NET=lab; OFFSET=0; LAB_IP=10.77.0.2; pids=()\nclient_patch() { echo p.xml; }\nset_npid() { :; }\napply_language() { :; }\nlend_keys() { :; }\napply_emu_env() { :; }\n'
                         + HELPERS + start + f'start_emulator "{t}" "{t}/knobs"\nwait "$EMU_PID"\n')
                 r = subprocess.run([BASH, "-c", code], capture_output=True, text=True, timeout=30, env={"PATH": os.environ["PATH"], "HOME": str(t), "D1_PLAYER_NAME": "Tester"})
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -187,7 +232,7 @@ class NativePrepare(unittest.TestCase):
                 script(t / "d1native-emu.sh", '#!/bin/sh\necho "prompts=${D1_KBM_PROMPTS-none} size=${D1_RESOLUTION-none}"\n')
                 code = (f'set -euo pipefail\nD1_GAME="{t}/game"\nD1_UPDATE=""\nD1_SRC="{t}"\nD1_EMU="{t}"\nD1_EMU_BIN="{t}/d1native-emu.sh"\nEMU_EXE="$D1_EMU_BIN"\n'
                         f'NET=lab; OFFSET=0; LAB_IP=10.77.0.2; pids=()\n[[ -z "{native}" ]] || native_start=1\nclient_patch() {{ echo p.xml; }}\nset_npid() {{ :; }}\n'
-                        'apply_language() { :; }\nexport_discord_knobs() { :; }\n' + HELPERS + funcs + f'start_emulator "{t}" "{t}/knobs"\nwait "$EMU_PID"\n')
+                        'apply_language() { :; }\nlend_keys() { :; }\nexport_discord_knobs() { :; }\n' + HELPERS + funcs + f'start_emulator "{t}" "{t}/knobs"\nwait "$EMU_PID"\n')
                 r = subprocess.run([BASH, "-c", code], capture_output=True, text=True, timeout=30, env={"PATH": os.environ["PATH"], "HOME": str(t), **own})
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn(f"prompts={want}\n", (t / "emulator.log").read_text(), (native, own))
@@ -203,6 +248,12 @@ class NativePrepare(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), f"[{want}]", (native, knob, r.stderr))
         size = [x for x in (ROOT / "tools" / "launcher" / "Start-D1Session.ps1").read_text(encoding="utf-8").splitlines() if x.startswith("if ($nativeRun -and -not $knobs['D1_RESOLUTION'])")]
         self.assertEqual(len(size), 1)
+        language = [x for x in (ROOT / "tools" / "launcher" / "Start-D1Session.ps1").read_text(encoding="utf-8").splitlines() if x.startswith("if ($nativeRun -and $own['D1_LAUNCHER_LANGUAGE'])")]
+        self.assertEqual(len(language), 1)
+        for native, own, want in (("$true", "$own['D1_LAUNCHER_LANGUAGE']='2'; ", "2"), ("$true", "", ""), ("$false", "$own['D1_LAUNCHER_LANGUAGE']='2'; ", "")):
+            code = f"$ErrorActionPreference='Stop'; $knobs=[ordered]@{{}}; $own=[ordered]@{{}}; {own}$nativeRun={native}; {language[0]}; \"[$($knobs['D1_LAUNCHER_LANGUAGE'])]\""
+            r = subprocess.run([shutil.which("pwsh"), "-NoProfile", "-Command", code], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.stdout.strip(), f"[{want}]", (native, own, r.stderr))
         qhd = "$own['D1_LAUNCHER_WIDTH']='2560'; $own['D1_LAUNCHER_HEIGHT']='1440'; "
         for native, own, want in (("$true", "", "1920x1080"), ("$true", qhd, "2560x1440"), ("$true", qhd + "$knobs['D1_RESOLUTION']='4k'; ", "4k"), ("$false", qhd, "")):
             code = f"$ErrorActionPreference='Stop'; $knobs=[ordered]@{{}}; $own=[ordered]@{{}}; {own}$nativeRun={native}; {size[0]}; \"[$($knobs['D1_RESOLUTION'])]\""

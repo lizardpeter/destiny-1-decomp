@@ -5,14 +5,16 @@
 #
 # Phase 1, phase_lowergarden: the lower garden. Once the party is ready the activity goes live.
 # Its Vex fight in waves, then the gate (done at its volume, or after 120 s, ours), then the way
-# to the upper garden (done in the location the row holds). The lower garden's door is opened at
-# the start (stand-in).
+# to the upper garden (done in the location the row holds). The lower garden's Vex barrier stays
+# down.
 
 mars_portal_3_objective pf_objective_lower
 mars_portal_3_objective pf_objective_lower_gate
 mars_portal_3_goto_area_nav pf_objective_upper
 location uppergarden
 encounter_handle enc_lowergarden_portal3
+encounter_handle enc_uppergarden_portal3
+encounter_handle bundle_26b38439  # recorded sequences
 
 script init(): pass
 
@@ -30,8 +32,23 @@ script main():
     sleep_until(enc_lowergarden_portal3.lower_cleared())
     pf_objective_lower.finish()
     pf_objective_lower_gate.announce()
+    enc_lowergarden_portal3.open_doors()
     sleep_until_timeout(enc_lowergarden_portal3.at_gate(), 120)  # open value: ours
     pf_objective_lower_gate.finish()
     pf_objective_upper.announce()
-    sleep_until(pf_objective_upper.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pf_objective_upper.reached() or enc_uppergarden_portal3.entered())
     pf_objective_upper.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_objective_lower.seq_is_up())
+    sleep(1.1)
+    bundle_26b38439.mss03_010_020_trigger._dialog_sequence.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_objective_lower.seq_is_up())
+    bundle_26b38439.seq_mars_portal3_cue1.cue_start()
+# end of recorded sequences

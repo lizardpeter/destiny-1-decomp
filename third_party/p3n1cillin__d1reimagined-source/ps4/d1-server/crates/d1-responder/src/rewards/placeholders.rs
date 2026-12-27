@@ -74,6 +74,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("engram.pool.fallback", "every matching instanced item, for Rare and higher only those reaching the cap"),
     ("engram.uncommon_convert.amount", "UNCOMMON_CONVERT_AMOUNT = 1"),
     ("loot.drop_chance", "Rare 400, Legendary 100, Exotic 10 per mille; level 15 or below: Uncommon 400 per mille (the Rare chance reused), nothing else"),
+    ("loot.weekly_items", "once a week per character and activity"),
     ("currency.marks_weekly_cap", "MARKS_WEEKLY_CAP = 100"),
     ("grid.random_roll", "uniform over the node's steps"),
     ("grid.xp_share", "XP_SHARE_PER_MILLE = 1000"),

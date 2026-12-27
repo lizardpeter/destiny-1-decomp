@@ -219,6 +219,18 @@ pub trait ActivityRewards {
     fn enemy_drop(&mut self, _character: &CharacterRef, _serial: u32, _id: u64) -> Result<(), String> {
         Ok(())
     }
+    /// The character's fireteam finished a patrol mission. The default does nothing.
+    fn patrol_mission(&mut self, _character: &CharacterRef, _reputation: u32, _glimmer: u32, _xp: u32) -> Result<(), String> {
+        Ok(())
+    }
+    /// A public event the character took part in ended at `tier`; `material`: its planet's. The default does nothing.
+    fn public_event(&mut self, _character: &CharacterRef, _tier: EventTier, _material: Option<u32>) -> Result<(), String> {
+        Ok(())
+    }
+    /// `(item, count)` stacks from a chest or a node the character opened. The default does nothing.
+    fn gathered(&mut self, _character: &CharacterRef, _stacks: &[(u32, u32)]) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The rewards a host reports with until stream O's forwarder is plugged in: each grant is
@@ -230,6 +242,9 @@ pub struct LoggedRewards;
 pub type NoRewards = LoggedRewards;
 
 impl ActivityRewards for LoggedRewards {
+    fn gathered(&mut self, _character: &CharacterRef, _stacks: &[(u32, u32)]) -> Result<(), String> {
+        Err("no way to the player store (D1_REWARDS, D1_STORE, D1_STORE_CONTROL): nothing is paid".into())
+    }
     fn grant_activity_rewards(
         &mut self,
         character: &CharacterRef,

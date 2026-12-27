@@ -4,18 +4,19 @@
 # es\act_moon_m5_strength\act_moon_m5_strength\act_moon_m5_strength_mission1.esp
 #
 # Phase 1, phase_2_hellmouth: the start, so once the party is ready the activity goes live here.
-# One objective, a multiple interaction (four binding rows of its own, not written; it has no
-# trigger): active in slice 16 a pause after the party is ready, while the Ghost's lines run (the
-# audio bundle bundle_f385d0ca). What the four interactions are and what completes the objective
-# are not observed. The project's own capture-timed run clears it by the clock; this script does
-# not copy that clock: it waits for the Ghost's last Hellmouth line (a game condition, the end of
-# the audio bundle's chain) and then the pause that run shows, with a cap in case the audio bundle
-# never runs. No player condition is known for this objective: that is open. The pauses are open
+# One objective, a multiple interaction (four binding rows of its own, two with an identifier; it
+# has no trigger): active in slice 16 a pause after the party is ready. It is done once a player
+# has scanned both Hellmouth cracks (the placement obj_m5_multi_placement of bundle 0xbb01bfea,
+# whose two objects carry the identifiers), in either order, with a progress count of 2, and then
+# once the Ghost's last line has ended and the pause that run shows. A scan point goes to position
+# 1 at its scan and both go back to 0 after the second (one run of the live capture). A net of
+# ours of 180 s per scan and a cap on the lines never stop the mission. The pauses are open
 # values, from one capture run.
 
 act_moon_m5_strength_objective_nav obj_m5_multi_interact
 location hellmouth
 encounter_handle bundle_f385d0ca
+encounter_handle bundle_bb01bfea
 
 script init(): pass
 
@@ -26,6 +27,17 @@ script main():
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     sleep(10)  # open value: from one capture run
     obj_m5_multi_interact.announce()
+    obj_m5_multi_interact._player_objective.progress_activate(0, 2)
+    bundle_bb01bfea.arm_scans()
+    sleep_until_timeout(bundle_bb01bfea.one_scanned(), 180)  # stand-in, ours: an unreported scan never stops the mission
+    if bundle_bb01bfea.one_scanned():
+        obj_m5_multi_interact._player_objective.progress_update(1)
+        bundle_f385d0ca.first_scanned()
+        sleep_until_timeout(bundle_bb01bfea.both_scanned(), 180)  # stand-in, ours
+        if bundle_bb01bfea.both_scanned():
+            obj_m5_multi_interact._player_objective.progress_update(2)
+    bundle_f385d0ca.second_scanned()  # the lines go on, scanned or past the net
+    bundle_bb01bfea.end_scans()
     sleep_until_timeout(bundle_f385d0ca.hellmouth_lines_done(), 120)  # the cap is an open value, ours
     sleep(2)  # open value: from one capture run
     obj_m5_multi_interact.finish()

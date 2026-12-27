@@ -3,17 +3,30 @@
 #
 # es\raid_epiphany\raid_epiphany_hive_spawner.esu
 #
-# A Hive spawner: a spawner object and the squad that steps out of it (rows
-# <spawner>.spawner_object and <spawner>.hive_squad, whose one named member is
-# __hive). Our name for it; Bungie's is unknown.
+# A Hive spawner: the thing that brings a squad (rows <spawner>.spawner_object and
+# <spawner>.hive_squad, whose one named member is __hive). It is there for some
+# seconds, then as many step out of it as are missing, and it goes again; with nobody
+# missing it does not come at all. The seconds and the temperament are those of the one
+# run of the original seen, open values. Our name for the class.
 
 object spawner_object
 squad hive_squad
 squad_member hive_squad__hive
+int missing = 0
 
-def spawn():
+def keep(count):
+    missing = count - hive_squad.alive_count()
+    if missing > 0:
+        sc_spawn.restart()
+
+script sc_spawn():
     spawner_object.create()
-    hive_squad.place()
+    spawner_object.set_device_position(1)
+    sleep(5)
+    hive_squad.reinforce(missing)
+    sleep(3)
+    spawner_object.delete_object()
 
-def is_clear():
-    return hive_squad.alive_count() == 0
+def stop():
+    sc_spawn.kill()
+    spawner_object.delete_object()

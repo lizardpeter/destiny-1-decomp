@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - drawing helpers for the console-style screens (Dear ImGui, MIT, tools/launcher/third_party/imgui):
@@ -74,7 +74,7 @@ constexpr float rCard = 22, rPanel = 26, rInput = 14;
 
 // The window's background: the radial gradient and the faint warm glow bottom-left.
 void drawBackground(ImDrawList* dl, ImVec2 size);
-// The project logo (branding/mark-512.png: the interim typographic mark) with its top-left corner at `pos`, `px` screen pixels
+// The project logo (branding/mark-512.png: the emblem) with its top-left corner at `pos`, `px` screen pixels
 // square (16..160 and beyond).
 void drawMark(ImDrawList* dl, ImVec2 pos, float px);
 

@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PY_DIRS = ('server', 'scripts', 'tests', 'tools/content_capture')
 # The same exclusions as CI's rust-workspace job (.github/workflows/ci.yml).
 CARGO_TEST = ['cargo', 'test', '--locked', '--no-fail-fast', '--workspace',
-              '--exclude', 'd1-activity-host', '--exclude', 'd1-pkg', '--exclude', 'd1-live']
+              '--exclude', 'd1-pkg', '--exclude', 'd1-live']
 UNICORN_CRATES = ('d1-oracle', 'd1-replay', 'd1-rsat')
 # The ruff rules CI's lint job reports.
 RUFF_RULES = 'E9,F63,F7,F82,F401,F811,F841'

@@ -7,6 +7,7 @@
 
 cosmo_portal_1_objective obj_s1_phase06_m1
 encounter_handle enc_ship_portal1
+encounter_handle bundle_c65adeef  # recorded sequences
 
 script init(): pass
 
@@ -17,3 +18,10 @@ script main():
     enc_ship_portal1.begin_boss()
     sleep_until(enc_ship_portal1.boss_cleared())
     obj_s1_phase06_m1.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_s1_phase06_m1.seq_is_done())
+    bundle_c65adeef.cue3.cue_stop()
+# end of recorded sequences

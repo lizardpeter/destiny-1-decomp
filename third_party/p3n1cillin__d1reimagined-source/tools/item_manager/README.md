@@ -1,4 +1,4 @@
-<!-- SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors -->
+<!-- SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors -->
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 # Item manager
 
@@ -83,6 +83,32 @@ them those three buttons get "unknown command" from the responder; everything el
 - **Saved Guardians.** Lists Guardians saved in the store's `guardians` folder (class, level,
   Light). "Bring back" marks one in `guardian-swap.json` for `dress_guardian.py` to restore.
 
+## TIM, the Tiger Item Manager (/tim/)
+
+TIM is a patched copy of [Destiny Item Manager](https://github.com/DestinyItemManager/DIM) (MIT) that shows and changes the
+same Guardian. Releases bring it; press "Open TIM" at the top of the item manager (`http://127.0.0.1:8777/tim/`). From source, build
+it once (needs git, Node 22 or newer and about 1.5 GB while building; the page itself is under 10 MB) and
+restart the item manager:
+
+```
+python tools/tim/build.py
+```
+
+The patch (`tools/tim/tim.patch`) takes the sign-in out, lets it talk only to the address it came from, and gives it its own
+name, logo and links: the DIM team does not make or support this copy.
+`d1_platform.py` answers its calls under `/D1/Platform/` from the player store, with the same Host and Origin checks as
+the rest of the tool.
+
+- **Works:** characters, carried and equipped items, the vault, currencies, progressions, weapon perks; **Equip** and
+  **lock/unlock** for the signed-in Guardian, through the same profile push as the item manager's own buttons; moving
+  items and stacks between that Guardian and the vault, by the server's `transfer` command and the game's own rules (an
+  equipped item, a full bucket or an item that cannot be moved is refused, and TIM says so).
+- **Does not work:** changes to a Guardian that is not signed in, giving and deleting (not offered), vendors, activities and
+  record books. Armour's Intellect, Discipline and Strength are not shown (they are rolled per copy and not derived here), and weapon stats are the item's base stats.
+  A random perk whose roll cannot be told is left out.
+- On Our servers (hosted mode) there are no icons, as on the item manager's own page, and the operator has to build the
+  page and point `D1_TIM_DIR` at it.
+
 ## The helper scripts
 
 | File | What it does |
@@ -100,13 +126,14 @@ them those three buttons get "unknown command" from the responder; everything el
 | Variable | Default | What it is |
 |---|---|---|
 | `D1_ITEM_MANAGER_PORT` | `8777` | Port for the page. |
-| `D1_ITEM_MANAGER_DATA` | `%LOCALAPPDATA%/d1reimagined/item-manager` | Saved copies, backups, icons, manifest. |
-| `D1_STORE_DIR` | `%LOCALAPPDATA%/d1reimagined/player-store` | The responder's player store (same variable as the responder). |
+| `D1_TIM_DIR` | `tim` beside `item_manager.py` (releases), else `<data>/tim` | The built `/tim/` page (`tools/tim/build.py` writes it there). |
+| `D1_ITEM_MANAGER_DATA` | `%LOCALAPPDATA%/ProjectTiger/item-manager` | Saved copies, backups, icons, manifest. |
+| `D1_STORE_DIR` | `%LOCALAPPDATA%/ProjectTiger/player-store` | The responder's player store (same variable as the responder). |
 | `D1_STORE_CONTROL` | the newest run's | The responder's store command file. None found: give, equip, remove, XP and currency refuse. |
 | `D1_PROFILE_PUSH_FILE` | the newest run's | The responder's profile push file. |
 | `D1_ORACLE` | the newest run's, else `d1paths` server bin, else `target/release` | `d1-oracle` executable. |
 | `D1_EBOOT` | the newest run's, else the prepared plain ELF | The plain ELF the oracle reads (not the encrypted `eboot.bin`). |
-| `D1_PKGDIR` | `<D1_GAME>/packages` | The game's packages. |
+| `D1_PKGDIR` | the `packages` folders of `<D1_GAME>` and of the update beside it, or what the last run's server used | The game's packages: one folder, or the base's and the update's, separated as in `PATH`. |
 | `D1_STAGING` | `d1paths` staging | Staging folder (audits). |
 | `D1_DIM_MANIFEST_DIR` | `<data>/manifest` | Folder holding DIM's `d1-manifest-base.json.gz` and `d1-manifest-strings-en.json.gz` for public item names and icons. Filled by the first start's download when empty. |
 | `D1_ITEM_MANAGER_NO_FETCH` | unset | `1`: never download names or icons (offline use, tests). |

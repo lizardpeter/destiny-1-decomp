@@ -9,11 +9,15 @@
 # boss pit (pt_enter_bosspit).
 
 strike_pandora_objective pf_generic_cell_intro
+nav_point _nav_point
 encounter_handle enc_cell_pandora
+encounter_handle enc_cell_doors_pandora
+encounter_handle enc_tower_pandora
 trigger_volume tv_enter_bosspit
 player_trigger pt_enter_bosspit bind(tv_enter_bosspit)
 trigger_volume tv_bridge01
 player_trigger pt_bridge01 bind(tv_bridge01)
+encounter_handle bundle_822c64ec  # recorded sequences
 
 script init(): pass
 
@@ -22,13 +26,24 @@ script complete(): pass
 # Place triggers are armed first, not after the fights before them: a trigger the party passed earlier stays fired (ours,
 # inferred from tester runs). The waits stay in their order.
 script main():
+    enc_tower_pandora.open_cell_door()
     pt_bridge01.reset()
     pt_enter_bosspit.reset()
     pf_generic_cell_intro.announce()
+    pf_generic_cell_intro._player_objective.nav_point_activate(_nav_point)  # waypoint: the live capture's
+    enc_cell_doors_pandora.open_cell()
     enc_cell_pandora.begin_guard()
     sleep_until(enc_cell_pandora.guard_cleared())
     sleep_until(pt_bridge01.is_triggered())
     enc_cell_pandora.begin_bridge()
     sleep_until(enc_cell_pandora.bridge_cleared())
     sleep_until(pt_enter_bosspit.is_triggered())
+    pf_generic_cell_intro._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_generic_cell_intro.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_generic_cell_intro.seq_is_done())
+    bundle_822c64ec.seq_hss_pan_040_10.cue_start()
+# end of recorded sequences

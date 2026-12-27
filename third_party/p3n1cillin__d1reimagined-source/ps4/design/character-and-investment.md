@@ -333,7 +333,9 @@ source), `[6]` +0x4C0 item array (326 x 32), `[9]` +0x304C account progressions 
 ### 3.3 The peer view - family 0/1 (`0x808017FD`, 2632 B) `[C]`
 
 A pure re-layout of the card: `[0x00,0x30)` verbatim, then the same 2,568-byte `0x80801855` block
-at **`+0x30`** (card has it at `+0x68`), trailer `0x80801923` at `+0xA38`. The card and peer view
+at **`+0x30`** (card has it at `+0x68`), trailer `0x80801923` at `+0xA38`. The trailer's first word (f32) is how far
+the character is to its next level, 0 to 1: the HUD's experience bar below level 40 (56578 `0x9BFB23` ->
+`0x9C1990`; at level 40 the bar is the profile's character_prestige entry). The card and peer view
 differ by exactly one field ([3] `0x80801755` on the card only). Built by
 `d1-oracle character build-peer`; the `f0t1-*.bin` fixtures are this object.
 (historicaldocs/design/character-screen-consumers.md §1.3)

@@ -48,7 +48,7 @@ describe("The Dark Within's ending", () => {
     const u = e.slice(e.indexOf("script run_upper():"), e.indexOf("def wizard_seen"));
     inOrder(u, [
       "place_squads([sq_hive_upper_front01, sq_hive_upper_front02, sq_hive_upper_front03, sq_hive_upper_back01], [])",
-      "sleep_until_timeout(squads_dead([sq_hive_upper_front01, sq_hive_upper_front02, sq_hive_upper_front03], []), 90)",
+      "sleep_until(squads_spent([sq_hive_upper_front01, sq_hive_upper_front02, sq_hive_upper_front03], []))",
       "place_squads([sq_hive_upper_wizard01, sq_hive_upper_rush02, sq_hive_upper_back02], [])",
     ]);
     for (const n of ["front01", "front02", "front03", "back01"]) assert.match(e, new RegExp(`^squad sq_hive_upper_${n}\r?$`, "m"), `${n} is declared`);
@@ -61,7 +61,7 @@ const skip = bundlesPathFor(world, process.env) ? false : "no content export (se
 if (skip) console.log(`# skipped: ${skip}`);
 
 describe("The Dark Within's upper floor on the content export", { skip }, () => {
-  it("places the first wave before the wizard and completes even if one of it never dies", async () => {
+  it("places the first wave before the wizard and goes on to it 600 s after the last change if the last body of it never dies", async () => {
     const bs = await loadBullshcript();
     const bundles = readBundlesFile(bundlesPathFor(world, process.env));
     const synth = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, resolve(dir, "../../..")), bundles);
@@ -93,7 +93,7 @@ describe("The Dark Within's upper floor on the content export", { skip }, () => 
       }
     };
     take([...session.handle({ type: "start" }), ...session.handle({ key: "0", type: "player_spawned" })]);
-    for (let tick = 1; tick <= 600 * session.tickHz && complete === undefined; tick++) {
+    for (let tick = 1; tick <= 900 * session.tickHz && complete === undefined; tick++) {
       take(session.handle({ now: tick, type: "tick" }));
       while (dies.length && dies[0][0] <= session.runtime.now) {
         const [, typeIndex] = dies.shift();
@@ -104,7 +104,8 @@ describe("The Dark Within's upper floor on the content export", { skip }, () => 
     }
     const at = (n) => placed.get(`sq_hive_upper_${n}`);
     for (const n of ["front02", "front03", "back01"]) assert.equal(at(n), at("front01"), `${n} comes with front01`);
-    assert.ok(Math.abs(at("wizard01") - at("front01") - 90) < 1, `the wizard after the bounded wait (${at("wizard01") - at("front01")} s)`);
+    // the others fall 10 s in; 600 one-second looks of the script (one body left), each up to a tick longer
+    assert.ok(at("wizard01") - at("front01") >= 610 && at("wizard01") - at("front01") <= 690, `the wizard after the idle time (${at("wizard01") - at("front01")} s)`);
     for (const n of ["rush02", "back02"]) assert.equal(at(n), at("wizard01"), `${n} comes with the wizard`);
     assert.ok(complete > at("wizard01") + 10 && complete < at("wizard01") + 10 + 12, `complete shortly after the wizard dies (${complete - at("wizard01")} s after it came)`);
   });

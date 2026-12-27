@@ -24,6 +24,7 @@ squad thrall_squad01
 objective mission_turing_rasputin_objective
 squad thrall_squad02
 squad thrall_squad03
+encounter_handle bundle_0e629db4  # recorded sequences
 
 def arm_squad(sq):
     sq.set_objective(mission_turing_rasputin_objective)
@@ -79,3 +80,13 @@ script ss_place_hall():
     place_squads([thrall_squad02], [])
     sleep(21)  # open value: ours (capture, one run: thrall_squad03 spawns 21 s later)
     place_squads([thrall_squad03], [])
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(thrall_squad01.was_reported_alive())
+    sleep_until(thrall_squad01.alive_count() == 0)
+    sleep(0.9)
+    bundle_0e629db4.cdm_tur_020_010_dialogue_sequence.cue_start()
+    bundle_0e629db4.cdm_tur_020_030_dialogue_sequence.cue_start()
+# end of recorded sequences

@@ -2091,15 +2091,18 @@ fn run_oodle(cli: &Cli, cmd: &OodleCmd) -> anyhow::Result<ExitCode> {
         }
 
         OodleCmd::Entry { tag, pkg, index, out, hex } => {
-            let mut c = oodle::Content::open_default()?;
-            let (name, idx, class_tag, data) = match (tag, pkg, index) {
-                (Some(t), _, _) => c.entry_bytes_for_tag(*t as u32)?,
-                (None, Some(p), Some(i)) => {
-                    let (class_tag, d) = c.entry_bytes(p, *i as u32)?;
-                    (p.clone(), *i as u32, class_tag, d)
-                }
+            let mut c = match OPEN_CONTENT.take().filter(|c| c.dirs() == oodle::default_pkgdirs()) {
+                Some(c) => c,
+                None => oodle::Content::open_default()?,
+            };
+            let read = match (tag, pkg, index) {
+                (Some(t), _, _) => c.entry_bytes_for_tag(*t as u32),
+                (None, Some(p), Some(i)) => c.entry_bytes(p, *i as u32).map(|(class_tag, d)| (p.clone(), *i as u32, class_tag, d)),
                 _ => anyhow::bail!("give --tag, or --pkg with --index"),
             };
+            // An entry that is not there says nothing about the next one: the packages stay open either way.
+            OPEN_CONTENT.set(Some(c));
+            let (name, idx, class_tag, data) = read?;
             // The container's own cross-check, the one `extract-entry.py` prints: most payloads
             // open with a u64 length equal to the entry size.
             let declared = if data.len() >= 8 {
@@ -2629,6 +2632,12 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+thread_local! {
+    /// The packages the last `oodle entry` read from, for the next one in `serve` mode: opening them reads every
+    /// package's tables, and a content export asks for thousands of entries.
+    static OPEN_CONTENT: std::cell::RefCell<Option<d1_oracle::oodle::Content>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The marker that ends each command's output in `serve` mode.

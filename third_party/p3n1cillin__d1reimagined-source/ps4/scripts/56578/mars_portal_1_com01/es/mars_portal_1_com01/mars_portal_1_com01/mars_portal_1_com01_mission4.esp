@@ -27,6 +27,7 @@ script main():
     pf_io_door2.announce()
     enc_atrium_portal1_com01.arm_door2()
     sleep_until_timeout(enc_atrium_portal1_com01.door2_used(), 180)  # stand-in, ours: never a dead end
+    enc_atrium_portal1_com01.scan_door2()
     enc_atrium_portal1_com01.disarm_door2()
     pf_io_door2.finish()
     pf_killsquads_atrium2.announce()
@@ -37,4 +38,6 @@ script main():
     enc_atrium_portal1_com01.begin_turrets()
     sleep_until(enc_atrium_portal1_com01.turrets_cleared())
     pf_atrium_kill_vex_turrets.finish()
+    enc_atrium_portal1_com01.end_scan_door2()  # the part position holds through the fight
+    sleep(2)  # ours: the Ghost is called back before the console's object goes
     enc_atrium_portal1_com01.open_door2()

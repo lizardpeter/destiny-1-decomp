@@ -9,6 +9,8 @@
 
 act_mars_m07_lowergarden_goto_area_nav sp_objective_goto
 location catacombs
+encounter_handle enc_uppergarden_m07
+encounter_handle bundle_e44359c7  # recorded sequences
 
 script init(): pass
 
@@ -19,5 +21,15 @@ def user_import():
 
 script main():
     sp_objective_goto.announce()
-    sleep_until(sp_objective_goto.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(sp_objective_goto.reached() or enc_uppergarden_m07.entered())
     sp_objective_goto.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_objective_goto.seq_is_up())
+    bundle_e44359c7.seq_dialog_catacombs_statues.cue_start()
+    bundle_e44359c7.seq_dialog_catacombs_wander.cue_start()
+    bundle_e44359c7.seq_dialog_uppergarden_ledge.cue_start()
+# end of recorded sequences

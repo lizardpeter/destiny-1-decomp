@@ -131,6 +131,7 @@ print("venus: released md_vn01_020_${id} done")`;
 
 export const spec = {
   world: W,
+  generic: true, // the console and cage positions below are not a hand tuning of the squads: the bundles keep their helpers and tasks
   phaseBundle: W,
   start: ["shattered_coast", "phase_shattered_coast_intro"],
   pad: 32,
@@ -160,7 +161,7 @@ sleep_until(pf_112_vnr.done())`,
       name: "phase_shattered_coast_sensors",
       region: "0x8E80D8BE",
       short: "the two sensors",
-      comment: `the shattered coast. Two objectives in the order one run of the live capture shows them: the first sensor (active in slice 24) and the second (active in slice 160). Neither has a trigger of its own. Each sensor's object, filter and interactable (pf_sensor01 and pf_sensor02 of the bundle ${SENS}, the same pair as the conflux) are armed as its objective is announced; the objective waits for a player to use the terminal (the interact prompt is shown), the use clears the flag, the Ghost's scan runs for 54 s (first) or 40 s (second) and the objective is done. STAND-IN: that the scan length follows the use, and whether the player must stay for the scan, are not observed (the scan times come from one source). Each scan wait starts once the objective's incoming line has finished (up to 15 s); each completion plays the objective's completion line and the phase waits for it. The first scan's line holds the second objective back, a nag line plays 20 s into the second objective unless its trigger fires first, and the second scan's line and the closing line are waited for.`,
+      comment: `the shattered coast. Two objectives in the order one run of the live capture shows them: the first sensor (active in slice 24) and the second (active in slice 160). Neither has a trigger of its own. Each sensor's object, filter and interactable (pf_sensor01 and pf_sensor02 of the bundle ${SENS}, the same pair as the conflux) are armed as its objective is announced; the objective waits for a player to use the terminal (the interact prompt is shown), the use clears the flag, the Ghost scans for 18 s (first) or 11 s (second), the sensor's cage opens 2 s later and the objective is done; the scan times are one run of the live capture's, and whether the player must stay for the scan is not observed. Each scan wait starts once the objective's incoming line has finished (up to 15 s); each completion plays the objective's completion line and the phase waits for it. The first scan's line holds the second objective back, a nag line plays 20 s into the second objective unless its trigger fires first, and the second scan's line and the closing line are waited for.`,
       objectives: ["pf_sensor01", "pf_sensor02"],
       encs: [SENS, VOICE],
       defs: `script late_sensor_hint():
@@ -171,7 +172,10 @@ pf_sensor01.announce()
 ${SENS}.arm_sensor01()
 sleep_until(${SENS}.sensor01_used())
 ${SENS}.sensor01_disarm()
-sleep(54)  # the Ghost's scan (stand-in: that it follows the use is not observed)
+${SENS}.sensor01_scan()
+sleep(18)  # the Ghost's scan, one run of the live capture
+sleep(2)
+${SENS}.open_cage_a()
 ${VOICE}.line_starts(${VOICE}.md_vn01_010_60)
 pf_sensor01.finish()
 ${VOICE}.line_ends(${VOICE}.md_vn01_010_60)
@@ -180,7 +184,10 @@ pf_sensor02.announce()
 ${SENS}.arm_sensor02()
 sleep_until(${SENS}.sensor02_used())
 ${SENS}.sensor02_disarm()
-sleep(40)  # the Ghost's scan (stand-in: that it follows the use is not observed)
+${SENS}.sensor02_scan()
+sleep(11)  # the Ghost's scan, one run of the live capture
+sleep(2)
+${SENS}.open_cage_b()
 ${VOICE}.line_starts(${VOICE}.md_vn01_010_80)
 pf_sensor02.finish()
 ${VOICE}.line_ends(${VOICE}.md_vn01_010_80)
@@ -275,10 +282,13 @@ ${VOICE}.ascent_music_on()`,
     {
       bundle: SENS,
       id: 0x22859cf8,
-      header: `The shattered coast sensors: the bundle 0x22859cf8 (slice set 160; no name found for it). Written: the two sensor terminals (pf_sensor01 and pf_sensor02: an object and its filter each, the same pair as the conflux's pf_vex_block), armed as each sensor objective is announced and used by a player (ours: the activity-flag filter form the activity host can encode, bound as the conflux's is). Not written: the sensor cage objects, the patrol beacons, the simple_* and dropship_* rows and the rest: one run of the live capture does not show them change.`,
+      header: `The shattered coast sensors: the bundle 0x22859cf8 (slice set 160; no name found for it). Written: the two sensor terminals (pf_sensor01 and pf_sensor02: an object and its filter each, the same pair as the conflux's pf_vex_block), armed as each sensor objective is announced and used by a player (ours: the activity-flag filter form the activity host can encode, bound as the conflux's is), and the two sensor cages (o_m1_sensor_cage_a and _b), made as the first sensor is armed and opened after their sensor's scan. Not written: the patrol beacons, the simple_* and dropship_* rows and the rest: one run of the live capture does not show them change.`,
       extraDecls: [`${W}_interact pf_sensor01`, `${W}_interact pf_sensor02`],
-      body() {
+      body(e) {
+        e.obj("o_m1_sensor_cage_a", "o_m1_sensor_cage_b");
         return `def arm_sensor01():
+    o_m1_sensor_cage_a.create()  # both cages stand shut until their sensor's scan is done
+    o_m1_sensor_cage_b.create()
     pf_sensor01.arm()
 
 def sensor01_used():
@@ -287,6 +297,12 @@ def sensor01_used():
 def sensor01_disarm():
     pf_sensor01.disarm()
 
+def sensor01_scan():
+    pf_sensor01.scan_standing(0.3, 18)
+
+def open_cage_a():
+    o_m1_sensor_cage_a.set_device_position(1)
+
 def arm_sensor02():
     pf_sensor02.arm()
 
@@ -294,7 +310,13 @@ def sensor02_used():
     return pf_sensor02.used()
 
 def sensor02_disarm():
-    pf_sensor02.disarm()`;
+    pf_sensor02.disarm()
+
+def sensor02_scan():
+    pf_sensor02.scan_standing(0.3, 11)
+
+def open_cage_b():
+    o_m1_sensor_cage_b.set_device_position(1)`;
       },
     },
     {
@@ -335,21 +357,27 @@ def ascent_music_on():
         sq_def_center01: "0xCE91FA0C", sq_def_center02: "0xE19FB2F8", sq_right_ledge_sniper: "0x1C116117", sq_left_ledge_sniper: "0xE150238E",
         sq_def_anchor01: "0x2F6F76C2", sq_def_anchor02: "0x2F6F76C2",
       },
-      header: `${gates}\nThe entrance: the bundle ${ENT} (slice set 64). Written: the Vex block prefab (pf_vex_block: an object and its filter), the target dummies and the squads one run of the live capture shows activate, in that order (the first cloud and the three marching squads, the middle snipers and goblins and the fifth cloud, the anchor, centre and second cloud, the defensive centre squads, the right and left ledge snipers and clouds, the defensive anchors and the fourth cloud), and the three monitors of the defensive front. The Vex block network object (o_vex_block_network_a) is created when the block is armed (ours: read from the name, so the conflux's model shows with its prompt). Not written: the door hack prefab, the minotaur, the tier 2 anchors, the squad members, the marchers' control point paths, the spawn volumes and the action point, the squad groups (the rows list no children), the candy objects and the loot: one run of the live capture does not show them change and what places them is not in the rows.`,
+      header: `${gates}\nThe entrance: the bundle ${ENT} (slice set 64). Written: the Vex block prefab (pf_vex_block: an object and its filter), the target dummies and the squads one run of the live capture shows activate, in that order (the first cloud and the three marching squads, the middle snipers and goblins and the fifth cloud, the anchor, centre and second cloud, the defensive centre squads, the right and left ledge snipers and clouds, the defensive anchors and the fourth cloud), and the three monitors of the defensive front. The Vex block network object (o_vex_block_network_a) is made when the area first loads, as a recording of the original has it (recorded_area.mjs), so the conflux's model stands there before its prompt. Not written: the door hack prefab, the minotaur, the tier 2 anchors, the squad members, the marchers' control point paths, the spawn volumes and the action point, the squad groups (the rows list no children), the candy objects and the loot: one run of the live capture does not show them change and what places them is not in the rows.`,
       extraDecls: [`${W}_interact pf_vex_block`],
       body(e) {
         e.mon("pm_spawn02", "pm_top_left", "pm_top_right");
         e.obj("o_vex_block_network_a");
-        return `# The block's model (the bundle's first row, o_vex_block_network_a: ours, read from the names) is created with the block, before the interaction is armed; a tester saw the interact prompt (pf_vex_block's own object) with no model, and nothing else creates it.
-def arm_block():
-    o_vex_block_network_a.create()
+        return `def arm_block():
     pf_vex_block.arm()
+    pf_vex_block._object.set_device_position(0.1)  # it stands at 0.1 until it is used
 
 def block_used():
     return pf_vex_block.used()
 
 def block_disarm():
     pf_vex_block.disarm()
+    pf_vex_block.scan(0.1, 7)
+    sc_conflux_gone.wake()
+
+# one recording: the conflux goes about 0.8 s after the use
+script sc_conflux_gone():
+    sleep(0.8)
+    o_vex_block_network_a.set_device_position(0)
 
 def begin_dummies():
     ${e.P("sq_dummies")}

@@ -18,6 +18,8 @@ param(
     # settings are passed explicitly (never read from the environment); the tester key is a file path, never the key.
     # The relay's address is not a parameter: it travels in the environment (D1_LAUNCHER_RELAY_URL), never as an argument.
     [switch]$Hosted,
+    # Local servers on the emulator's contained network: the boot's -LocalContained.
+    [switch]$LocalContained,
     [string]$RelayKeyFile = '',
     [string]$RelayInstallId = '',
     [string]$RelayRelease = '',
@@ -71,7 +73,7 @@ if ($Hosted) {
 }
 else {
 & (Join-Path $PSScriptRoot 'Start-D1ContainedBoot.ps1') -Name $Name -LabIp 10.77.0.2 -Minutes $Minutes -OperatorInput -ActivityHost `
-    -Activity $World -ClientPatch $ClientPatch @bootBin `
+    -Activity $World -ClientPatch $ClientPatch @bootBin -LocalContained:$LocalContained `
     -ExtraServerEnv $envs *> "$S\$Name.console"
 }
 "done exit=$LASTEXITCODE"

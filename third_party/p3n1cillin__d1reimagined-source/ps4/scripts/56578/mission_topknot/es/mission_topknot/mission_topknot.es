@@ -30,7 +30,8 @@
 # capture serves it, and in which order, is capture (see the README). The patrol bundle
 # (0x4e8d6ed0) is a public-style set of patrol encounters that one run of the live capture serves
 # on the mission host; it is written as that run shows it. The other slice bundles (0xabd45f37,
-# 0x41b37e9c, 0x92fe2532, 0x50e92c05, 0x6c4aec54 and the rest) are not written.
+# 0x41b37e9c, 0x50e92c05 and the rest) are not written. Doors that are device rows (type 22) are
+# sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1.
 
 @activity_bundle("mission_topknot")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes: breech is
@@ -67,7 +68,20 @@ mission_topknot_mission8 phase_topknot_deadking_opening_orb
 mission_topknot_mission9 phase_topknot_deadking_closing_orb
 mission_topknot_mission10 phase_topknot_cri_outro
 
+# flags every player holds for the whole activity (recorded; no name found for them)
+activity_flag player1_activity_flag
+encounter_handle bundle_a8d24bcb  # recorded sequences
+
 @startup()
 script ss_mission_topknot():
     print("script startup")
+    player1_activity_flag.import_only_bind("0xC92E4063")
+    player1_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_a8d24bcb.top0010_dialogue.cue_start()
+# end of recorded sequences

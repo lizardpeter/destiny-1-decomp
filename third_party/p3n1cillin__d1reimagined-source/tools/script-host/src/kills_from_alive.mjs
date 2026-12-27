@@ -11,7 +11,8 @@
 //   - the first report for a squad (there is nothing to compare with);
 //   - a count going up or staying the same;
 //   - a squad the script placed again (the count restarts: the next report is a first report);
-//   - a squad the script killed with squad.kill() (the drop that follows is the script's own, not a player's), until it is placed again;
+//   - a squad the script killed with squad.kill() or took away with remove() (the drop that follows is the script's own, not a
+//     player's), until it is placed again;
 //   - anything after the rows were cleared (a hard wipe or a phase reset): every squad starts over.
 // A drop of several members in one report credits each of them.
 //
@@ -142,6 +143,8 @@ export class KillsFromAlive {
     const key = keyOf(change.item);
     const s = this.state(key);
     const state = change.state ?? {};
+    const removed = state.bodies === 0 && s.bodies > 0;
+    if (state.bodies !== undefined) s.bodies = state.bodies;
     if (state.placedAt !== undefined && state.placedAt !== s.placedAt) {
       s.placedAt = state.placedAt;
       s.last = undefined;
@@ -149,7 +152,7 @@ export class KillsFromAlive {
       s.killed = state.killed;
       this.owed = this.owed.filter((o) => o.key !== key);
     }
-    if (state.killed !== undefined && state.killed !== s.killed) {
+    if (removed || (state.killed !== undefined && state.killed !== s.killed)) {
       s.killed = state.killed;
       s.muted = true;
       s.last = undefined;

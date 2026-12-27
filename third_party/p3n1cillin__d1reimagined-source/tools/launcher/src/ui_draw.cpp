@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - drawing helpers for the console-style screens (see ui_draw.h).
@@ -86,9 +86,9 @@ void drawBackground(ImDrawList* dl, ImVec2 size) {
     dl->PopClipRect();
 }
 
-// The logo (branding/mark-512.png, from tools/branding/render-mark.py): a flat rounded square with "D1" in Space Grotesk and a
-// blue bar. It is the embedded PNG as a texture (ui_gfx.cpp picks a pre-reduced copy), so it is crisp at any size. When the
-// texture is missing, a plain rounded square in the mark's colour stands in.
+// The logo (branding/mark-512.png, from tools/branding/render-mark.py): the project's emblem on a transparent ground. It is the
+// embedded PNG as a texture (ui_gfx.cpp picks a pre-reduced copy), so it is crisp at any size. When the texture is missing, a
+// plain dark rounded square stands in.
 void drawMark(ImDrawList* dl, ImVec2 pos, float px) {
     const ImVec2 end(pos.x + px, pos.y + px);
     if (void* tex = gfxMarkTexture(px)) {

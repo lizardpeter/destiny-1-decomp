@@ -11,6 +11,7 @@ moon_portal_2_goto_nav pf_tv_uppercitadel_entrance
 moon_portal_2_goto_nav pf_tv_objective_entrance
 moon_portal_2_objective_nav pf_i_door
 encounter_handle enc_uppercitadel_portal2
+encounter_handle bundle_62b032e4  # recorded sequences
 
 script init(): pass
 
@@ -30,3 +31,16 @@ script main():
     enc_uppercitadel_portal2.arm_door()
     sleep_until(enc_uppercitadel_portal2.door_used())
     pf_i_door.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_tv_uppercitadel_entrance.seq_is_up())
+    bundle_62b032e4.cue_intro.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_tv_objective_entrance.seq_is_done())
+    sleep(2)
+    bundle_62b032e4.mns01_020_010_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

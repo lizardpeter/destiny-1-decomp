@@ -109,6 +109,64 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_mars_m06_subway: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending():
+            if idle_after([sq_s_back_support1, sq_s_back_support2], []) > 0:
+                cw_0.give_up("sq_s_back_support1", sq_s_back_support1, true)
+                cw_1.give_up("sq_s_back_support2", sq_s_back_support2, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_s_back_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_s_back_support2:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_s_back_support1:
+        return cw_0.still_for()
+    if sq == sq_s_back_support2:
+        return cw_1.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -163,7 +221,7 @@ def thinned(sq, size, n):
 # The lobby as lanes of beats (see beats.mjs): tasks, triggers and gaps are the 56578 reference notes' values. A cloud is placed, a second later lowers its
 # squads (the drop is a squad's placement) and leaves;
 def begin_south():
-    for sq in [sq_s_cloud1_support1, sq_s_cloud1_support2, sq_s_cloud2_support1, sq_s_cloud2_support2, sq_s_cloud3_support1, sq_s_back_support1, sq_s_back_support2, sq_s_back_support3]:
+    for sq in [sq_s_cloud1_support1, sq_s_cloud2_support1, sq_s_cloud2_support2, sq_s_cloud3_support1, sq_s_back_support1, sq_s_back_support2]:
         sq.set_objective(obj_lobby_m06_s)
     lane_s_one.wake()
     lane_s_two.wake()
@@ -230,7 +288,7 @@ script lane_s_rear():
     sq_s_back_support2.set_task("0x2B95E7DD")
 
 def begin_north():
-    for sq in [sq_n_plat_support1, sq_n_mezz_support1, sq_n_cloud1_support1, sq_n_cloud1_support2, sq_n_cloud1_support3, sq_n_cloud2_support1, sq_n_cloud2_support2, sq_n_cloud2_support3, sq_n_cloud2_support4, sq_n_pit_turret_support1]:
+    for sq in [sq_n_plat_support1, sq_n_mezz_support1, sq_n_cloud1_support1, sq_n_cloud1_support2, sq_n_cloud1_support3, sq_n_cloud2_support3, sq_n_cloud2_support4, sq_n_pit_turret_support1]:
         sq.set_objective(obj_lobby_m06_n)
     lane_n_plat.wake()
     lane_n_one.wake()
@@ -302,3 +360,7 @@ script lane_n_press():
     sleep(10)
     sq_n_cloud2_support3.set_task("0x6D75A9E7")
     sq_n_cloud2_support4.set_task("0x6D75A9E7")
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_s_cloud1_support1.area_entered()

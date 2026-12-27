@@ -51,7 +51,15 @@ strike_overlord_mission5 overlord_crux_goto_phase
 strike_overlord_mission6 overlord_crux_boss_phase
 strike_overlord_mission7 overlord_crux_post_boss_phase
 
+# flags every player holds for the whole activity (recorded; no name found for them)
+activity_flag player1_activity_flag
+activity_flag player2_activity_flag
+
 @startup()
 script ss_strike_overlord():
     print("script startup")
+    player1_activity_flag.import_only_bind("0x3C81E9DB")
+    player1_activity_flag.activate()
+    player2_activity_flag.import_only_bind("0x4413DDF2")
+    player2_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)

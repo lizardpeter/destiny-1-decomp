@@ -103,6 +103,20 @@ struct ServeArgs {
     #[arg(long)]
     push_bind: Option<SocketAddr>,
 
+    /// UDP address mod messages (chat) are passed to, for d1-responder (`D1_CHAT_BIND`). Loopback only. Unset: a
+    /// mod message is answered `Unsupported`.
+    #[arg(long)]
+    mod_forward: Option<SocketAddr>,
+
+    /// A second listener for connections d1-relay vouches for: each opens with a line naming the player, and may only
+    /// log in under that name. Loopback only.
+    #[arg(long)]
+    seat_bind: Option<SocketAddr>,
+
+    /// The file with the set's secret. Without it (or with it unreadable) nobody on --seat-bind is vouched for.
+    #[arg(long)]
+    seat_secret_file: Option<std::path::PathBuf>,
+
     /// Host-order UDP port published for every room member.
     ///
     /// ⚠ The one number here that is neither observed on the wire nor derivable: no request field
@@ -226,6 +240,20 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         io_timeout: std::time::Duration::from_secs(args.io_timeout_secs.max(1)),
         outbox_frames: args.outbox_frames.max(1),
     };
+    if let Some(addr) = args.mod_forward {
+        anyhow::ensure!(addr.ip().is_loopback(), "--mod-forward must be a loopback address");
+        let socket = std::net::UdpSocket::bind((addr.ip(), 0)).context("failed to bind the mod socket")?;
+        socket.connect(addr).with_context(|| format!("failed to connect the mod socket to {addr}"))?;
+        socket.set_nonblocking(true)?;
+        state.mods = Some(socket);
+    }
+    if let Some(path) = &args.seat_secret_file {
+        // Unreadable costs the chat, not the server: everybody still signs on.
+        match std::fs::read_to_string(path) {
+            Ok(s) => state.seat_secret = Some(s.trim().to_owned()).filter(|s| !s.is_empty()),
+            Err(e) => warn!("{}: {e}: nobody is vouched for", path.display()),
+        }
+    }
     let state = Arc::new(state);
     let conn_slots = Arc::new(tokio::sync::Semaphore::new(state.limits.max_conns));
 
@@ -277,7 +305,31 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
                     continue;
                 };
                 let sent = st.push_to(npid, buf[4 + npid.len()..n].to_vec());
-                info!(to = npid, sent, "web api push event");
+                if buf[4 + npid.len()..n].get(1..3) == Some(&shadnet_wire::MOD_MESSAGE_NOTIFICATION.to_le_bytes()) {
+                    tracing::debug!(to = npid, sent, "mod message");
+                } else {
+                    info!(to = npid, sent, "web api push event");
+                }
+            }
+        });
+    }
+
+    if let Some(addr) = args.seat_bind {
+        anyhow::ensure!(addr.ip().is_loopback(), "--seat-bind must be a loopback address");
+        let seats = TcpListener::bind(addr).await.with_context(|| format!("failed to bind seats {addr}"))?;
+        let (st, slots) = (state.clone(), conn_slots.clone());
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, peer)) = seats.accept().await else {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                };
+                let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
+                let st = st.clone();
+                tokio::spawn(async move {
+                    Session::run_vouched(stream, peer, st).await;
+                    drop(permit);
+                });
             }
         });
     }

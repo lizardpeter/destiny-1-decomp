@@ -14,31 +14,36 @@ A run starts only in a region that has a public list. Written regions with one: 
 | Placing a group on a player or after 20 seconds; a group with no monitor row only after the wait | ours |
 | Placing a group again once every squad has been reported dead for 120 seconds (a group with a monitor row: and no player is in its volume) | ours |
 | 20 and 120 seconds (no row names a count or a time; the `_respawn_timer` rows carry no value) | open value (ours) |
-| Firing areas, squad groups, dropships and their paths, respawn timer rows | not written |
+| While a public event is on, the groups with a player near them stay, and of the others as many as make 5 squads; the rest go, and nobody comes back before it is over | ours: the game has 40 enemies out at a time in an area (seen in the game), and the groups ask for more than that |
+| The patrol beacons (`patrol_beacons[..]`), there from the start | row; the original created them so in recorded missions of these areas |
+| A beacon's terminal, what a player uses at the post | not here: the patrol's own world has it (`patrol_*`) |
+| Which groups a transport brings (cloud_d_dropship_encounter, pf_cloud_dunes_vex, pf_cloud_pressure_a, pf_cloud_pressure_b, pf_cloud_pressure_c, pf_dropship_cmd_a, pf_dropship_cmd_c, pf_dropship_dunes_cabal, pf_dropship_trenchmid, pf_encounter_dropship_bunker, sp_dropship_grotto, sp_dropship_lz_east, sp_dropship_lz_path, sp_dropship_lz_west, scp_vexcloud_gate), and its way in and out | row and content (`_dropship_squad`, `_dropship_entry_path`, `_dropship_exit_path`) |
+| When it comes (as any group does, each transport of an area 15 seconds after the one before when nobody is near), how long it waits | ours |
+| Firing areas, squad groups, other dropships, respawn timer rows | not written |
 
 The return needs the client's own squad reports (`held_down`): the activity host passes each member's udt 6 squad and
 monitor counts to the instance's ambient run.
 
 ## Written
 
-| Slice set | Bundle | Groups and their squads | Squads |
-| --- | --- | --- | --- |
-| 8 | `0x61f2c2cd` | cloud_d_dropship_encounter 1, pf_cloud_dunes_vex 1, pf_cloud_pressure_a 1, pf_cloud_pressure_b 1, pf_cloud_pressure_c 1, pf_dropship_cmd_a 1, pf_dropship_cmd_c 1, pf_dropship_dunes_cabal 1, pf_dropship_trenchmid 2, pf_simple_cmd_b 1, pf_simple_gate_bridge 1, pf_simple_gate_low 1, pf_simple_trenchleft1 2, pf_simple_trenchright1 2 | 17 |
-| 48 | `0x4b13d95c` | pf_encounter_dropship_bunker 1, pf_encounter_simple_crossroad 2, pf_encounter_simple_deck_a 1, pf_encounter_simple_deck_b 1, pf_encounter_simple_overlook 1, pf_encounter_simple_path 1, pf_encounter_simple_perch 1, pf_encounter_simple_pit 1, pf_encounter_simple_roof 2, pf_encounter_simple_skybridge 2, pf_encounter_simple_tower_anchor 1, pf_encounter_simple_tower_support 1 | 15 |
-| 112 | `0x77e0c26a` | sp_dropship_grotto 1, sp_dropship_lz_east 1, sp_dropship_lz_path 2, sp_dropship_lz_west 1, sp_simple_carrot 1, sp_simple_garage_ext 1, sp_simple_garage_int 1, sp_simple_garage_psions 1, sp_simple_tower1 2, sp_simple_tower2 2, sp_simple_tunnel_front 2, sp_simple_tunnel_rear 1 | 16 |
-| 128 | `0x8a6309ee` | sp_enc_forest_crossroads 1 | 1 |
-| 144 | `0x75179c09` | sp_encounter_simple_base_rear 2, sp_encounter_simple_base_trench 2, sp_encounter_simple_central 2, sp_encounter_simple_crater_flat 2, sp_encounter_simple_crater_outpost 2, sp_encounter_simple_dune 2, sp_encounter_simple_s_bunker_wave1 2, sp_encounter_simple_s_bunker_wave2 2, sp_encounter_simple_vex_lower 2 | 18 |
-| 192 | `0xe41428a3` | bus_simple_encounter 1, corner_simple_encounter 1, corner_simple_encounter2 1, lobby_bouncers_simple_encounter 2, lobby_bouncers_simple_encounter2 1, office_simple_encounter_wave1 2, office_simple_encounter_wave2 1, pipe_room_simple_encounter_wave1 2, pipe_room_simple_encounter_wave2 1, plaza_simple_encounter 1, plaza_simple_encounter2 1 | 14 |
-| 208 | `0x866b68df` | scp_simple_outpost_back 1, scp_simple_outpost_back2 1, scp_simple_outpost_front 2, scp_simple_outpost_left 1, scp_vexcloud_gate 6 | 11 |
+| Slice set | Bundle | Groups and their squads | Squads | Beacons |
+| --- | --- | --- | --- | --- |
+| 8 | `0x61f2c2cd` | cloud_d_dropship_encounter 1, pf_cloud_dunes_vex 1, pf_cloud_pressure_a 1, pf_cloud_pressure_b 1, pf_cloud_pressure_c 1, pf_dropship_cmd_a 1, pf_dropship_cmd_c 1, pf_dropship_dunes_cabal 1, pf_dropship_trenchmid 2, pf_simple_cmd_b 1, pf_simple_gate_bridge 1, pf_simple_gate_low 1, pf_simple_trenchleft1 2, pf_simple_trenchright1 2 | 17 | 3 |
+| 48 | `0x4b13d95c` | pf_encounter_dropship_bunker 1, pf_encounter_simple_crossroad 2, pf_encounter_simple_deck_a 1, pf_encounter_simple_deck_b 1, pf_encounter_simple_overlook 1, pf_encounter_simple_path 1, pf_encounter_simple_perch 1, pf_encounter_simple_pit 1, pf_encounter_simple_roof 2, pf_encounter_simple_skybridge 2, pf_encounter_simple_tower_anchor 1, pf_encounter_simple_tower_support 1 | 15 | 2 |
+| 112 | `0x77e0c26a` | sp_dropship_grotto 1, sp_dropship_lz_east 1, sp_dropship_lz_path 2, sp_dropship_lz_west 1, sp_simple_carrot 1, sp_simple_garage_ext 1, sp_simple_garage_int 1, sp_simple_garage_psions 1, sp_simple_tower1 2, sp_simple_tower2 2, sp_simple_tunnel_front 2, sp_simple_tunnel_rear 1 | 16 | 2 |
+| 128 | `0x8a6309ee` | sp_enc_forest_crossroads 1 | 1 | 0 |
+| 144 | `0x75179c09` | sp_encounter_simple_base_rear 2, sp_encounter_simple_base_trench 2, sp_encounter_simple_central 2, sp_encounter_simple_crater_flat 2, sp_encounter_simple_crater_outpost 2, sp_encounter_simple_dune 2, sp_encounter_simple_s_bunker_wave1 2, sp_encounter_simple_s_bunker_wave2 2, sp_encounter_simple_vex_lower 2 | 18 | 3 |
+| 192 | `0xe41428a3` | bus_simple_encounter 1, corner_simple_encounter 1, corner_simple_encounter2 1, lobby_bouncers_simple_encounter 2, lobby_bouncers_simple_encounter2 1, office_simple_encounter_wave1 2, office_simple_encounter_wave2 1, pipe_room_simple_encounter_wave1 2, pipe_room_simple_encounter_wave2 1, plaza_simple_encounter 1, plaza_simple_encounter2 1 | 14 | 3 |
+| 208 | `0x866b68df` | scp_simple_outpost_back 1, scp_simple_outpost_back2 1, scp_simple_outpost_front 2, scp_simple_outpost_left 1, scp_vexcloud_gate 6 | 11 | 3 |
 
 ## Left out
 
-109 squads with no group (no objective of their own: mission, strike and public-event squads), 15 other squads of
+109 squads with no group (no objective of their own: mission, strike and public-event squads), 0 other squads of
 the written groups (dropships), and:
 
 | Slice set | Group | Squads | Why |
 | --- | --- | --- | --- |
-| 8 | pf_event_countdown_2factions[0] | 10 | no objective of its own |
+| 8 | pf_event_countdown_2factions[0] | 10 | a public event: written, in the bundle's own script (events.mjs) |
 | 8 | pf_event_patrol[0] | 1 | no objective of its own |
 | 8 | pf_event_patrol[1] | 1 | no objective of its own |
 | 8 | mini_taken_invasion_core | 1 | no objective of its own |
@@ -63,7 +68,7 @@ the written groups (dropships), and:
 | 112 | taken_invasion_party[3] | 4 | no objective of its own |
 | 112 | taken_invasion_party[4] | 4 | no objective of its own |
 | 112 | pf_quest_house_of_wolves | 5 | no objective of its own |
-| 144 | pf_event_countdown_dropship[0] | 11 | no objective of its own |
+| 144 | pf_event_countdown_dropship[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
 | 144 | pf_event_patrol[0] | 1 | no objective of its own |
 | 144 | pf_event_patrol[1] | 1 | no objective of its own |
 | 144 | pf_event_skirmish[0] | 14 | no objective of its own |
@@ -73,7 +78,7 @@ the written groups (dropships), and:
 | 144 | taken_invasion_party[2] | 3 | no objective of its own |
 | 144 | taken_invasion_party[3] | 3 | no objective of its own |
 | 192 | pf_encounter_simple_patrols_vip | 1 | patrol mission target |
-| 192 | pf_event_countdown_dropship_only[0] | 11 | no objective of its own |
+| 192 | pf_event_countdown_dropship_only[0] | 11 | a public event: written, in the bundle's own script (events.mjs) |
 | 192 | pf_event_patrol[0] | 1 | no objective of its own |
 | 192 | pf_event_patrol[1] | 1 | no objective of its own |
 | 192 | mini_taken_invasion_core | 1 | no objective of its own |
@@ -93,4 +98,14 @@ the written groups (dropships), and:
 | 208 | taken_invasion_party[2] | 4 | no objective of its own |
 | 208 | taken_invasion_party[3] | 4 | no objective of its own |
 
-Checked offline only (`tools/script-host/test/ambient_cosmo.test.mjs`). Nothing here is seen in the game yet.
+Checked offline (`tools/script-host/test/ambient_cosmo.test.mjs`) and seen in the game on 24 December 2026, by one player on This PC
+([notes](../../../../notes/ps4-56578-patrol-enemies-2026-12-24.md)).
+
+## Opening orders taken from a recording of the original
+
+Written by `tools/script-host/tools/strike-gen/recorded.mjs`. This replaces anything above that calls these rows not written. The
+rows and their opening are recorded; the phase or step they are given in is ours. None is closed again: a door the original shuts
+again later stays open, as an open door blocks nothing. Recorded rows that are not ordered, and why: `recorded_data.mjs`
+(`LEFT_OUT`). In all worlds: 90 rows are written this way, in 35 worlds; of 1038 recorded rows, 447 are ordered by a script and 591 are left out.
+
+- start of the patrol: `o_door`

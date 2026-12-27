@@ -39,9 +39,10 @@ const STRIKES = [
     binder: 0x4786c0e0,
     title: "Last Rites",
     phaseBundle: "mission_souvenir",
-    start: ["lens", "lens_bridge_phase"],
-    startSlice: 32,
+    start: ["abyss", "abyss_phase"],
+    startSlice: 0,
     phases: [
+      ["abyss_phase", "abyss"],
       ["lens_bridge_phase", "lens"],
       ["lens_hallway_phase", "lens"],
       ["lens_funeral_phase", "lens"],
@@ -49,14 +50,14 @@ const STRIKES = [
       ["lens_outro_phase", "lens"],
     ],
     objectives: [
-      "lens_bridge_phase.goto_lens_objective", "lens_bridge_phase.lens_get_key_objective", "lens_bridge_phase.lens_summon_bridge_objective",
+      "abyss_phase.goto_lens_objective", "lens_bridge_phase.lens_get_key_objective", "lens_bridge_phase.lens_summon_bridge_objective",
       "lens_hallway_phase.lens_goto_funeral_objective", "lens_funeral_phase.coffin_ghost_link_objective",
       "lens_bomb_phase.survive_taken_objective",
     ],
     // objective rows with no phase prefix: the host binds each phase member under the phase's name and then bare
     bare: ["goto_lens_objective", "lens_get_key_objective", "lens_summon_bridge_objective", "lens_goto_funeral_objective", "coffin_ghost_link_objective"],
-    encounters: { bundle_b6cb0732: 0xb6cb0732, bundle_04c4619a: 0x04c4619a, bundle_7cfedd66: 0x7cfedd66 },
-    regions: { lens: [32] },
+    encounters: { bundle_b6cb0732: 0xb6cb0732, bundle_04c4619a: 0x04c4619a, bundle_7cfedd66: 0x7cfedd66, bundle_23064a8e: 0x23064a8e },
+    regions: { abyss: [0], lens: [32] },
     minMembers: 10,
   },
   {
@@ -391,11 +392,26 @@ for (const strike of STRIKES) {
   });
 }
 
+describe("Last Rites: the abyss", () => {
+  const read = (file) => readFileSync(join(SCRIPTS, "mission_souvenir/es/mission_souvenir/mission_souvenir", file), "utf8");
+
+  it("opens the door, then raises the bridge, then hands over to the lens at its exit trigger", () => {
+    const bundle = read("bundle_23064a8e.es");
+    // Created at 0 and raised by a later update: as the capture has them.
+    assert.match(bundle, /def close_ways\(\):\r?\n +bridge_device\.set_device_position\(0\)\r?\n +door_device\.set_device_position\(0\)/);
+    const phase = read("mission_souvenir_mission1.esp");
+    assert.match(phase, /^player_trigger exit_trigger bind\(exit_volume\)\r?$/m);
+    assert.match(phase, /close_ways\(\)[\s\S]*sleep\(30\)[\s\S]*open_door\(\)[\s\S]*sleep\(16\)[\s\S]*raise_bridge\(\)[\s\S]*exit_trigger\.reset\(\)\r?\n(?: +#.*\r?\n)? +sleep_until\(exit_trigger\.is_triggered\(\)(?: or \w+\.entered\(\))?\)\s*$/);
+    assert.doesNotMatch(phase, /goto_lens_objective\.finish/);
+    assert.match(read("mission_souvenir_mission2.esp"), /goto_lens_objective\.finish\(\)/);
+  });
+});
+
 describe("Regicide: the wall gateway", () => {
   it("waits for its trigger, activates the gateway prefab, then waits for the party to enter", () => {
     const text = readFileSync(join(SCRIPTS, "mission_topknot/es/mission_topknot/mission_topknot/mission_topknot_mission2.esp"), "utf8");
     assert.match(text, /^player_trigger gateway_activate_trigger bind\(gateway_activate_volume\)$/m);
-    assert.match(text, /sleep_until\(gateway_activate_trigger\.is_triggered\(\) or enter_gateway\.reached\(\)\)[^\n]*\n +bundle_71a2d9c5\.activate_gateway\(\)\n +sleep_until\(enter_gateway\.reached\(\)\)/);
+    assert.match(text, /sleep_until\(gateway_activate_trigger\.is_triggered\(\) or enter_gateway\.reached\(\)[^\n]*\n +bundle_71a2d9c5\.activate_gateway\(\)\n +sleep_until\(enter_gateway\.reached\(\)/);
   });
 });
 

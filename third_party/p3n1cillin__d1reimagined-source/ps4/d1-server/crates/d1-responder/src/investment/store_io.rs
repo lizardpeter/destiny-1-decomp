@@ -156,6 +156,13 @@ pub fn commit(before: &Snapshot, after: &Snapshot, what: &str) -> anyhow::Result
         s.save_now(what)
     }).ok_or_else(|| anyhow::anyhow!("the player store is off"))??;
     if let Some(p) = &profile {
+        // No profile leaves while an item it may name is unsent ([`crate::player_store::Store::unsent_items`]).
+        for (soid, payload) in crate::player_store::unsent_items() {
+            let named = |c: &Change| matches!(c, Change::Item { soid: s, .. } | Change::Deleted(s) if *s == soid);
+            if !changes.iter().any(named) {
+                changes.insert(0, Change::Item { soid, payload });
+            }
+        }
         crate::vendor::note_profile_pushed(p.clone());
     }
     Ok(Committed { changes, profile })
@@ -165,6 +172,10 @@ pub fn commit(before: &Snapshot, after: &Snapshot, what: &str) -> anyhow::Result
 /// Off this thread: the caller is the connection that takes the push files, and the push waits (up to 120 s) for
 /// the one before it to be taken.
 pub fn delivered(c: &Committed) {
+    crate::player_store::items_sent(c.changes.iter().filter_map(|c| match c {
+        Change::Item { soid, payload } => Some((*soid, payload.as_slice())),
+        _ => None,
+    }));
     if c.profile.is_some() {
         crate::vendor::spawn_as_player(|| {
             if let Err(e) = crate::player_store::push_profile("investment delivered: reputation folded in") {

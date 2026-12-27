@@ -43,12 +43,26 @@ pf_po_enter_bubble.finish()`,
       name: "phase_archive_objective01",
       region: "archive",
       short: "kill the Fallen, open the door",
-      comment: `the Archive's interior. Two objectives in the capture's order: kill the Fallen (wait for the downstairs squads, the vault's anchors and the back squad; place the upper sniper without gating progress on it, our stand-in for a sniper the party may be unable to reach) and open the door (the open-door interaction, an object with an interactable bound to it). The vault door object (o_vault_door) changes in the capture when the door is opened: the script creates it and moves it to device position 1 once the open-door interaction has been used (stand-in, ours: the position is the sibling missions' value for a door that is open; what the original moves, and how far, is not in our data). The script clears the interaction's flag (disarm) once it has seen the use, so the Ghost's scan ends. The phase's two action points are not written.`,
+      comment: `the Archive's interior. Two objectives in the capture's order: kill the Fallen (wait for the downstairs squads, the vault's anchors and the back squad; place the upper sniper without gating progress on it, our stand-in for a sniper the party may be unable to reach) and open the door (the open-door interaction, an object with an interactable bound to it). The vault door object (o_vault_door) stands shut from the start and is moved to device position 1 once the open-door interaction has been used, as in two recordings of the original. The script clears the interaction's flag (disarm) once it has seen the use, so the Ghost's scan ends. The phase's two action points are not written.`,
       objectives: ["pf_po_kill_fallen", "pf_po_open_door"],
       instances: [[`${W}_interact`, "pf_ia_open_door"]],
       decls: [["object", "o_vault_door"]],
       encs: [AR],
-      body: `pf_po_kill_fallen.announce()
+      defs: `script sc_open_scan():
+    pf_ia_open_door._object.set_device_position(0.2)
+    sleep(2)
+    pf_ia_open_door._object.set_device_position(0.4)
+    sleep(1)
+    pf_ia_open_door._object.set_device_position(0.2)
+    sleep(1)
+    pf_ia_open_door._object.set_device_position(0.4)
+    sleep(1)
+    pf_ia_open_door._object.set_device_position(0.5)
+    sleep(1)
+    pf_ia_open_door._object.set_device_position(1)`,
+      body: `o_vault_door.create()  # stands shut until the interaction is used
+o_vault_door.set_device_position(0)
+pf_po_kill_fallen.announce()
 ${AR}.begin_fight()
 sleep_until(${AR}.cleared())
 pf_po_kill_fallen.finish()
@@ -56,8 +70,8 @@ pf_po_open_door.announce()
 pf_ia_open_door.arm()
 sleep_until(pf_ia_open_door.used())
 pf_ia_open_door.disarm()
-o_vault_door.create()
-o_vault_door.set_device_position(1)  # stand-in (ours): open, the sibling missions' value
+sc_open_scan.wake()
+o_vault_door.set_device_position(1)
 pf_po_open_door.finish()`,
     },
     {
@@ -68,10 +82,18 @@ pf_po_open_door.finish()`,
       objectives: ["pf_po_vault_core"],
       instances: [[`${W}_interact`, "pf_ia_vault_core"]],
       userImport: bound("phase_goto_vault"),
+      encs: [VA],
+      // Both recordings: 0.5 at the arm and at the use, 1 only as the terminal's defence completes.
+      defs: `script sc_core_scanned():
+    sleep_until(${VA}.defended())
+    pf_ia_vault_core._object.set_device_position(1)`,
       body: `pf_po_vault_core.announce()
 pf_ia_vault_core.arm()
+pf_ia_vault_core._object.set_device_position(0.5)  # it stands at 0.5 until it is used
 sleep_until(pf_ia_vault_core.used())
 pf_ia_vault_core.disarm()
+pf_ia_vault_core._object.set_device_position(0.5)  # ordered again at the use
+sc_core_scanned.wake()
 pf_po_vault_core.finish()`,
     },
     {
@@ -91,11 +113,13 @@ pf_po_vault_repair1.announce()
 pf_ia_vault_repair1.arm()
 sleep_until(pf_ia_vault_repair1.used())
 pf_ia_vault_repair1.disarm()
+pf_ia_vault_repair1.scan(0.1, 6)
 pf_po_vault_repair1.finish()
 pf_po_vault_repair2.announce()
 pf_ia_vault_repair2.arm()
 sleep_until(pf_ia_vault_repair2.used())
 pf_ia_vault_repair2.disarm()
+pf_ia_vault_repair2.scan(0.1, 6)
 pf_po_vault_repair2.finish()
 pf_po_kill.announce()
 ${VA}.begin_kill()
@@ -103,8 +127,10 @@ sleep_until(${VA}.kill_cleared())
 pf_po_kill.finish()
 pf_po_vault_terminal.announce()
 pf_ia_vault_terminal.arm()
+pf_ia_vault_terminal._object.set_device_position(0.5)  # it stands at 0.5 until it is used
 sleep_until(pf_ia_vault_terminal.used())
 pf_ia_vault_terminal.disarm()
+pf_ia_vault_terminal.scan_standing(0.5, 3)
 pf_po_vault_terminal.finish()`,
     },
     {
@@ -121,7 +147,9 @@ set_activity_complete()`,
   encounters: [
     {
       bundle: AR,
-      header: `The Archive's interior: the encounter of phase_archive_objective01, in the bundle ${AR} (slice set 0). The two downstairs squads and the shanks, the upper sniper, the vault's two anchors (one with a captain) and the back squad, with the archive and back volumes. Authored from the row names; the order is ours (the rows say neither). Not written: the candy objects (explosive), the 33 firing areas and their influencers, the squad groups (the rows list no children), the back volumes' use (pt_back_mc01, pt_back_mc02) and the bundle's AI objective.`,
+      // The sniper's task in both recordings; the back squad's in one, and its second (after "downstairs") in the other.
+      tasks: { sq_upper_sniper: "0x9FF81187", sq_back_mc: "0x5DD69983" },
+      header: `The Archive's interior: the encounter of phase_archive_objective01, in the bundle ${AR} (slice set 0). The two downstairs squads and the shanks, the upper sniper, the vault's two anchors (one with a captain) and the back squad, with the archive and back volumes. Authored from the row names; the order is ours (the rows say neither). Not written: the candy objects (explosive), the 33 firing areas and their influencers, the squad groups (the rows list no children), the back volumes' use (pt_back_mc01, pt_back_mc02) and the bundle's AI objective. The upper sniper and the back squad are placed with the task two recordings of the original show for them; both recordings show the back squad dead before the objective ends, so it is waited for, and one shows the sniper still alive, so it is not. Placing them this late in the order is ours.`,
       body(e) {
         e.bools.push("fight_done = false");
         e.trig("pt_archive01");
@@ -134,8 +162,8 @@ set_activity_complete()`,
 script sc_fight():
     sleep_until(pt_archive01.is_triggered())
     ${e.F(/^sq_downstairs/)}
-    ${e.P("sq_upper_sniper")}
-    ${e.F(/^sq_anchor_vault/, "sq_back_mc")}
+    ${e.P("sq_upper_sniper").replace("ours (name match)", "as recorded")}
+    ${e.F(/^sq_anchor_vault/, "sq_back_mc").replace("ours (name match)", "as recorded")}
     fight_done = true
 
 def cleared():

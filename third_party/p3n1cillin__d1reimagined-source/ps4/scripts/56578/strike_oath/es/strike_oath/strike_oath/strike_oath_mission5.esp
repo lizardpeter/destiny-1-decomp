@@ -26,6 +26,7 @@ def done(o):
     o.clear()
 
 script main():
+    enc_oath_silo.place_area_5()
     show(pobj_hubsilo)
     enc_oath_silo.begin_silo()
     sleep_until(enc_oath_silo.silo_cleared())

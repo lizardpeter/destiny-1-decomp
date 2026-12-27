@@ -100,7 +100,20 @@ fn target(s: &Snapshot, item: u64) -> Result<Target, Refusal> {
     let element = s.elements.get(&item).cloned().ok_or_else(|| Refusal::new(Status::NotFound, format!("instance {item:#x} has no element")))?;
     let def = item_def(content).ok_or_else(|| Refusal::new(Status::Invalid, format!("content {content} is not in the item table")))?;
     let grid = grid_of(def).ok_or_else(|| Refusal::new(Status::Invalid, format!("content {content} has no talent grid")))?;
+    if let Some(why) = foreign_subclass_grid(content, &element) {
+        return Err(Refusal::new(Status::Invalid, why));
+    }
     Ok(Target { element, def, grid })
+}
+
+/// Why no node may be picked: a subclass element whose talent grid is not its subclass's. The client
+/// reads the element's grid, so another grid's exclusive sets leave two nodes of one set active and
+/// crash the game. Subclasses only; the sign-on repair gives them their own.
+pub(crate) fn foreign_subclass_grid(content: u16, element: &[u8]) -> Option<String> {
+    let def = item_def(content).filter(|d| d.bucket == SUBCLASS_BUCKET)?;
+    let want = crate::content::grid_index(grid_of(def)?.hash)?;
+    let has = el::u16_at(element.get(..el::BYTES)?, el::GRID);
+    (has != 0xFFFF && has != want).then(|| format!("subclass content {content} has talent grid {has}, not {want}: no node changed"))
 }
 
 /// 801: activate `node`.
@@ -515,9 +528,27 @@ mod tests {
             .min()
             .expect("a subclass with a level-0 node");
         let mut s = snapshot();
-        with_instance(&mut s, index, 0x401, vec![0; el::BYTES]);
+        let mut element = vec![0; el::BYTES];
+        let grid = crate::content::grid_index(item_def(index).and_then(grid_of).unwrap().hash).unwrap();
+        element[el::GRID..el::GRID + 2].copy_from_slice(&grid.to_le_bytes());
+        with_instance(&mut s, index, 0x401, element);
         s.log.clear();
         activate_with(&mut s, 0x401, node as i8, &Entries(Default::default())).unwrap();
         assert_eq!(s.log, vec![super::super::snapshot::Touch::Item(0x401)], "nothing charged");
+    }
+
+    /// Titan Defender (711, grid 133) carrying Striker's grid 132: no 801 or 802 changes it.
+    #[test]
+    fn a_subclass_with_another_subclass_grid_takes_no_node() {
+        let mut s = snapshot();
+        let mut element = vec![0; el::BYTES];
+        element[el::GRID..el::GRID + 2].copy_from_slice(&132u16.to_le_bytes());
+        with_instance(&mut s, 711, 0x401, element);
+        let before = s.clone();
+        for r in [activate_with(&mut s, 0x401, 0, &Entries(Default::default())), change_step(&mut s, 0x401, 0)] {
+            let r = r.unwrap_err();
+            assert!(r.why.contains("talent grid 132"), "{}", r.why);
+        }
+        assert_eq!(s, before);
     }
 }

@@ -7,17 +7,23 @@
 # notes have them: pf_gen_obj_find_guardian (done a second after the party reaches the fallen
 # Guardian, pt_guardian_down) and pf_objective_button_false (the button does nothing; the phase
 # ends seven seconds after the press: a second, then the music's switch, then six more; the
-# reference's audio sequences are not written). The encounter bundle bundle_43f9e8c0 wakes on
-# entering slice 25 (capture); its helipad squads (sq_hp_*) are placed as the first objective
-# starts (ours: the reference does not script them). The nav point ap_find_guardian is not
-# written: the objective's own is.
+# reference's audio sequences are not written). The great gate and its three rune locks stand shut
+# from the start of the phase; as it ends the locks are deleted and the gate is ordered open,
+# right before the film. One run of the live capture shows the gate opening after the film (1.4 s
+# after a report of its first lock): that run is film, then gate; ours is gate, then film, because
+# the film moves the party to a slice set without the gate's bundle, and the client then ignores
+# orders to what it already has. The encounter bundle bundle_43f9e8c0 wakes on entering slice 25
+# (capture); its helipad squads (sq_hp_*) are placed as the first objective starts (ours: the
+# reference does not script them).
 
 act_moon_m1_launchtubes_objective pf_gen_obj_find_guardian
+nav_point ap_find_guardian
 act_moon_m1_launchtubes_objective_nav pf_objective_button_false
 act_moon_m1_launchtubes_interact pf_placement_button_false
 encounter_handle bundle_43f9e8c0
 trigger_volume tv_guardian_down
 player_trigger pt_guardian_down bind(tv_guardian_down)
+encounter_handle bundle_d66ce681  # recorded sequences
 
 script init(): pass
 
@@ -28,16 +34,30 @@ def user_import():
 
 script main():
     pf_gen_obj_find_guardian.announce()
+    pf_gen_obj_find_guardian._player_objective.nav_point_activate(ap_find_guardian)  # waypoint: the live capture's
     bundle_43f9e8c0.open_doors()  # stand-in (ours): opened when the area's objective starts
     bundle_43f9e8c0.begin_helipad()
+    bundle_43f9e8c0.shut_gate()
     pt_guardian_down.reset()
     sleep_until(pt_guardian_down.is_triggered())
     sleep(1)
+    pf_gen_obj_find_guardian._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_gen_obj_find_guardian.finish()
     pf_objective_button_false.announce()
     pf_placement_button_false.arm()
     sleep_until_timeout(pf_placement_button_false.used(), 180)  # stand-in, ours: an unreported use never stops the mission
     pf_placement_button_false.disarm()
     sleep(1)
-    sleep(6)
+    sleep(3)
+    pf_placement_button_false._object.set_device_position(1)  # the recording has no part position for this one
+    sleep(3)
     pf_objective_button_false.finish()
+    bundle_43f9e8c0.unlock_gate()
+    sleep(1)  # ours: the orders go out while the client still holds the gate's bundle, before the film
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_gen_obj_find_guardian.seq_is_up())
+    bundle_d66ce681.seq_d_o2_s08.cue_start()
+# end of recorded sequences

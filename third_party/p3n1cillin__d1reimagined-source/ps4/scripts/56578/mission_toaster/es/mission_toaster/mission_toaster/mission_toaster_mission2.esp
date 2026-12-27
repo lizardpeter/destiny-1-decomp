@@ -14,7 +14,10 @@
 
 mission_toaster_goto_nav goto_volume_hold
 mission_toaster_objective kill_ai
+nav_point kill_ai_point
 encounter_handle bundle_438dbb7b
+encounter_handle bundle_02a9932b
+encounter_handle bundle_14ea3af7
 
 script init(): pass
 
@@ -22,9 +25,14 @@ script complete(): pass
 
 script main():
     goto_volume_hold.announce()
+    bundle_02a9932b.rest_deck_door()  # ours: at 0 before it is raised; the run shows it at 0 before
+    bundle_02a9932b.open_hold()  # one run of the live capture creates these four at 1 as this objective changes
     sleep_until(goto_volume_hold.reached())
     goto_volume_hold.finish()
     kill_ai.announce()
+    kill_ai._player_objective.nav_point_activate(kill_ai_point)  # waypoint: by analogy (ours)
     bundle_438dbb7b.begin_hold()
-    sleep_until(bundle_438dbb7b.hold_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_438dbb7b.hold_cleared() or bundle_14ea3af7.passed())
+    kill_ai._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     kill_ai.finish()

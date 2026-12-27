@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_shat_com01\patrol_shat_com01_vip.esu
+#
+# "Kill the target" (rows <name>._player_objective and ._nav_point; the target is a row of a private area, see
+# patrol_shat_com01_vip_target.esu). Incidents by name hash: one of the four the original hosts said for a VIP mission taken (capture:
+# two of them); done, bounty_complete and the one recorded for it. 50 Vanguard reputation as since the update of April 2016 (Game
+# Informer, 3 April 2016). Ours: the target is there from when the mission is taken, 50 Glimmer and 250 XP. It is dead when
+# the client reports its squad down while its area stays loaded, with a kill of the fireteam's within 2 seconds. A target
+# whose area streamed out stays pending and comes back when a member is near again.
+
+player_objective _player_objective
+nav_point _nav_point
+bool dropped = false
+
+def drop():
+    dropped = true
+
+def run(target):
+    int kills = enemy_kills()
+    int calm = 100  # tenths of a second since the fireteam's last kill
+    int down = 0  # and since its squad was reported down
+    bool shot = false  # a kill of the fireteam's within 2 seconds of that
+    bool dead = false
+    dropped = false
+    announce_incident(0x00470974 + random_range(0, 3))
+    _player_objective.set_patrol(1)
+    _player_objective.nav_point_activate(_nav_point)
+    _player_objective.set_incoming()
+    target.place()
+    sleep(2)
+    _player_objective.set_active()
+    while not dead and not dropped:
+        sleep(0.1)
+        calm = calm + 1
+        if enemy_kills() != kills:
+            kills = enemy_kills()
+            calm = 0
+        down = down + 1
+        if target.is_away():  # its area streamed out: pending until a member is near again
+            sleep_until(not target.is_away() or dropped)
+            if not dropped:
+                target.place()
+            down = 0
+        if not target.is_down():
+            down = 0
+        if down == 0:
+            shot = false
+        elif calm < 20:
+            shot = true
+        if shot and down > 10:  # down for a second with its area still loaded: it did not stream out
+            dead = true
+        elif down > 20:
+            target.place()
+            down = 0
+    if dropped:
+        target.remove()
+    else:
+        pay_patrol_mission(50, 50, 250, 0x994ceb7e)
+        _player_objective.show_complete()
+        sleep(5)  # as long as the game keeps it on the screen
+    _player_objective.clear()

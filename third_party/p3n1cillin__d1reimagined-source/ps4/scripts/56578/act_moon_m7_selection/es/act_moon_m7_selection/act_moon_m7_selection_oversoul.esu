@@ -11,6 +11,13 @@ squad sq_oversoul
 
 def place_oversoul():
     sq_oversoul.place()
+    sq_oversoul.activate_temperament("temper_combat_no_attack")
+
+def wake():
+    sq_oversoul.deactivate_temperament("temper_combat_no_attack")
+
+def go_berserk():
+    sq_oversoul.activate_temperament("temper_crystal_turret_berserk")
 
 def oversoul_dead():
-    return sq_oversoul.alive_count() == 0
+    return sq_oversoul.was_reported_alive() and sq_oversoul.alive_count() == 0

@@ -52,8 +52,17 @@ act_venus_m01_engineering_mission3 phase_entrance_goto
 act_venus_m01_engineering_mission4 phase_entrance_vex_conflux
 act_venus_m01_engineering_mission5 phase_entrance_resist_vex
 act_venus_m01_engineering_mission6 phase_engineering_outro
+encounter_handle bundle_529d4bdc  # recorded sequences
 
 @startup()
 script ss_act_venus_m01_engineering():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    sleep(0.4)
+    bundle_529d4bdc.venus_m01_intro_music.cue_start()
+# end of recorded sequences

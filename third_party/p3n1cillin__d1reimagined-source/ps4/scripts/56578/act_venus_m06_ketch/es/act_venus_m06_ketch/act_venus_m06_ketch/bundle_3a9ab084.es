@@ -48,7 +48,6 @@ act_venus_m06_ketch_squadwait cw_0
 act_venus_m06_ketch_squadwait cw_1
 act_venus_m06_ketch_squadwait cw_2
 act_venus_m06_ketch_squadwait cw_3
-act_venus_m06_ketch_squadwait cw_4
 act_venus_m06_ketch_squadwait cw_5
 act_venus_m06_ketch_squadwait cw_6
 act_venus_m06_ketch_squadwait cw_7
@@ -58,12 +57,12 @@ act_venus_m06_ketch_squadwait cw_10
 act_venus_m06_ketch_squadwait cw_11
 act_venus_m06_ketch_squadwait cw_12
 act_venus_m06_ketch_squadwait cw_13
-act_venus_m06_ketch_squadwait cw_14
 act_venus_m06_ketch_squadwait cw_15
 act_venus_m06_ketch_squadwait cw_16
 act_venus_m06_ketch_squadwait cw_17
 act_venus_m06_ketch_squadwait cw_18
 act_venus_m06_ketch_squadwait cw_19
+static_array<object, 15> candy_dynamic_objects
 
 def arm_squad(sq):
     sq.set_objective(obj_fallen_dock_m06)
@@ -78,8 +77,6 @@ def carry_mark(sq):
         cw_2.mark()
     if sq == sq_dock_sniper01:
         cw_3.mark()
-    if sq == sq_dock03:
-        cw_4.mark()
     if sq == sq_dock04:
         cw_5.mark()
     if sq == sq_dock_anchor:
@@ -98,8 +95,6 @@ def carry_mark(sq):
         cw_12.mark()
     if sq == sq_bay01:
         cw_13.mark()
-    if sq == sq_bay02:
-        cw_14.mark()
     if sq == sq_bay_captain:
         cw_15.mark()
     if sq == sq_bay_vandals:
@@ -121,8 +116,6 @@ def squad_gone(sq):
         return cw_2.gone(sq_dock02, "sq_dock02", false, "")
     if sq == sq_dock_sniper01:
         return cw_3.gone(sq_dock_sniper01, "sq_dock_sniper01", false, "")
-    if sq == sq_dock03:
-        return cw_4.gone(sq_dock03, "sq_dock03", false, "")
     if sq == sq_dock04:
         return cw_5.gone(sq_dock04, "sq_dock04", false, "")
     if sq == sq_dock_anchor:
@@ -141,8 +134,6 @@ def squad_gone(sq):
         return cw_12.gone(sq_bridge_sniper02, "sq_bridge_sniper02", false, "")
     if sq == sq_bay01:
         return cw_13.gone(sq_bay01, "sq_bay01", false, "")
-    if sq == sq_bay02:
-        return cw_14.gone(sq_bay02, "sq_bay02", false, "")
     if sq == sq_bay_captain:
         return cw_15.gone(sq_bay_captain, "sq_bay_captain", false, "")
     if sq == sq_bay_vandals:
@@ -165,7 +156,6 @@ script carry_clock():
         held = cw_1.observe(sq_dock01, "sq_dock01", false, "") or held
         held = cw_2.observe(sq_dock02, "sq_dock02", false, "") or held
         held = cw_3.observe(sq_dock_sniper01, "sq_dock_sniper01", false, "") or held
-        held = cw_4.observe(sq_dock03, "sq_dock03", false, "") or held
         held = cw_5.observe(sq_dock04, "sq_dock04", false, "") or held
         held = cw_6.observe(sq_dock_anchor, "sq_dock_anchor", false, "") or held
         held = cw_7.observe(sq_dock_sniper02, "sq_dock_sniper02", false, "") or held
@@ -175,7 +165,6 @@ script carry_clock():
         held = cw_11.observe(sq_bridge_sniper01, "sq_bridge_sniper01", false, "") or held
         held = cw_12.observe(sq_bridge_sniper02, "sq_bridge_sniper02", false, "") or held
         held = cw_13.observe(sq_bay01, "sq_bay01", false, "") or held
-        held = cw_14.observe(sq_bay02, "sq_bay02", false, "") or held
         held = cw_15.observe(sq_bay_captain, "sq_bay_captain", false, "") or held
         held = cw_16.observe(sq_bay_vandals, "sq_bay_vandals", false, "") or held
         held = cw_17.observe(sq_bay_sniper01, "sq_bay_sniper01", false, "") or held
@@ -185,6 +174,127 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_venus_m06_ketch: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending():
+            if idle_after([sq_den_entrance, sq_dock01, sq_dock02, sq_dock_sniper01, sq_dock04, sq_dock_anchor, sq_dock_sniper02, sq_bridge01, sq_bridge02, sq_bridge03, sq_bridge_sniper01, sq_bridge_sniper02, sq_bay01, sq_bay_captain, sq_bay_vandals, sq_bay_sniper01, sq_bay_sniper02], []) > 0:
+                cw_0.give_up("sq_den_entrance", sq_den_entrance, false)
+                cw_1.give_up("sq_dock01", sq_dock01, false)
+                cw_2.give_up("sq_dock02", sq_dock02, false)
+                cw_3.give_up("sq_dock_sniper01", sq_dock_sniper01, true)
+                cw_5.give_up("sq_dock04", sq_dock04, true)
+                cw_6.give_up("sq_dock_anchor", sq_dock_anchor, false)
+                cw_7.give_up("sq_dock_sniper02", sq_dock_sniper02, true)
+                cw_8.give_up("sq_bridge01", sq_bridge01, true)
+                cw_9.give_up("sq_bridge02", sq_bridge02, false)
+                cw_10.give_up("sq_bridge03", sq_bridge03, false)
+                cw_11.give_up("sq_bridge_sniper01", sq_bridge_sniper01, true)
+                cw_12.give_up("sq_bridge_sniper02", sq_bridge_sniper02, true)
+                cw_13.give_up("sq_bay01", sq_bay01, true)
+                cw_15.give_up("sq_bay_captain", sq_bay_captain, true)
+                cw_16.give_up("sq_bay_vandals", sq_bay_vandals, true)
+                cw_17.give_up("sq_bay_sniper01", sq_bay_sniper01, true)
+                cw_18.give_up("sq_bay_sniper02", sq_bay_sniper02, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_dock_sniper01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_dock04:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_dock_sniper02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bridge01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bridge_sniper01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bridge_sniper02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bay01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bay_captain:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bay_vandals:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bay_sniper01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_bay_sniper02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_den_entrance:
+        return cw_0.still_for()
+    if sq == sq_dock01:
+        return cw_1.still_for()
+    if sq == sq_dock02:
+        return cw_2.still_for()
+    if sq == sq_dock_sniper01:
+        return cw_3.still_for()
+    if sq == sq_dock04:
+        return cw_5.still_for()
+    if sq == sq_dock_anchor:
+        return cw_6.still_for()
+    if sq == sq_dock_sniper02:
+        return cw_7.still_for()
+    if sq == sq_bridge01:
+        return cw_8.still_for()
+    if sq == sq_bridge02:
+        return cw_9.still_for()
+    if sq == sq_bridge03:
+        return cw_10.still_for()
+    if sq == sq_bridge_sniper01:
+        return cw_11.still_for()
+    if sq == sq_bridge_sniper02:
+        return cw_12.still_for()
+    if sq == sq_bay01:
+        return cw_13.still_for()
+    if sq == sq_bay_captain:
+        return cw_15.still_for()
+    if sq == sq_bay_vandals:
+        return cw_16.still_for()
+    if sq == sq_bay_sniper01:
+        return cw_17.still_for()
+    if sq == sq_bay_sniper02:
+        return cw_18.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -248,18 +358,18 @@ script sc_fight():
     fight([sq_dock01, sq_dock02, sq_dock_sniper01], [])
     pt_dock02.reset()
     sleep_until(pt_dock02.is_triggered())
-    place_squads([sq_dock03, sq_dock04, sq_dock_sniper02], [])
+    place_squads([sq_dock04, sq_dock_sniper02], [])
     arm_squad(sq_dock_anchor)
     sq_dock_anchor.set_task("0x367DA784")  # ours (name match)
     carry_mark(sq_dock_anchor)
     sq_dock_anchor.place()
-    sleep_until(squads_dead([sq_dock03, sq_dock04, sq_dock_anchor, sq_dock_sniper02], []))
+    sleep_until(squads_dead([sq_dock04, sq_dock_anchor, sq_dock_sniper02], []))
     pt_dock03.reset()
     sleep_until(pt_dock03.is_triggered())
     fight([sq_bridge01, sq_bridge02, sq_bridge03, sq_bridge_sniper01, sq_bridge_sniper02], [])
     pt_bay01.reset()
     sleep_until(pt_bay01.is_triggered())
-    fight([sq_bay01, sq_bay02, sq_bay_captain, sq_bay_vandals, sq_bay_sniper01, sq_bay_sniper02], [])
+    fight([sq_bay01, sq_bay_captain, sq_bay_vandals, sq_bay_sniper01, sq_bay_sniper02], [])
     pt_skiff.reset()
     sleep_until(pt_skiff.is_triggered())
     fight([sq_skiff], [])
@@ -267,3 +377,29 @@ script sc_fight():
 
 def cleared():
     return fight_done
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_den_entrance.area_passed()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    candy_dynamic_objects[0].create()
+    candy_dynamic_objects[10].create()
+    candy_dynamic_objects[11].create()
+    candy_dynamic_objects[12].create()
+    candy_dynamic_objects[13].create()
+    candy_dynamic_objects[14].create()
+    candy_dynamic_objects[1].create()
+    candy_dynamic_objects[2].create()
+    candy_dynamic_objects[3].create()
+    candy_dynamic_objects[4].create()
+    candy_dynamic_objects[5].create()
+    candy_dynamic_objects[6].create()
+    candy_dynamic_objects[7].create()
+    candy_dynamic_objects[8].create()
+    candy_dynamic_objects[9].create()
+
+@startup()
+script sc_area():
+    make_area()

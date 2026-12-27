@@ -10,8 +10,10 @@
 # used.
 
 strike_starfish_objective obj_s1_phase04_m1
+nav_point ap_eliminate_fallen01
 object o_cosmo_strike01_door01
 encounter_handle enc_blast_starfish
+encounter_handle enc_ship_starfish
 trigger_volume tv_d9_ship_entry
 player_trigger pt_d9_ship_entry bind(tv_d9_ship_entry)
 
@@ -20,11 +22,15 @@ script init(): pass
 script complete(): pass
 
 script main():
+    enc_blast_starfish.place_area_5()
     o_cosmo_strike01_door01.create()
     obj_s1_phase04_m1.announce()
+    obj_s1_phase04_m1._player_objective.nav_point_activate(ap_eliminate_fallen01)  # waypoint: by analogy (ours)
     enc_blast_starfish.begin_blast()
     sleep_until(enc_blast_starfish.blast_cleared())
     o_cosmo_strike01_door01.delete_object()
+    obj_s1_phase04_m1._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     obj_s1_phase04_m1.finish()
     pt_d9_ship_entry.reset()
-    sleep_until(pt_d9_ship_entry.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_d9_ship_entry.is_triggered() or enc_ship_starfish.entered())

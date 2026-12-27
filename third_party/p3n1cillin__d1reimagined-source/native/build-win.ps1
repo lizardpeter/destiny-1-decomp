@@ -13,7 +13,7 @@ param([string]$Mingw = '', [string]$Names = '', [string]$VulkanInclude = $env:VU
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 if ($Mingw) { $env:PATH = "$Mingw;$env:PATH" }   # else gcc is taken from PATH (MinGW-w64 x86_64)
-$srcs = 'loader','detour','d1guard','settings','d1mouse','d1tele','d1prompts','d1rate','d1interp','hle_kernel','hle_system','hle_av','hle_gpu','drawq','fsr','ui','input','gpu_capture','vk','draw','render','gcn','gcn_tile','gcn_translate','spirv','win32','win_net','hle_net','shadnet' | ForEach-Object { "src/$_.c" }
+$srcs = 'loader','detour','d1guard','d1ammo','settings','d1mouse','d1tele','d1prompts','d1rate','d1interp','hle_kernel','hle_system','hle_av','hle_gpu','drawq','fsr','ui','input','gpu_capture','vk','draw','render','gcn','gcn_tile','gcn_translate','spirv','win32','win_net','hle_net','shadnet','d1mods','d1discord' | ForEach-Object { "src/$_.c" }
 $hleSrcs = $srcs | Where-Object { $_ -notmatch 'win32|win_net' }   # the files with HLE( ) functions
 New-Item -ItemType Directory -Force build | Out-Null
 $gen = @('-I', 'gen_hle.py', 'build') + $hleSrcs
@@ -21,7 +21,7 @@ if ($Names) { $gen += @('--names', $Names) }
 python @gen
 if ($LASTEXITCODE) { throw 'gen_hle.py failed' }
 $cflags = '-O3','-g','-std=gnu11','-Wall','-Wextra','-Wno-unused-parameter','-Wno-format','-Wno-attributes','-Wno-missing-field-initializers',
-          '-Wno-format-truncation','-mstackrealign','-fno-omit-frame-pointer','-D_FILE_OFFSET_BITS=64','-Ibuild','-Isrc','-Isrc/win32','-include','d1_win.h'
+          '-Wno-format-truncation','-mstackrealign','-fno-omit-frame-pointer','-D_FILE_OFFSET_BITS=64','-Ibuild','-Isrc','-I../mods/runtime','-Isrc/win32','-include','d1_win.h'
 if ($VulkanInclude) { $cflags += "-I$VulkanInclude" }
 # -flto and the profile flags go to every compile and to the link. hle_table.c takes neither: it declares
 # the HLE functions loosely (only their addresses are taken).
@@ -54,6 +54,15 @@ $objs = @('build/obj/stub.o', 'build/obj/hle_table.o')
 foreach ($c in $srcs + 'build/nid_names.c') {
     $o = 'build/obj/' + [IO.Path]::GetFileNameWithoutExtension($c) + '.o'
     & gcc @cflags @opt -c -o $o $c
+    if ($LASTEXITCODE) { throw "gcc failed on $c" }
+    $objs += $o
+}
+# the mod runtime (../mods/runtime) with its JavaScript engine, on its own flags
+$qjs = '../mods/runtime/third_party/quickjs-ng'
+foreach ($c in '../mods/runtime/d1mod.c', '../mods/runtime/d1mod_os.c', "$qjs/quickjs-amalgam.c") {
+    $o = 'build/obj/' + [IO.Path]::GetFileNameWithoutExtension($c) + '.o'
+    $how = if ($c -like '*quickjs*') { '-std=gnu11', '-w', '-D_GNU_SOURCE' } else { '-std=c11', '-Wall', "-I$qjs" }
+    & gcc -O2 -g @how @opt -c -o $o $c
     if ($LASTEXITCODE) { throw "gcc failed on $c" }
     $objs += $o
 }

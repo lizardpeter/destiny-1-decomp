@@ -23,6 +23,7 @@ script complete():
 script main():
     pf_obj_defeat_gatekeeper.announce()
     bundle_14d44d70.place_boss()
+    bundle_14d44d70.open_gateway()  # one run of the live capture shows it right after a portal anchor squad appears
     sleep_until(bundle_14d44d70.echo_dead())
     pf_obj_defeat_gatekeeper.finish()
     sleep(3)  # open value: ours

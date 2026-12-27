@@ -184,7 +184,7 @@ const FANG = {
 **The phase order is \`capture\` for the middle two phases; the first and the last are inferred.** The type-60 rows are the graveyard phase (placed first, inferred: it has no objective and ends at once), the breach phase, the highway phase and the end phase (placed last, inferred).
 
 **The squads are the ones one run of the live capture shows change on the mission host; which objective each belongs to is ours.** The landing squad of \`0xbf1d6e1a\` (slice 24); the skiffs and the intro A, drop A, bounce, drop B and drop C prefabs' squads of \`0xbd3354e6\` (slice 112). The kill-captain objective counts the squads up to the bounce drop and the final wave the drop B and C squads (ours; the captain's own squad is never shown to change). The final wave is announced only in that run and is scripted as announced and then done (ours; whether it went active is open). The breach trigger \`pt_bubble\` of the shared bundle \`0x4e11ec55\` (served on the entry to 24) has no volume row of its own there and is not written (open).`,
-  names: "The phase bundle is the world's own name; no name was found for the two encounter bundles, so each is a file named for its group id. The shared breach bundle (`0x4e11ec55`) and the other slice bundles are not written.",
+  names: "The phase bundle is the world's own name; no name was found for the two encounter bundles, so each is a file named for its group id. Of the shared breach bundle (`0x4e11ec55`) only the barrier control and its lights are written; the other slice bundles are not.",
   bundles: [
     ["`quest_infidel`", "`0xa1506a45`", "the phase rows (type 60), their objectives and triggers (46 rows)"],
     ["`bundle_bf1d6e1a`", "`0xbf1d6e1a`", "slice 24: the landing squad and the bridge and corridor squads (49 rows)"],
@@ -206,7 +206,7 @@ const FANG = {
   notWritten: [
     "The dialogue and music sequences, the graveyard exit, traps, escape and highway-enter volumes, the objectives' own incoming and completion lines beyond waiting on them.",
     "The landing bundle's bridge, corridor, sniper and rear-landing squads, main squad and objective; the highway bundle's other intro squads, captain squad, dreg squads, skiff pilots' paths and placement trigger, the prefabs' objectives, monitors and volumes and the kill volumes.",
-    "The shared breach bundle (`0x4e11ec55`: the breach control and gating lights, the Fallen squad, `pt_bubble` and the kill volumes).",
+    "The rest of the shared breach bundle (`0x4e11ec55`: the Fallen squad, `pt_bubble` and the kill volumes); its breach control and gating lights are opened (below).",
     "The squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,
   ],
@@ -246,7 +246,7 @@ const WOLVES = {
   openList: "Open: the slice each objective is first served in outside slice 128; what the spear captain's squad is; the conditions of every trigger; the squads no run of the capture shows change; the cinematics.",
   notWritten: [
     "The dialogue and music sequences, the objectives' own incoming and completion lines beyond waiting on them, the headlands and warp ruins volumes.",
-    "The bridge bundle's dreg squads and captain squad, the finale objective, the six vex security prefabs (destruct objects, sounds, hop-ons and filters), the damage hop-on, the two filters, the main trigger and volume and the kill volumes.",
+    "The bridge bundle's dreg squads and captain squad, the finale objective, the hop-ons and filters of the six vex security prefabs (the Oracles; their objects and sounds are written, one at a time in one recording's order and nothing waits on them), the damage hop-on, the two filters, the main trigger and volume and the kill volumes.",
     "The Oracle navigation points and the fallback monitor and volume of the bridge phase.",
     "The squad groups (the rows list no children).",
     COMMON_NOT_WRITTEN,

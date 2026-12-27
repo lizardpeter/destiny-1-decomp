@@ -1,0 +1,88 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_mars\ambient_mars_group_1_harvester_2_3.esu
+#
+# One ambient squad group (rows <group>._squad, ._objective, ._trigger_volume, ._player_monitor).
+# Its transport brings it (._dropship_squad, its pilot, ._dropship_entry_path,
+# ._dropship_exit_path); which one it is and the markers of its ways are the content's, the
+# seconds and the longest waits (40 s for a flight, 12 s for the drop) are ours: open values.
+# Generated (tools/script-host/tools/story-gen/ambient.mjs). Row: the names, groups and squad
+# counts. Inferred from the row names: a group's squads take its objective and its monitor opens
+# it. Ours: place on a player or after 20 s, and again once the whole group has been dead 120 s (a
+# group with a monitor row: and no player is in its volume). Open: both numbers. Not Bungie's
+# script.
+
+static_array<squad, 1> _squad
+objective _objective
+trigger_volume _trigger_volume
+player_monitor _player_monitor bind(_trigger_volume)
+squad_member _dropship_squad__pilot
+control_point_set _dropship_entry_path
+control_point_set _dropship_exit_path
+bool away = false  # it made room for a public event
+
+def arm():
+    for sq in _squad:
+        sq.set_objective(_objective)
+
+def reached():
+    return _player_monitor.test_any_inside()
+
+command_script cs_ship_comes():
+    snap_to(_dropship_entry_path, 0)
+    ability("dropship", "enter_45")
+    move_to(_dropship_entry_path, 1, false)
+    move_to(_dropship_entry_path, 2, true)
+
+command_script cs_ship_goes():
+    move_to(_dropship_exit_path, 0, false)
+    move_to(_dropship_exit_path, 1, false)
+    move_to(_dropship_exit_path, 2, false)
+    move_to(_dropship_exit_path, 3, false)
+    ability("dropship", "exit_25")
+
+def ship_is_flying():
+    return _dropship_squad__pilot.get_command_script_state() == e_command_script_state.executing
+
+# The ship flies in, lets the squads out all at once and flies off.
+def start():
+    away = false
+    _dropship_squad__pilot.place()
+    _dropship_squad__pilot.execute(cs_ship_comes())
+    sleep(2)
+    sleep_until_timeout(not ship_is_flying(), 40)
+    if away:  # a public event came in between
+        _dropship_squad__pilot.remove()
+        return
+    for sq in _squad:
+        _dropship_squad__pilot.drop_squad(sq)
+    sleep(2)
+    sleep_until_timeout(not _dropship_squad__pilot.is_dropping(), 12)
+    sleep(2)
+    _dropship_squad__pilot.execute(cs_ship_goes())
+    sleep(2)
+    sleep_until_timeout(not ship_is_flying(), 40)
+    _dropship_squad__pilot.remove()
+
+def size():
+    return 1
+
+def leaves():
+    away = true
+    for sq in _squad:
+        sq.activate_temperament("temper_despawn")
+
+def is_gone():
+    if away:
+        for sq in _squad:
+            sq.remove()
+            sq.deactivate_temperament("temper_despawn")
+
+def back():
+    if away:
+        return not reached()
+    for sq in _squad:
+        if not sq.held_down(120):
+            return false
+    return not reached()

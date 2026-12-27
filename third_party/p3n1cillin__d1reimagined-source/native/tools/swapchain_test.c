@@ -2,6 +2,7 @@
 // Exercise the production acquire and swapchain lifecycle without a window.
 #include "../src/vk.c"
 #include <assert.h>
+#include <dirent.h>
 #include <stdio.h>
 
 static int locked, fail_create, fail_sem, calls, created, retired;
@@ -11,6 +12,8 @@ static uint64_t flags;
 static int handles[8], semaphore;
 
 D1Settings g_set;
+static u64 pages_gen = 1;
+u64 d1_gpu_pages_gen(void) { return pages_gen; }
 void d1_log(const char* fmt, ...) {}
 void d1_draw_lock(void) { assert(!locked); locked = 1; }
 void d1_draw_unlock(void) { assert(locked); locked = 0; }
@@ -66,7 +69,74 @@ static void check(VkResult first, VkResult second, int attempts) {
     assert(r == results[calls - 1]);
     assert(idx == (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR ? 1 : UINT32_MAX));
 }
+// D1_DIRECT_VSHARP: an address only for a range wholly inside one shared import, and only while the maps are unchanged
+static void direct_address(void) {
+    u64 dev = 0;
+    vk.imp[0] = (struct Import){.va = 0x10000, .len = 0x8000, .dev = 0x900000};
+    vk.nimp = 1;
+    vk.imp_gen = pages_gen;
+    assert(!d1_vk_guest_dev(0x10100, 0x100, &dev) && dev == 0x900100);
+    assert(!d1_vk_guest_dev(0x17f00, 0x100, &dev) && d1_vk_guest_dev(0x17f00, 0x101, &dev));  // past the end
+    assert(d1_vk_guest_dev(0xfff0, 0x20, &dev) && d1_vk_guest_dev(0x18000, 4, &dev) && d1_vk_guest_dev(0x10000, ~0ull, &dev));
+    pages_gen++;  // unmapped or remapped since
+    assert(d1_vk_guest_dev(0x10100, 0x100, &dev));
+    vk.imp_gen = pages_gen;
+    vk.imp[0].mirror = 1;
+    assert(d1_vk_guest_dev(0x10100, 0x100, &dev));
+    vk.imp[0].mirror = 0;
+    geo.on = 1;
+    assert(d1_vk_guest_dev(0x10100, 0x100, &dev));
+    geo.on = 0;
+    vk.nimp = 0;
+}
+
+// the F12 screenshot: RGB pixels, one file per press under its own name, nothing left when the write fails
+const char* g_userdir;
+static int save_fails;
+const char* d1_input_picture_ext(void) { return "png"; }
+int d1_input_save_picture(const char* path, void* rgb, int w, int h) {
+    assert(w == 2 && h == 1 && !memcmp(rgb, (u8[]){3, 2, 1, 7, 6, 5}, 6) && strstr(path, ".png.tmp"));
+    FILE* o = fopen(path, "wb");
+    assert(o && !fclose(o));
+    return save_fails ? -1 : 0;
+}
+static void screenshot(void) {
+    char dir[] = "/tmp/d1shot-XXXXXX", sub[64], path[400];
+    assert(mkdtemp(dir));
+    g_userdir = dir;
+    for (int i = 0; i < 3; i++) {
+        d1_shot_request();
+        assert(atomic_load(&g_shot_key) == SHOT_ASKED);
+        atomic_store(&g_shot_key, SHOT_BUSY);
+        d1_shot_request();  // ignored while one is being saved
+        assert(atomic_load(&g_shot_key) == SHOT_BUSY);
+        ShotCopy* s = malloc(sizeof *s + 8);
+        *s = (ShotCopy){2, 1, 1};
+        memcpy(s->px, (u8[]){1, 2, 3, 255, 5, 6, 7, 255}, 8);  // BGRA
+        save_fails = i == 2;
+        shot_write(s);
+        assert(atomic_load(&g_shot_key) == SHOT_IDLE);
+    }
+    snprintf(sub, sizeof sub, "%s/screenshots", dir);
+    DIR* d = opendir(sub);
+    assert(d);
+    int files = 0;
+    for (struct dirent* e; (e = readdir(d));) {
+        if (e->d_name[0] == '.') continue;
+        assert(!strstr(e->d_name, ".tmp") && strstr(e->d_name, ".png"));
+        snprintf(path, sizeof path, "%s/%s", sub, e->d_name);
+        unlink(path);
+        files++;
+    }
+    closedir(d);
+    assert(files == 2);
+    rmdir(sub);
+    rmdir(dir);
+}
+
 int main(void) {
+    screenshot();
+    direct_address();
     // which functions may be asked of vkGetDeviceProcAddr (a layer can answer for the others wrongly)
     assert(!device_level("vkGetPhysicalDeviceSurfaceSupportKHR") && !device_level("vkGetPhysicalDeviceFormatProperties"));
     assert(!device_level("vkEnumeratePhysicalDevices") && !device_level("vkCreateInstance") && !device_level("vkCreateDevice"));

@@ -45,6 +45,8 @@ squad sq_gate05_goblins
 squad sq_gate06_harpies
 squad sq_gate05_anchor
 squad sq_gate03_goblins_b
+static_array<object, 12> candy_dynamic_objects
+encounter_handle bundle_3854b365  # recorded sequences
 
 def arm_squad(sq):
     sq.set_objective(obj_south_tides_m07)
@@ -162,3 +164,41 @@ script sc_pocket():
     sq_gate05_anchor.place()
     place_squads([sq_gate03_goblins_b], [])
     pocket_done = true
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_north_tides_hydra.area_passed()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    candy_dynamic_objects[0].create()
+    candy_dynamic_objects[10].create()
+    candy_dynamic_objects[11].create()
+    candy_dynamic_objects[1].create()
+    candy_dynamic_objects[2].create()
+    candy_dynamic_objects[3].create()
+    candy_dynamic_objects[4].create()
+    candy_dynamic_objects[5].create()
+    candy_dynamic_objects[6].create()
+    candy_dynamic_objects[7].create()
+    candy_dynamic_objects[8].create()
+    candy_dynamic_objects[9].create()
+
+@startup()
+script sc_area():
+    make_area()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sq_pocket_goblins01.was_reported_alive())
+    sleep_until(sq_pocket_goblins01.alive_count() == 0)
+    sleep(2.5)
+    bundle_3854b365.md_vn07_020_30.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(sq_pocket_goblins02.was_reported_alive())
+    sleep_until(sq_pocket_goblins02.alive_count() == 0)
+    bundle_3854b365.md_vn07_020_50.cue_start()
+# end of recorded sequences

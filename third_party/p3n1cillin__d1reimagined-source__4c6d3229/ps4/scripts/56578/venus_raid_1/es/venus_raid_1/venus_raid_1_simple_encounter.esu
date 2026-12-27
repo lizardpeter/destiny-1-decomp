@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\venus_raid_1\venus_raid_1_simple_encounter.esu
+#
+# One of the opening's six small encounters (rows simple_encounter_N.*): a squad and
+# the ground it holds. It stands there before the party comes. From the party's
+# arrival until the Spire starts to grow it carries one temperament more
+# (temper_despawn). The volume and the monitor that say who is near are read by
+# nobody. Our name for the class.
+
+static_array<squad, 1> _squad
+objective _objective
+trigger_volume _trigger_volume
+player_monitor _player_monitor bind(_trigger_volume)
+
+def place():
+    _objective.reset()
+    for sq in _squad:
+        sq.set_objective(_objective)
+        sq.set_task(0)
+        sq.place()
+
+def hush():
+    for sq in _squad:
+        sq.activate_temperament("temper_despawn")
+
+def rouse():
+    for sq in _squad:
+        sq.deactivate_temperament("temper_despawn")

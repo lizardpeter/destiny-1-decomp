@@ -9,12 +9,14 @@
 # minotaur, each group after the one before is dead (ours). The objective is done when the phase's
 # trigger pt_lobby (bound to the phase's lobby location; inferred) has fired or the front squads
 # are dead, whichever is first (ours: so the wait cannot stall on a trigger that never fires). The
-# phase's action point and its first-enter sequence are not written.
+# phase's first-enter sequence is not written.
 
 quest_paper_objective pf_obj_goto_lobby
+nav_point ap_lobby
 location lobby
 player_trigger pt_lobby
 encounter_handle bundle_65f8d907
+encounter_handle bundle_d1806916
 
 script init(): pass
 
@@ -25,7 +27,10 @@ def user_import():
 
 script main():
     pf_obj_goto_lobby.announce()
+    pf_obj_goto_lobby._player_objective.nav_point_activate(ap_lobby)  # waypoint: the live capture's
     bundle_65f8d907.begin_front()
     pt_lobby.reset()
-    sleep_until(pt_lobby.is_triggered() or bundle_65f8d907.front_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(pt_lobby.is_triggered() or bundle_65f8d907.front_cleared() or bundle_d1806916.passed())
+    pf_obj_goto_lobby._player_objective.nav_point_clear()  # waypoint: the live capture's
     pf_obj_goto_lobby.finish()

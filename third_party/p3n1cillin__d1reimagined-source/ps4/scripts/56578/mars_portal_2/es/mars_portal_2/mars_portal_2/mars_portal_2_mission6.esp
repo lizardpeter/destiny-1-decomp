@@ -11,6 +11,7 @@
 mars_portal_2_objective_nav pf_obj_tank_commander
 mars_portal_2_objective pf_obj_kill_commander
 encounter_handle enc_tank_portal2
+encounter_handle bundle_83f52850  # recorded sequences
 
 script init(): pass
 
@@ -26,3 +27,16 @@ script main():
     pf_obj_kill_commander.announce()
     sleep_until(enc_tank_portal2.repair_cleared())
     pf_obj_kill_commander.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_obj_kill_commander.seq_is_done())
+    sleep(1.2)
+    bundle_83f52850.mss02_030_010_trigger._dialog_sequence.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(bundle_83f52850.mss02_030_010_trigger._dialog_sequence.is_done())
+    bundle_83f52850.mss02_030_020_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

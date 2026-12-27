@@ -123,9 +123,10 @@ pub fn package_contents(vendor: u8, rank: u32, character: u64, class: u32) -> Co
     c
 }
 
-/// Whether `content` is a package opened from the inventory (a "Mystery Bag").
+/// Whether `content` is a package opened from the inventory (a "Mystery Bag", or a weapon and ornament bundle).
 pub fn is_bag(content: u16) -> bool {
-    crate::tables::tables().packages.get(&content).is_some_and(|p| p.1)
+    let t = crate::tables::tables();
+    t.bundles.contains_key(&content) || t.packages.get(&content).is_some_and(|p| p.1)
 }
 
 /// One thing a package can give: `(content, quantity, instanced)`.
@@ -140,13 +141,17 @@ fn prize(vendor: u8, n: u16, class: u32) -> Option<Prize> {
 }
 
 /// What opening the bag `content` gives, from its preview vendor's categories: everything under a
-/// "Guaranteed ... (All)" title, and one pick from the other "Guaranteed" ones together (their
-/// "continued" halves are one list). A vendor with neither "Guaranteed" nor "Possible" titles (the
-/// emote bags) is one list. A sale that is a group ("Armor of Ages") is picked, then one of its own.
+/// "Guaranteed ... (All)" title, and one pick from each other "Guaranteed" list (a "continued" one is the
+/// rest of the first list): a Treasure of Ages has two such lists, so it gives two items. A vendor
+/// with neither "Guaranteed" nor "Possible" titles (the emote bags) is one list. A sale that is a group ("Armor of Ages") is picked, then one of its own.
+/// A weapon and ornament bundle gives both of its items (`bundles.tsv`).
 /// "Possible" extras are not given: their odds are unknown. Picks are uniform and seeded
 /// (`package.pick`, stand-in: the live servers rolled it). Empty: nothing is guaranteed.
 fn bag_contents(content: u16, class: u32, seed: u64) -> Vec<Prize> {
     let t = crate::tables::tables();
+    if let Some(&(weapon, ornament)) = t.bundles.get(&content) {
+        return vec![(weapon, 1, true), (ornament, 1, false)];
+    }
     let Some(&(v, true)) = t.packages.get(&content) else { return Vec::new() };
     let listed: Vec<(u16, &str)> = (0..t.vendors.get(&v).map_or(0, |v| v.sales)).map(|n| (n, t.category_title(v, n))).collect();
     let guaranteed = listed.iter().any(|(_, c)| c.starts_with("Guaranteed"));
@@ -154,7 +159,9 @@ fn bag_contents(content: u16, class: u32, seed: u64) -> Vec<Prize> {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut choices: Vec<Vec<Prize>> = Vec::new();
+    // One entry a list, each its choices; the list of a sale's category.
+    let mut lists: Vec<Vec<Vec<Prize>>> = Vec::new();
+    let mut list_of = std::collections::HashMap::new();
     for &(n, title) in &listed {
         if guaranteed && !title.starts_with("Guaranteed") {
             continue;
@@ -168,11 +175,19 @@ fn bag_contents(content: u16, class: u32, seed: u64) -> Vec<Prize> {
             Some(&(g, false)) => (0..t.vendors.get(&g).map_or(0, |g| g.sales)).filter_map(|k| prize(g, k, class)).collect(),
             _ => prize(v, n, class).into_iter().collect(),
         };
+        let continues = !guaranteed || title.to_lowercase().contains("(cont");
+        let k = *list_of.entry(t.rules.get(&(v, n)).map(|r| r.category)).or_insert_with(|| {
+            if lists.is_empty() || !continues {
+                lists.push(Vec::new());
+            }
+            if continues { 0 } else { lists.len() - 1 }
+        });
         if !of_this.is_empty() {
-            choices.push(of_this);
+            lists[k].push(of_this);
         }
     }
-    if !choices.is_empty() {
+    for (k, choices) in lists.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+        let seed = seed ^ ((k as u64) << 56);
         let list = &choices[crate::vendors::pick(seed, choices.len(), 1)[0]];
         out.push(list[crate::vendors::pick(!seed, list.len(), 1)[0]]);
     }
@@ -273,7 +288,12 @@ pub fn interact(s: &mut Snapshot, vendor: i8, a: i16, b: i16, sale: i32, templat
         s.set_attribute(&claimed_key(v.progression), json!(claimed + 1));
         return Ok(format!("{name} package {} (rank {rank}, interaction {a}/{b}): {} [{}]", claimed + 1, given.join(", "), c.rules.join(", ")));
     }
-    // Another Rewards sale: its item.
+    // Any other free sale: its item, at its level (rewards are not held back).
+    if let Some(level) = crate::progression::character_level(&s.profile) {
+        if let Some(need) = crate::vendors::purchase::short_of_level(t, v.index, sale, row, level) {
+            return Err(Refusal::new(Status::NotAvailable, format!("vendor {} sale {sale} requires level {need} (the character is {level})", v.index)));
+        }
+    }
     let what = if row.instanced {
         format!("{:#x}", s.give_instance(row.item, template.to_vec()).map_err(|e| Refusal::new(Status::NoRoom, e))?)
     } else {
@@ -308,6 +328,17 @@ mod tests {
         let what = interact(&mut s, 9, 31, 0, -1, &T).unwrap();
         std::env::remove_var(q::VALUES_KNOB);
         assert_eq!(q::held(&s, 0).map(|h| h.1), Some(2), "{what}");
+    }
+
+/// A free sale from stock is held to its level; a reward hidden from purchase is not.
+    #[test]
+    fn a_free_sale_is_refused_below_its_level_but_a_reward_is_not() {
+        let mut s = snapshot();
+        s.minted = vec![0xD100_0000_0000_0901, 0xD100_0000_0000_0902];
+        crate::progression::set_progress(&mut s.profile, crate::progression::CHARACTER_LEVEL_INDEX, 0).unwrap();
+        let e = interact(&mut s, 42, 0, 0, 149, &T).unwrap_err();
+        assert!(e.why.contains("requires level 40"), "{}", e.why);
+        interact(&mut s, 9, 0, 0, 121, &T).unwrap();
     }
 
     fn dead_orbit() -> Snapshot {
@@ -362,22 +393,43 @@ mod tests {
     }
 
     #[test]
-    fn a_treasure_of_ages_gives_one_item_and_takes_one_from_its_stack() {
+    fn every_weapon_bundle_gives_its_exotic_and_its_ornament() {
+        let t = crate::tables::tables();
+        assert_eq!(t.bundles.len(), 27);
+        for (&bundle, &(weapon, ornament)) in &t.bundles {
+            let (w, o) = (&t.items[&weapon], &t.items[&ornament]);
+            assert!(w.tier == 6 && w.instanced() && GEAR_BUCKETS.contains(&w.bucket), "{bundle}: weapon {weapon}");
+            assert!(o.bucket == 0x1d && !o.instanced(), "{bundle}: ornament {ornament}");
+            let mut s = snapshot();
+            assert_eq!(open(&mut s, bundle, &T).unwrap_err().status, Status::NoFunds, "no bundle held");
+            s.give(bundle, 1, 1).unwrap();
+            s.minted = vec![0xD100_0000_0000_0901];
+            let what = open(&mut s, bundle, &T).unwrap();
+            assert_eq!((s.quantity(bundle), s.quantity(ornament)), (0, 1), "{what}");
+            assert_eq!(s.content_of(0xD100_0000_0000_0901), Some(weapon), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_treasure_of_ages_gives_an_item_of_each_guaranteed_list_and_takes_one_from_its_stack() {
         const TREASURE: u16 = 7458;
         assert!(is_bag(TREASURE) && !is_bag(7174), "a group inside a bag is not one itself");
         let mut s = snapshot();
         s.class_type = 2;
         assert_eq!(open(&mut s, TREASURE, &T).unwrap_err().status, Status::NoFunds, "an empty stack");
         s.give(TREASURE, 2, 99).unwrap();
-        s.minted = vec![0xD100_0000_0000_0901];
-        let (item, quantity, instanced) = bag_contents(TREASURE, 2, s.character ^ (u64::from(TREASURE) << 20))[0];
-        let had = s.quantity(item);
+        s.minted = vec![0xD100_0000_0000_0901]; // one, as a use reserves
+        let prizes = bag_contents(TREASURE, 2, s.character ^ (u64::from(TREASURE) << 20));
+        assert_eq!(prizes.len(), 2);
+        let had: Vec<u32> = prizes.iter().map(|p| s.quantity(p.0)).collect();
         let what = open(&mut s, TREASURE, &T).unwrap();
         assert_eq!(s.quantity(TREASURE), 1, "{what}");
-        if instanced {
-            assert_eq!(s.content_of(0xD100_0000_0000_0901), Some(item), "{what}");
-        } else {
-            assert_eq!(s.quantity(item), had + quantity, "{what}");
+        for (&(item, quantity, instanced), had) in prizes.iter().zip(had) {
+            if instanced {
+                assert_eq!(s.content_of(0xD100_0000_0000_0901), Some(item), "{what}");
+            } else {
+                assert_eq!(s.quantity(item), had + quantity, "{what}");
+            }
         }
     }
 
@@ -392,6 +444,16 @@ mod tests {
                 for (item, quantity, _) in prizes {
                     assert!(quantity > 0 && crate::content::bucket_of(item).and_then(crate::vendor::bucket).is_some(), "bag {bag}: {item}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_continued_list_is_one_pick_and_separate_lists_are_one_each() {
+        // Radiant Treasure and Treasures of the Dawning: a list and its continuation. Gifts of the Lost: two lists.
+        for (bag, items) in [(6438, 1), (6622, 1), (6533, 2), (7458, 2), (4855, 1), (6396, 5)] {
+            for seed in 0..64 {
+                assert_eq!(bag_contents(bag, 1, seed).len(), items, "bag {bag}");
             }
         }
     }

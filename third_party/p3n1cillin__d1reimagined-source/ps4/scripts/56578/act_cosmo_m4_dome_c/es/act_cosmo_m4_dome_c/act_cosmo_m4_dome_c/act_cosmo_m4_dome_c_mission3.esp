@@ -14,6 +14,7 @@
 # script (what they gate is not observed); the monitor is declared.
 
 act_cosmo_m4_dome_c_objective obj_m4_o3a
+nav_point ap_mission05b
 encounter_handle enc_dome_c_m4
 encounter_handle bundle_f9e600a7
 player_monitor pm_assault_start
@@ -35,10 +36,13 @@ script main():
     sc_assault_lines.wake()
     sleep(5)  # the 56578 reference notes' timing: the terminal appears, then the objective
     obj_m4_o3a.announce()
+    obj_m4_o3a._player_objective.nav_point_activate(ap_mission05b)  # waypoint: the live capture's
     bundle_f9e600a7.music(31)
     sleep_until(enc_dome_c_m4.assault_cleared())
+    enc_dome_c_m4.end_console()
     bundle_f9e600a7.music(63)
     sleep(2)  # the 56578 reference notes' timing
     bundle_f9e600a7.defended_lines()
     sleep(2)  # the 56578 reference notes' timing
+    obj_m4_o3a._player_objective.nav_point_clear()  # waypoint: the live capture's
     obj_m4_o3a.finish()

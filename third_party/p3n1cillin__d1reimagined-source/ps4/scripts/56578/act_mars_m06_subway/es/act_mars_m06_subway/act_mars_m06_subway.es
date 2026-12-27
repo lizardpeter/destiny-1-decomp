@@ -56,8 +56,24 @@ act_mars_m06_subway_mission5 phase_m06_lobby_n
 act_mars_m06_subway_mission6 phase_m06_subway_goto
 act_mars_m06_subway_mission7 phase_m06_subway
 act_mars_m06_subway_mission8 phase_m06_subway_close
+object o_m06_subway_vexblock_a
+encounter_handle bundle_04e6ac69  # recorded sequences
 
 @startup()
 script ss_act_mars_m06_subway():
+    make_area()
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    o_m06_subway_vexblock_a.snap_device_position(1)
+    o_m06_subway_vexblock_a.create()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_04e6ac69.seq_m_intro_s01.cue_start()
+    bundle_04e6ac69.seq_plains_to_bg_s01.cue_start()
+# end of recorded sequences

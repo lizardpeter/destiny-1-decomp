@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\moon_raid_1\moon_raid_1_dark_lens.esu
+#
+# The Oversoul and Crota's throne (rows dark_lens.*): what hangs in the sky over the
+# arena, the thing it throws at the party (o_lens_attack, an object with health: it can
+# be shot down), and the throne, once as it stands and once as it breaks when he gets
+# up. sq_crota, a second Crota beside the one of the fight, is not used. Our name for
+# the class.
+
+object o_throne_static
+object o_throne_animated
+object o_lens_skybox
+object o_lens_attack
+
+def raise():
+    o_lens_skybox.create()
+    o_lens_skybox.set_device_position(0)
+    o_throne_static.create()
+
+# He gets up. One run of the original has the sky at 0.1 from then on.
+def throne_breaks():
+    o_lens_skybox.set_device_position(0.1)
+    o_throne_static.delete_object()
+    o_throne_animated.create()
+    sleep(0.3)
+    o_throne_animated.set_device_position(1)
+
+# And after a wipe it stands there again.
+def throne_stands():
+    o_throne_animated.delete_object()
+    o_throne_static.create()
+
+def summon():
+    o_lens_skybox.set_device_position(1)
+    o_lens_attack.create()
+    sleep(0.3)
+    o_lens_attack.set_device_position(1)
+
+def standing():
+    return o_lens_attack.is_alive()
+
+def dismiss():
+    o_lens_attack.delete_object()
+    o_lens_skybox.set_device_position(0.1)

@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\mission_touchdown\mission_touchdown_rec_core_gateway.esu
+#
+# The rows core_gateway.* that are written only to be opened.
+object o_core_gateway

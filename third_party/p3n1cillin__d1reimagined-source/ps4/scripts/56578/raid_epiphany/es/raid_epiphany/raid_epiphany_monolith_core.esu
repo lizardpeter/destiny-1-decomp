@@ -3,19 +3,48 @@
 #
 # es\raid_epiphany\raid_epiphany_monolith_core.esu
 #
-# The stone of one of the Warpriest's monoliths (rows monoliths[n].monolith.*):
-# the monolith and its two indicators. Our name for it.
+# One of the Warpriest's three pillars (rows monoliths[n].monolith.*): the stone, and a
+# sign in front of it and behind it. The one behind says which of the three it is, the
+# one in front how its plate stands. With the stone gone the sign in front shows the
+# same half a step further on. All positions are those of the one run of the original
+# seen, open values. Our name for the class.
 
 object monolith_object
 object front_indicator_object
 object back_indicator_object
+bool standing = false
 
-def raise():
-    monolith_object.create()
-    front_indicator_object.create()
-    back_indicator_object.create()
+def raise(which):
+    for part in [monolith_object, front_indicator_object, back_indicator_object]:
+        part.create()
+        part.snap_device_position(0)
+    back_indicator_object.snap_device_position(0.1 * which)
+    standing = true
+
+def is_standing():
+    return standing
+
+def show(position):
+    if standing:
+        front_indicator_object.snap_device_position(position)
+    else:
+        front_indicator_object.snap_device_position(position + 0.5)
+
+# While the Oculus is on it, and afterwards.
+def bear():
+    if standing:
+        monolith_object.snap_device_position(0.5)
+
+def rest():
+    if standing:
+        monolith_object.snap_device_position(0.1)
 
 def shatter():
-    front_indicator_object.delete_object()
-    back_indicator_object.delete_object()
+    standing = false
+    monolith_object.snap_device_position(1)
+    back_indicator_object.snap_device_position(1)
+    sc_shatter.wake()
+
+script sc_shatter():
+    sleep(2.5)                 # open value
     monolith_object.delete_object()

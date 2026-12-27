@@ -24,6 +24,8 @@ std::string lastLines(std::string_view text, std::size_t count);
 // The run folder d1-full-game.ps1 reports in the start log ("run folder: <path> (manifest.json, ...)"; the last
 // such line wins; a timestamp in front of it is fine). "" when the log has no such line.
 std::string runFolderFromLog(std::string_view log);
+// The start log's line that says why a This PC session has no mission scripts (tools/ps4_setup/d1-this-pc-scripts.py), "" when they are on.
+std::string scriptsOffNote(std::string_view log);
 
 // Which start log a report takes its run folder from. The launcher keeps the last start log that named a run folder as
 // destiny-launcher.prev.log (one generation) before it truncates the log for a new start. The current log wins; when it names no

@@ -16,6 +16,7 @@ object lure_object
 trigger_volume lure_volume
 player_trigger lure_trigger bind(lure_volume)
 mission_microwave_objective kill_shade_objective
+device arena_door_device
 encounter_handle bundle_6bb0c6e1
 
 script init(): pass
@@ -28,6 +29,8 @@ script main():
     lure_object.create()
     lure_trigger.reset()
     sleep_until(lure_trigger.is_triggered())
+    arena_door_device.set_device_position(1)  # again, for a start at this phase
+    # One run of the live capture shuts the arena door again here; not written, so that nobody is shut out.
     bundle_6bb0c6e1.begin_boss()
     sleep_until(bundle_6bb0c6e1.boss_cleared())
     kill_shade_objective.finish()

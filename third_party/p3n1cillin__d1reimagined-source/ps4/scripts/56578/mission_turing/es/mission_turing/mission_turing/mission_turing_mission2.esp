@@ -12,7 +12,8 @@
 # serves them at the load of slice 40); then, once the objective is reached, the entry's upper and
 # lower snipers (entry_upper_sniper_squad, entry_lower_sniper_squad), which one run of the live
 # capture serves on the load of slice 128 (ours: the order and the moment; whether they must die
-# is not observed).
+# is not observed). The crypt's two strike doors are created already open, one run of the live
+# capture, as this objective goes active (capture).
 
 mission_turing_goto_nav goto_mind_a
 encounter_handle bundle_8c776dc2
@@ -24,6 +25,7 @@ script complete(): pass
 
 script main():
     goto_mind_a.announce()
+    bundle_8c776dc2.open_strike_doors()
     bundle_8c776dc2.place_crypt()
     sleep_until(goto_mind_a.reached())
     bundle_5e50029c.place_entry()

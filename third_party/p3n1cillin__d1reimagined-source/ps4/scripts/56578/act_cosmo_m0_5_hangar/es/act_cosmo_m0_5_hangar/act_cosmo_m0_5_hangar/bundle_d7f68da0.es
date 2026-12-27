@@ -10,6 +10,7 @@
 object o_m0_5_map_marker
 act_cosmo_m0_5_hangar_interact obj_placement_m0_5_o1
 act_cosmo_m0_5_hangar_interact obj_placement_m0_5_o2
+static_array<object, 10> candy_dynamic_objects
 
 def place_group(squads):
     for sq in squads:
@@ -88,3 +89,20 @@ script sc_second_console():
     obj_placement_m0_5_o2._object.set_device_position(1)
     sleep(15)
     obj_placement_m0_5_o2._object.set_device_position(0)
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    candy_dynamic_objects[0].create()
+    candy_dynamic_objects[1].create()
+    candy_dynamic_objects[2].create()
+    candy_dynamic_objects[3].create()
+    candy_dynamic_objects[4].create()
+    candy_dynamic_objects[5].create()
+    candy_dynamic_objects[6].create()
+    candy_dynamic_objects[7].create()
+    candy_dynamic_objects[8].create()
+    candy_dynamic_objects[9].create()
+
+@startup()
+script sc_area():
+    make_area()

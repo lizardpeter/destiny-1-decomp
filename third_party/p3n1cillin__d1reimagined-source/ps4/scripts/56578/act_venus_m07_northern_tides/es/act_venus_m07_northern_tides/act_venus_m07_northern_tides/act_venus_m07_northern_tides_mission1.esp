@@ -15,6 +15,7 @@ act_venus_m07_northern_tides_objective_nav pf_vex_node01
 location northern_tides
 encounter_handle bundle_e7880c24
 encounter_handle bundle_3854b365
+encounter_handle enc_south_tides_m07
 player_monitor pm_northern_tides
 
 script init(): pass
@@ -28,8 +29,17 @@ script main():
     bundle_e7880c24.arm_node()
     pf_vex_node01.announce()
     bundle_3854b365.scan_talk(true)
-    sleep_until(bundle_e7880c24.node_used())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_e7880c24.node_used() or enc_south_tides_m07.passed())
     bundle_e7880c24.node_disarm()
     bundle_3854b365.scan_talk(false)
     pf_vex_node01.finish()
     bundle_3854b365.scan_afterword()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_vex_node01.seq_is_up())
+    sleep(1.3)
+    bundle_3854b365.md_vn07_010_10.cue_start()
+# end of recorded sequences

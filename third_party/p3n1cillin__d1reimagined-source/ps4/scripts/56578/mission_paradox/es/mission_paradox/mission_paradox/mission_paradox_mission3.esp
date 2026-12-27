@@ -9,9 +9,13 @@
 # in the six steps one run of the live capture shows them change are placed one step at a time,
 # each once the one before is dead (ours: that the steps are sequential is not observed), and the
 # objective is done once the last is dead. The phase then ends when its gate trigger has fired
-# (gate_trigger, with its volume gate_volume; inferred from the name). The phase's trigger
-# raid_pit_trigger is bound to its location raid_pit and declared; the quarantine volume, nav
-# point and the phase's other location (raid_bridge) are not written.
+# (gate_trigger, with its volume gate_volume; inferred from the name). One run of the live capture
+# shows the Taken area effect (to 0.9) go up around the start of this fight and down as the last
+# secondary squad is done (capture); the script does both. That run also raises two walls for the
+# fight; not written, so that nobody is shut out. The bridge door is ordered open again (for a
+# start at this phase). The phase's trigger raid_pit_trigger is bound to its location raid_pit and
+# declared; the quarantine volume, nav point and the phase's other location (raid_bridge) are not
+# written.
 
 location raid_pit
 player_trigger raid_pit_trigger
@@ -19,6 +23,7 @@ trigger_volume gate_volume
 player_trigger gate_trigger bind(gate_volume)
 mission_paradox_objective destroy_taken_objective
 encounter_handle bundle_f93d2241
+encounter_handle bundle_f9440ab9
 
 script init(): pass
 
@@ -28,9 +33,14 @@ def user_import():
     raid_pit_trigger.import_only_bind(raid_pit)
 
 script main():
+    bundle_f93d2241.open_bridge_door()
+    bundle_f93d2241.raise_effect()
     destroy_taken_objective.announce()
     bundle_f93d2241.begin_waves()
-    sleep_until(bundle_f93d2241.waves_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_f93d2241.waves_cleared() or bundle_f9440ab9.passed())
+    bundle_f93d2241.drop_effect()
     destroy_taken_objective.finish()
     gate_trigger.reset()
-    sleep_until(gate_trigger.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(gate_trigger.is_triggered() or bundle_f9440ab9.entered())

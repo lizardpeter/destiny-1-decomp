@@ -1,7 +1,7 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Destiny.exe - the launcher's timeline: %LOCALAPPDATA%\d1reimagined\destiny-launcher-events.log, one line per event with UTC
+// Destiny.exe - the launcher's timeline: %LOCALAPPDATA%\ProjectTiger\destiny-launcher-events.log, one line per event with UTC
 // milliseconds, kept across sessions, rotated at 1 MB to destiny-launcher-events.prev.log (one generation). State changes only, never
 // a timer. Every line goes through the same hiding of the tester key and the server address as a bug report. The pure parts
 // (line format, exit codes, rotation rule) are d1l/diag.h.

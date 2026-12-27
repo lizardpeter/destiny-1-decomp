@@ -13,6 +13,7 @@ mission_beagle_objective obj_scannables
 object o_scan_body
 object o_invisible_ghost_hack
 encounter_handle bundle_2abcc44b
+encounter_handle bundle_9cf102d4
 trigger_volume tv_scan_body
 player_trigger pt_scan_body bind(tv_scan_body)
 
@@ -26,5 +27,6 @@ script main():
     o_invisible_ghost_hack.create()
     bundle_2abcc44b.begin_cutters()
     pt_scan_body.reset()
-    sleep_until(pt_scan_body.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_scan_body.is_triggered() or bundle_9cf102d4.entered())
     obj_scannables.finish()

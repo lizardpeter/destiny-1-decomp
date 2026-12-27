@@ -18,16 +18,19 @@ void d1_gpu_frame_stats(void);
 #include "d1.h"
 #include "gcn.h"
 #include "render_int.h"
+#include "vk_int.h"
 
 #define CACHE (1 << 18)
+#define CACHE_FULL (CACHE * 3 / 4)
 static ShaderEnt* g_cache[CACHE];
-static u64 g_variants, g_stale, g_cache_full, g_distinct[2], g_shared;
+static u64 g_variants, g_stale, g_cache_full, g_shared, g_swept;
+static u32 g_frame;
 #define CONTENT (1 << 17)
 static struct { u64 h; ShaderEnt* e; } g_content[CONTENT];
 static u32 g_ncontent;
 static int g_ncache;
 static u64 g_ms_x1000;  // translation time, microseconds
-static u64 g_counts[2][3];
+static u64 g_counts[3][3];  // by stage
 static char g_gaps[1024];
 static u64 g_unflat_shaders, g_flat_shaders;
 static u64 g_draws, g_drawable, g_frame_draws, g_frame_drawable, g_last_draws, g_last_drawable;
@@ -82,14 +85,20 @@ int d1_desc_value(void* ctx, const GcnRef* r, int dwords, u32 out[8]) {
     return -1;
 }
 
-static ShaderEnt* lookup(u64 addr, u64 fetch, int stage, u64 key, u64 link) {
+static u64 shader_hash(u64 addr, u64 fetch, int stage, u64 key, u64 link) {
     u64 h = (addr * 0x9E3779B97F4A7C15ull) ^ (fetch * 0xC2B2AE3D27D4EB4Full) ^ (u64)stage ^ (key * 0xD6E8FEB86659FD93ull) ^ (link * 0x94D049BB133111EBull);
     // Program addresses are aligned; include high bits before indexing the power-of-two table.
-    h ^= h >> 32;
+    return h ^ h >> 32;
+}
+static ShaderEnt* lookup(u64 addr, u64 fetch, int stage, u64 key, u64 link) {
+    u64 h = shader_hash(addr, fetch, stage, key, link);
     for (u32 i = 0; i < CACHE; i++) {
         ShaderEnt** slot = &g_cache[(h + i) & (CACHE - 1)];
         if (!*slot) {
-            if (g_ncache >= CACHE * 3 / 4) { g_cache_full++; return NULL; }
+            if (g_ncache >= CACHE_FULL) {
+                if (!g_cache_full++) d1_log("[draw] the shader table is full (%u entries): new things are no longer drawn", (unsigned)CACHE_FULL);
+                return NULL;
+            }
             *slot = calloc(1, sizeof **slot);
             return *slot;
         }
@@ -102,7 +111,8 @@ static ShaderEnt* lookup(u64 addr, u64 fetch, int stage, u64 key, u64 link) {
 // The image types a shader is translated for come from the descriptors bound when it is first
 // seen (GCN reads the dimension from the T# at run time). One shader can be drawn with a 1D
 // texture and later with a 2D one (the UI quad shader: a 1x1 white texture, then icons), so
-// each set of types gets its own translation: 4 bits per image, the T# type and int/float.
+// each set of types gets its own translation: the T# type and float/UINT/SINT per image, and the
+// format of each formatted buffer's V#, hashed.
 static void read_images(const ShaderEnt* e, const u32* user, u32 t[][8]) {
     DescCtx dc = {user};
     for (int i = 0; i < e->nimages && i < STAGE_MAX_RES; i++) {
@@ -110,24 +120,41 @@ static void read_images(const ShaderEnt* e, const u32* user, u32 t[][8]) {
         desc_value(&dc, &e->images[i].ref, 8, t[i]);
     }
 }
-static u64 image_sig(int n, u32 t[][8]) {
-    u64 sig = 0;
-    for (int i = 0; i < n && i < 16; i++) {
+static u64 sig_add(u64 h, u32 v) { return (h ^ v) * 0x100000001b3ull; }
+static u64 sig_end(u64 h) { return h == ~0ull ? 0 : h; }  // ~0 is the first translation's key
+// What the descriptors say now; t holds the images read_images() got.
+static u64 image_sig(const ShaderEnt* e, const u32* user, u32 t[][8]) {
+    u64 h = 0xcbf29ce484222325ull;
+    for (int i = 0; i < e->nimages && i < STAGE_MAX_RES; i++) {
         u32 type = t[i][3] >> 28;
         u32 nfmt = (t[i][1] >> 26) & 0xF;
-        u32 is_int = nfmt == 4 || nfmt == 5;
+        u32 is_int = nfmt == 4 ? 1 : nfmt == 5 ? 2 : 0;
         if (type < 8) type = 9;
-        sig |= (u64)(((type - 8) & 7) | is_int << 3) << (4 * i);
+        h = sig_add(h, ((type - 8) & 7) | is_int << 3);
     }
-    return sig;
+    DescCtx dc = {user};
+    for (int i = 0; i < e->nvbuf_fmts; i++) {
+        u32 d[8];
+        h = sig_add(h, gcn_vbuf_format(desc_value(&dc, &e->vbuf_fmts[i].ref, 4, d) ? NULL : d));
+    }
+    return sig_end(h);
 }
+// The same for what a translation was made for.
 static u64 res_sig(const ShaderEnt* e) {
-    u64 sig = 0;
-    for (int i = 0; i < e->nimages && i < 16; i++) sig |= (u64)(((e->images[i].type - 8) & 7) | (u64)(e->images[i].is_int ? 1 : 0) << 3) << (4 * i);
-    return sig;
+    u64 h = 0xcbf29ce484222325ull;
+    for (int i = 0; i < e->nimages && i < STAGE_MAX_RES; i++) h = sig_add(h, ((e->images[i].type - 8) & 7) | (u32)e->images[i].is_int << 3);
+    for (int i = 0; i < e->nvbuf_fmts; i++) h = sig_add(h, e->vbuf_fmts[i].fmt);
+    return sig_end(h);
 }
 
-static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf, u64 key);
+// extra: VS: {PA_CL_VS_OUT_CNTL}; CS: {COMPUTE_NUM_THREAD_X, Y, Z, COMPUTE_PGM_RSRC2}; else NULL
+static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf, int dual, const u32* extra, u64 key);
+__attribute__((unused))  // the offline tests' way in
+static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf, int dual, u64 key) {
+    return translate_one_ex(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, colf, dual, NULL, key);
+}
+// the bits of PA_CL_VS_OUT_CNTL a translation depends on (clip, cull, point size, the three vectors)
+#define VS_OUT_BITS 0x00e1ffffu
 static void code_samples(u64 addr, u32 n, u32* out, int k) {
     const u32* c = (const u32*)addr;
     for (int i = 0; i < k; i++) out[i] = n ? c[(u64)i * (n - 1) / (k - 1)] : 0;
@@ -145,16 +172,45 @@ static int code_same(const ShaderEnt* e) {
     return 1;
 }
 // A pixel shader's translation depends on how the vertex shader's outputs feed it
-// (SPI_PS_INPUT_CNTL) and which inputs are enabled: part of its identity.
-static u64 ps_link(u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf) {
+// (SPI_PS_INPUT_CNTL), which inputs are enabled and whether it blends with two colours: part of its identity.
+static u64 ps_link(u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf, int dual) {
     if (!ps_cntl) return 0;
     u64 h = 0xcbf29ce484222325ull ^ ps_ena ^ ((u64)ps_addr << 32);
     for (int i = 0; i < 32; i++) h = (h ^ ps_cntl[i]) * 0x100000001b3ull;
     if (d1_colf_key(colf)) h = (h ^ d1_colf_key(colf)) * 0x100000001b3ull;
+    if (dual) h = (h ^ (1ull << 32)) * 0x100000001b3ull;
     return h | 1;
 }
-static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf, u64 key) {
-    u64 link = ps_link(ps_ena, ps_addr, ps_cntl, colf);
+// What the translator is told about one shader. shader_reuse_test checks every field.
+static GcnShaderIn shader_in(int stage, const u32* code, u32 n, const u32* fetch, u32 fn, u32 ps_ena, u32 ps_addr,
+                             const u32* ps_cntl, u32 colf, int dual, u32 vs_out, const u32* extra, DescCtx* dc) {
+    int cs = stage == GCN_STAGE_CS, ps = stage == GCN_STAGE_PS;
+    GcnShaderIn in = {
+        .stage = stage, .code = code, .code_dwords = n, .fetch = fetch, .fetch_dwords = fn,
+        .ps_input_ena = ps_ena, .ps_input_addr = ps_addr, .desc = desc_value, .desc_ctx = dc,
+        .image_binding_base = cs ? BIND_CS_IMG : ps ? BIND_PS_IMG : BIND_VS_IMG,
+        .sampler_binding_base = cs ? BIND_CS_SMP : ps ? BIND_PS_SMP : BIND_VS_SMP,
+        .vs_out_cntl = vs_out,
+        .vs_features = vs_out ? (uint32_t)d1vk_vs_features() : 0,
+        .flatten = !cs && d1_draw_flatten(),  // a dispatch is waited for: it reads its own tables
+        .direct_vsharp = !cs && d1_draw_direct_vsharp(),
+        .col_format = ps ? d1_colf_key(colf) : 0,
+        .dual_src = dual,
+        .no_min_lod = !d1vk_min_lod(),
+    };
+    if (ps_cntl) memcpy(in.ps_input_cntl, ps_cntl, sizeof in.ps_input_cntl);
+    if (cs) {
+        memcpy(in.cs_size, extra, sizeof in.cs_size);
+        in.cs_rsrc2 = extra[3];
+    }
+    return in;
+}
+static ShaderEnt* translate_one_ex(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf, int dual, const u32* extra, u64 key) {
+    u64 link = ps_link(ps_ena, ps_addr, ps_cntl, colf, dual);
+    u32 vs_out = stage == GCN_STAGE_VS && extra ? extra[0] & VS_OUT_BITS : 0;
+    link ^= vs_out * 0x9E3779B97F4A7C15ull;
+    if (stage == GCN_STAGE_CS)
+        for (int i = 0; i < 4; i++) link = (link ^ extra[i]) * 0x100000001b3ull;
     ShaderEnt* e = lookup(addr, fetch, stage, key, link);
     if (!e) return NULL;
     if (e->addr && !code_same(e)) {
@@ -166,14 +222,6 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
     }
     if (e->addr) return e;
     if (key != ~0ull) g_variants++;
-    {   // distinct shader addresses, to tell how many translations are only other pairings
-        static u64 seen[1 << 17];
-        u64 k = addr ^ ((u64)stage << 63);
-        for (u32 i = (u32)((k * 0x9E3779B97F4A7C15ull) >> 47);; i = (i + 1) & ((1 << 17) - 1)) {
-            if (seen[i] == k) break;
-            if (!seen[i]) { seen[i] = k; g_distinct[stage == GCN_STAGE_PS]++; break; }
-        }
-    }
     e->link = link;
     e->addr = addr;
     e->fetch = fetch;
@@ -201,9 +249,8 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
             ShaderEnt* c0 = g_content[i].e;
             if (g_content[i].h == ch && c0->stage == stage && c0->key == key && c0->link == link && c0->dwords == n &&
                 c0->fdwords == fn && c0->status != ST_FAIL) {
-                ShaderEnt keep = *e;
                 memcpy(e, c0, offsetof(ShaderEnt, module));
-                e->addr = keep.addr; e->fetch = keep.fetch;
+                e->addr = addr; e->fetch = fetch;
                 e->dead = 0;
                 e->canon = c0->canon ? c0->canon : c0;
                 code_samples(addr, n, e->chk, 16);
@@ -214,15 +261,9 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
         }
     }
     DescCtx dc = {user};
-    GcnShaderIn in = {.stage = stage, .code = (const u32*)addr, .code_dwords = n,
-                      .fetch = fn ? (const u32*)fetch : NULL, .fetch_dwords = fn,
-                      .ps_input_ena = ps_ena, .ps_input_addr = ps_addr, .desc = desc_value, .desc_ctx = &dc,
-                      .image_binding_base = stage == GCN_STAGE_PS ? BIND_PS_IMG : BIND_VS_IMG,
-                      .sampler_binding_base = stage == GCN_STAGE_PS ? BIND_PS_SMP : BIND_VS_SMP,
-                      .flatten = d1_draw_flatten(), .col_format = stage == GCN_STAGE_PS ? d1_colf_key(colf) : 0};
-    if (ps_cntl) memcpy(in.ps_input_cntl, ps_cntl, sizeof in.ps_input_cntl);
+    GcnShaderIn in = shader_in(stage, (const u32*)addr, n, fn ? (const u32*)fetch : NULL, fn, ps_ena, ps_addr, ps_cntl, colf, dual, vs_out, extra, &dc);
     GcnShaderOut out;
-    const char* sn = stage == GCN_STAGE_PS ? "PS" : "VS";
+    const char* sn = stage == GCN_STAGE_CS ? "CS" : stage == GCN_STAGE_PS ? "PS" : "VS";
     if (!n) {
         e->status = ST_FAIL;
         d1_log("[render] %s 0x%010lx: could not find the end of the shader", sn, addr);
@@ -238,36 +279,62 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
         e->spirv = out.spirv;
         e->spirv_words = out.spirv_words;
         out.spirv = NULL;
-        memcpy(e->images, out.images, sizeof e->images);
-        memcpy(e->samplers, out.samplers, sizeof e->samplers);
-        e->nimages = out.nimages;
-        e->nsamplers = out.nsamplers;
         e->outputs = out.outputs;
         e->writes_depth = out.writes_depth;
         e->kills = out.kills;
+        memcpy(e->stores, out.stores, sizeof e->stores);
+        e->nstores = out.nstores;
+        if (stage == GCN_STAGE_CS && out.dropped_list[0] && e->status == ST_OK) e->status = ST_GAPS;  // all of a dispatch, or none
+        if (out.nvbuf_fmts) {
+            e->vbuf_fmts = malloc(out.nvbuf_fmts * sizeof *e->vbuf_fmts);
+            if (e->vbuf_fmts) { memcpy(e->vbuf_fmts, out.vbuf_fmts, out.nvbuf_fmts * sizeof *e->vbuf_fmts); e->nvbuf_fmts = out.nvbuf_fmts; }
+            else e->status = ST_FAIL;
+        }
         if (out.nflat) {
             e->flat = malloc(out.nflat * sizeof *e->flat);
             if (e->flat) { memcpy(e->flat, out.flat, out.nflat * sizeof *e->flat); e->nflat = out.nflat; }
             else e->status = ST_FAIL;
         }
+        // Only the translator needs room for GCN_MAX_RES of each. The table by content
+        // keeps the populated descriptors alive even after the original address is swept.
+        if (e->status != ST_FAIL && (out.nimages || out.nsamplers)) {
+            GcnResource* r = malloc((out.nimages + out.nsamplers) * sizeof *r);
+            if (!r) e->status = ST_FAIL;
+            else {
+                memcpy(r, out.images, out.nimages * sizeof *r);
+                memcpy(r + out.nimages, out.samplers, out.nsamplers * sizeof *r);
+                e->images = r;
+                e->samplers = r + out.nimages;
+                e->nimages = out.nimages;
+                e->nsamplers = out.nsamplers;
+            }
+        }
+        if (e->status == ST_FAIL) {
+            // A failed translation is never shared. The sweep frees just the entry.
+            free(e->spirv); e->spirv = NULL; e->spirv_words = 0;
+            free(e->flat); e->flat = NULL; e->nflat = 0;
+            free(e->vbuf_fmts); e->vbuf_fmts = NULL; e->nvbuf_fmts = 0;
+        }
         e->flat_dwords = out.flat_dwords;
         memcpy(e->vsh, out.flat_vsharp, sizeof e->vsh);
         e->nvsh = out.nflat_vsharp;
+        e->user_vsharp_mask = out.user_vsharp_mask;
         e->unflat = out.unflat_loads;
         g_unflat_shaders += out.unflat_loads > 0;
         g_flat_shaders += out.nflat > 0;
+        // each kind is named the first time it is seen; the first 32 shaders with gaps also say their address
         if (out.unsupported) {
             static int shown;
-            if (shown++ < 32) d1_log("[render] %s 0x%010lx: not yet translated: %s", sn, addr, out.unsupported_list);
-            char* tok = strtok(out.unsupported_list, " ");
-            while (tok) {
-                if (!strstr(g_gaps, tok) && strlen(g_gaps) + strlen(tok) + 2 < sizeof g_gaps) {
-                    strcat(g_gaps, " ");
-                    strcat(g_gaps, tok);
-                }
-                tok = strtok(NULL, " ");
-            }
+            int said = shown++ < 32;
+            if (said) d1_log("[render] %s 0x%010lx: not yet translated: %s", sn, addr, out.unsupported_list);
+            for (char* tok = strtok(out.unsupported_list, " "); tok; tok = strtok(NULL, " "))
+                if (gcn_list_add(g_gaps, sizeof g_gaps, tok) && !said)
+                    d1_log("[render] %s 0x%010lx: not yet translated: %s", sn, addr, tok);
         }
+        static char left_out[2048];
+        for (char* tok = strtok(out.dropped_list, " "); tok; tok = strtok(NULL, " "))
+            if (gcn_list_add(left_out, sizeof left_out, tok))
+                d1_log("[render] %s 0x%010lx: left out (%s): %s", sn, addr, stage == GCN_STAGE_CS ? "the dispatch is not run" : "the draw still runs", tok);
         gcn_translate_free(&out);
     }
     e->dwords = n;
@@ -280,14 +347,49 @@ static ShaderEnt* translate_one(u64 addr, u64 fetch, int stage, const u32* user,
             if (!g_content[i].e) { g_content[i].e = e; g_content[i].h = ch; g_ncontent++; break; }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     g_ms_x1000 += (u64)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
-    g_counts[stage == GCN_STAGE_PS][e->status]++;
+    g_counts[stage][e->status]++;
     return e;
 }
 
 // The draw before's translations, per stage (VS, PS). With the same key and the same texture types,
 // and the code still the same (checked at every draw), lookup() would find the same entries again.
-static struct { StageKey k; ShaderEnt *base, *var; u64 sig; int same_refs; } g_prev[2];
+// dual and vs_out are inputs of the link that StageKey doesn't hold: compared next to it.
+static struct { StageKey k; ShaderEnt *base, *var; u64 sig; int same_refs, dual; u32 vs_out; } g_prev[2];
 static int reusable(const ShaderEnt* e) { return e && !e->dead && code_same(e); }
+static void mark_used(ShaderEnt* e) { if (e->used != g_frame) e->used = g_frame; }
+
+// Every load puts the game's shaders at new addresses, so in a few hours of play the table by address filled up and
+// each new shader was refused: no world, no ship. Once a frame: when it has grown by SWEEP_AT, the entries not drawn
+// for SWEEP_IDLE frames go. Their translations stay in g_content, where a shader that comes back finds its own.
+#define SWEEP_AT (CACHE / 8)
+#define SWEEP_IDLE 3600
+static void sweep_shaders(void) {
+    static int next = SWEEP_AT;
+    static u32 last;
+    g_frame++;
+    if (g_ncache < next || g_frame - last < 600) return;  // a table full of live entries is not walked every frame
+    last = g_frame;
+    ShaderEnt** keep = malloc((size_t)g_ncache * sizeof *keep);
+    if (!keep) return;
+    int n = 0;
+    for (u32 i = 0; i < CACHE; i++) {
+        ShaderEnt* e = g_cache[i];
+        if (!e) continue;
+        if (g_frame - e->used < SWEEP_IDLE) keep[n++] = e;
+        else if (e->canon || e->status == ST_FAIL) free(e);  // the rest are what the others were copied from
+    }
+    memset(g_cache, 0, sizeof g_cache);
+    for (int i = 0; i < n; i++) {
+        u64 h = shader_hash(keep[i]->addr, keep[i]->fetch, keep[i]->stage, keep[i]->key, keep[i]->link);
+        while (g_cache[h & (CACHE - 1)]) h++;
+        g_cache[h & (CACHE - 1)] = keep[i];
+    }
+    free(keep);
+    memset(g_prev, 0, sizeof g_prev);
+    g_swept += (u64)(g_ncache - n);
+    g_ncache = n;
+    next = n + SWEEP_AT < CACHE_FULL ? n + SWEEP_AT : CACHE_FULL;
+}
 
 // Compare the cached key against live registers in place. On a hit there is no
 // reason to build a temporary StageKey and copy the entire PS input table.
@@ -298,28 +400,53 @@ static int same_stage_key(const StageKey* k, u64 addr, u64 fetch, u32 ena, u32 i
 }
 
 // Returns the stage's translation and leaves its image descriptors, as read now, in t.
-static ShaderEnt* translate(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf, u32 t[][8]) {
+static ShaderEnt* translate_ex(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf, int dual, u32 vs_out, u32 t[][8]) {
+    vs_out &= VS_OUT_BITS;
     __typeof__(g_prev[0])* p = &g_prev[stage == GCN_STAGE_PS];
-    if (!same_stage_key(&p->k, addr, fetch, ps_ena, ps_addr, ps_cntl, colf) || !reusable(p->base)) {
+    if (!same_stage_key(&p->k, addr, fetch, ps_ena, ps_addr, ps_cntl, colf) || p->dual != dual || p->vs_out != vs_out || !reusable(p->base)) {
+        p->dual = dual;
+        p->vs_out = vs_out;
         p->k = d1_stage_key(addr, fetch, ps_ena, ps_addr, ps_cntl, colf);
-        p->base = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, colf, ~0ull);
+        p->base = translate_one_ex(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, colf, dual, &vs_out, ~0ull);
         p->var = NULL;
     }
     ShaderEnt* e = p->base;
-    if (!e || e->status == ST_FAIL || !e->nimages) return e;
+    if (!e) return e;
+    mark_used(e);
+    if (e->status == ST_FAIL || (!e->nimages && !e->nvbuf_fmts)) return e;
     read_images(e, user, t);
-    u64 sig = image_sig(e->nimages, t);
+    u64 sig = image_sig(e, user, t);
     if (sig == e->sig) return e;
     if (sig != p->sig || !reusable(p->var)) {
-        p->var = translate_one(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, colf, sig);
+        p->var = translate_one_ex(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, colf, dual, &vs_out, sig);
         p->sig = sig;
         p->same_refs = p->var && p->var->nimages == e->nimages;
         for (int i = 0; p->same_refs && i < e->nimages; i++)
             p->same_refs = !memcmp(&p->var->images[i].ref, &e->images[i].ref, sizeof e->images[i].ref);
     }
     if (!p->var) return e;
+    mark_used(p->var);
     if (!p->same_refs) read_images(p->var, user, t);
     return p->var;
+}
+static ShaderEnt* translate(u64 addr, u64 fetch, int stage, const u32* user, u32 ps_ena, u32 ps_addr, const u32* ps_cntl, u32 colf, int dual, u32 t[][8]) {
+    return translate_ex(addr, fetch, stage, user, ps_ena, ps_addr, ps_cntl, colf, dual, 0, t);
+}
+// a compute shader for the descriptors bound now
+static ShaderEnt* translate_cs(u64 addr, const u32* sh) {
+    const u32* user = &sh[0x240];
+    u32 cs[4] = {sh[0x207] & 0xffff, sh[0x208] & 0xffff, sh[0x209] & 0xffff, sh[0x213]};
+    ShaderEnt* e = translate_one_ex(addr, 0, GCN_STAGE_CS, user, 0, 0, NULL, 0, 0, cs, ~0ull);
+    if (!e) return e;
+    mark_used(e);
+    if (e->status == ST_FAIL || (!e->nimages && !e->nvbuf_fmts)) return e;
+    u32 t[STAGE_MAX_RES][8];
+    read_images(e, user, t);
+    u64 sig = image_sig(e, user, t);
+    if (sig == e->sig) return e;
+    e = translate_one_ex(addr, 0, GCN_STAGE_CS, user, 0, 0, NULL, 0, 0, cs, sig);
+    if (e) mark_used(e);
+    return e;
 }
 
 // texture formats in use: (type, data format, number format, tile mode) -> count
@@ -342,9 +469,12 @@ void d1_render_draw(const u32* ctx, const u32* sh, const u32* uc, const void* dr
     ShaderEnt *ve = NULL, *pe = NULL;
     int ok = 1;
     DrawImages img;  // filled for the stages that have textures
-    if (vs) { ve = translate(vs, fetch, GCN_STAGE_VS, vs_user, 0, 0, NULL, 0, img.t[0]); ok &= ve && ve->status == ST_OK; }
+    // a rect list (17) goes through a geometry shader that passes no clip, cull or point size on
+    u32 vs_out = uc[0x242] == 17 ? 0 : ctx[0x207];
+    if (vs) { ve = translate_ex(vs, fetch, GCN_STAGE_VS, vs_user, 0, 0, NULL, 0, 0, vs_out, img.t[0]); ok &= ve && ve->status == ST_OK; }
     else ok = 0;
-    if (ps) { pe = translate(ps, 0, GCN_STAGE_PS, ps_user, ctx[0x1B3], ctx[0x1B4], &ctx[0x191], ctx[0x1C5], img.t[1]); ok &= pe && pe->status == ST_OK; }
+    int dual = d1vk_dual_src_blend() && gcn_dual_src(ctx);  // as draw.c decides it for the pipeline
+    if (ps) { pe = translate(ps, 0, GCN_STAGE_PS, ps_user, ctx[0x1B3], ctx[0x1B4], &ctx[0x191], ctx[0x1C5], dual, img.t[1]); ok &= pe && pe->status == ST_OK; }
     if (ok) { g_drawable++; g_frame_drawable++; }
     pthread_mutex_unlock(&g_lock);
     if (t0) d1_prof_xlat_ns += d1_prof_now() - t0;
@@ -393,7 +523,7 @@ int d1_render_label_write(u64 addr, const void* src, u64 len) {
 
 // Compute dispatches: not executed yet. Counted, with each distinct compute shader logged once,
 // so we know how much of the frame depends on them.
-static struct { u64 addr; u32 nx, ny, nz; u64 uses; } g_cs[512];
+static struct { u64 addr; u32 nx, ny, nz; u64 uses; int refused; } g_cs[512];
 static int g_ncs;
 static u64 g_dispatches, g_dispatch_groups;
 // Compute shaders aren't run yet. To support them, save each one the first time it's seen
@@ -460,6 +590,30 @@ static int run_copy_kernel(const u32* sh) {
     return d1_draw_copy_rect(&u[4], (const u32*)dp, k[2], k[3], k[0], k[1], k[4], k[5]);
 }
 
+// D1_COMPUTE=1: run a dispatch whose compute shader translated whole. 0: not run (said once for each shader).
+static u64 g_cs_run;
+static int run_compute(const u32* sh, u64 pgm, u32 gx, u32 gy, u32 gz, int indirect, int i) {
+    u32 nx = sh[0x207] & 0xffff, ny = sh[0x208] & 0xffff, nz = sh[0x209] & 0xffff;
+    const char* why = NULL;
+    // shortcut: plain direct dispatches only; add the others when the game is seen to need them
+    if (indirect) why = "an indirect dispatch";
+    else if (sh[0x204] | sh[0x205] | sh[0x206]) why = "a start offset";
+    else if ((sh[0x207] | sh[0x208] | sh[0x209]) >> 16) why = "partial thread groups";
+    else if (!nx || !ny || !nz || (u64)nx * ny * nz > 256) why = "the group size";
+    else if (!gx || !gy || !gz) return 1;
+    else if (gx > 0xffff || gy > 0xffff || gz > 0xffff) why = "the group count";
+    if (!why) {
+        d1_draw_compute_sync();
+        pthread_mutex_lock(&g_lock);
+        ShaderEnt* e = translate_cs(pgm, sh);
+        pthread_mutex_unlock(&g_lock);
+        why = !e || e->status != ST_OK ? "the shader is not translated whole" : d1_draw_dispatch_compute(e, &sh[0x240], gx, gy, gz);
+    }
+    if (!why) { g_cs_run++; return 1; }
+    if (i >= 0 && !g_cs[i].refused++) d1_log("[compute] 0x%010lx not run: %s", pgm, why);
+    return 0;
+}
+
 void d1_render_dispatch(const u32* sh, u32 gx, u32 gy, u32 gz, int indirect) {
     if (!enabled()) return;
     u64 pgm = ((u64)sh[0x20C] | (u64)(sh[0x20D] & 0xff) << 32) << 8;
@@ -474,16 +628,20 @@ void d1_render_dispatch(const u32* sh, u32 gx, u32 gy, u32 gz, int indirect) {
     g_dispatches++;
     if (!indirect) g_dispatch_groups += (u64)gx * gy * gz;
     int i;
+    int compute = d1_switch("D1_COMPUTE");
     for (i = 0; i < g_ncs; i++) if (g_cs[i].addr == pgm) break;
     if (i == g_ncs && g_ncs < 512) {
         g_cs[g_ncs++] = (typeof(g_cs[0])){pgm, nx, ny, nz, 0};
         save_compute_shader(pgm);
         if (g_ncs <= 64)
-            d1_log("[compute] new compute shader 0x%010lx, %ux%ux%u threads per group (dispatches are not run yet)", pgm, nx, ny, nz);
+            d1_log("[compute] new compute shader 0x%010lx, %ux%ux%u threads per group (%s)", pgm, nx, ny, nz,
+                   compute ? "D1_COMPUTE=1" : "dispatches are not run yet");
     }
     if (i < 512 && i < g_ncs) g_cs[i].uses++;
     save_dispatch(sh, pgm, gx, gy, gz, indirect);
+    int seen = i < g_ncs ? i : -1;
     pthread_mutex_unlock(&g_lock);
+    if (compute && pgm && !is_copy_kernel(pgm)) run_compute(sh, pgm, gx, gy, gz, indirect, seen);
 }
 void d1_draw_stats(void);
 
@@ -493,6 +651,7 @@ void d1_render_frame(void) {
     g_last_draws = g_frame_draws;
     g_last_drawable = g_frame_drawable;
     g_frame_draws = g_frame_drawable = 0;
+    sweep_shaders();
     static time_t last;
     time_t now = time(NULL);
     int report = now - last >= 10;
@@ -578,14 +737,17 @@ void d1_render_summary(void) {
            "(%.1f ms total); last frame %lu draws, %lu with both shaders translated",
            g_counts[0][0], g_counts[0][1], g_counts[0][2], g_counts[1][0], g_counts[1][1], g_counts[1][2],
            g_ms_x1000 / 1000.0, g_last_draws, g_last_drawable);
-    d1_log("[render] shader cache: %d entries for %lu vertex and %lu pixel shader addresses (%lu texture-type variants); %lu reused the translation of the same code seen at another address; %lu replaced because a different shader was loaded at the same address, %lu not made (cache full)",
-           g_ncache, g_distinct[0], g_distinct[1], g_variants, g_shared, g_stale, g_cache_full);
+    d1_log("[render] shader cache: %d entries (%lu texture-type variants made); %lu reused the translation of the same code seen at another address; %lu replaced because a different shader was loaded at the same address, %lu dropped after long disuse, %lu not made (cache full)",
+           g_ncache, g_variants, g_shared, g_stale, g_swept, g_cache_full);
     if (d1_draw_flatten())
         d1_log("[render] flattened descriptor loads: %lu shaders use them, %lu still read some tables from game memory", g_flat_shaders, g_unflat_shaders);
     if (g_gaps[0]) d1_log("[render] instructions not yet translated:%s", g_gaps);
-    if (g_dispatches)
+    if (g_dispatches && !g_cs_run)
         d1_log("[compute] %lu dispatches so far (%lu thread groups in direct ones) from %d compute shaders: skipped",
                g_dispatches, g_dispatch_groups, g_ncs);
+    else if (g_dispatches)
+        d1_log("[compute] %lu dispatches so far from %d compute shaders: %lu run; shaders %lu ok / %lu with gaps / %lu failed",
+               g_dispatches, g_ncs, g_cs_run, g_counts[2][0], g_counts[2][1], g_counts[2][2]);
     pthread_mutex_unlock(&g_lock);
     d1_draw_stats();
     d1_kernel_wait_stats();

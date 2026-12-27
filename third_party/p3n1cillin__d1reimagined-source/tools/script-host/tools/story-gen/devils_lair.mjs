@@ -6,7 +6,7 @@
 // the order of the capture's phase triggers are evidence; which squad belongs to which step, the order of the waves and every
 // condition that ends a step without a trigger or volume row are stand-ins of ours.
 import path from "node:path";
-import { cappedWaits } from "../strike-gen/carry.mjs";
+import { spent } from "../strike-gen/carry.mjs";
 import { lairOrders } from "../strike-gen/lair_orders.mjs";
 import { OUT, write } from "../strike-gen/lib.mjs";
 import { INTERACT_CLASS } from "./common.mjs";
@@ -16,9 +16,10 @@ const REF = "enc_refinery_portal1";
 const BLAST = "enc_blast_portal1";
 const SHIP = "enc_ship_portal1";
 
-// Stand-in (ours): no squad blocks the strike for ever. Every wait on squads is capped (survivors stay); only the boss's death is not.
-const capped = (e, ...pats) => `sleep_until_timeout(${e.D(...pats)}, 240)  # stand-in, ours: capped`;
-const fight = (e, ...pats) => `${e.P(...pats)}\n    ${capped(e, ...pats)}`;
+// No clock ends a fight in which something happens: ordinary waits are the shared ones (strike-gen/carry.mjs), which also go on once the fight
+// has been idle for 180 s. The tank's and the boss's waits are pure, and so is the guards' before Sepiks.
+const dead = (e, ...pats) => `sleep_until(${spent(e.D(...pats))})`;
+const fight = (e, ...pats) => `${e.P(...pats)}\n    ${dead(e, ...pats)}`;
 
 export const spec = {
   world: W,
@@ -27,7 +28,7 @@ export const spec = {
   pad: 8,
   generic: true, // the console's device position below must not turn off the shared squad arming
   extraClasses: [[`${W}_interact`, INTERACT_CLASS(W, "Used by the refinery's console.")]],
-  rootComment: `The Devils' Lair (world cosmo_portal_1; activity 302 and the heroic, nightfall and playlist activities that name the same world). The root starts nothing of its own: it declares the eight phase rows of its bundle in the order of the number in their names, and each phase is the mission file beside it. Authored for this project from the rows of the content export and the order of a live capture's triggers (Xbox 360, build 51539); it is not Bungie's script. STAND-INS (ours), all of them: which squads belong to which step and the order of the waves; squads placed directly in place of their dropships; the tank and the boss as the kill that ends their step; the two doors opened after the tank; the console's fallback (180 s after the fight before it); every wait on squads but the boss's capped at 240 s; no hard wipe.`,
+  rootComment: `The Devils' Lair (world cosmo_portal_1; activity 302 and the heroic, nightfall and playlist activities that name the same world). The root starts nothing of its own: it declares the eight phase rows of its bundle in the order of the number in their names, and each phase is the mission file beside it. Authored for this project from the rows of the content export and the order of a live capture's triggers (Xbox 360, build 51539); it is not Bungie's script. STAND-INS (ours), all of them: which squads belong to which step and the order of the waves; squads placed directly in place of their dropships; the tank and the boss as the kill that ends their step; the two doors opened after the tank; the console's fallback (180 s after the fight before it); no hard wipe.`,
   regionsComment: `The regions are the slice sets' own (FNV-1 of the names equals the region hashes: rocketyard is slice set 160, refinery 152, blast 16, ship 168), in the order the capture walks them. The start is the Rocket Yard (160), as the activity table says.`,
   phases: [
     {
@@ -111,35 +112,37 @@ obj_s1_phase03_m1.finish()`,
       name: "phase04",
       region: "blast",
       short: "the Devil Walker",
-      comment: `the tank. One player objective; the fight starts at the phase's own volume (pt_play_s01_x100_s01_x110, the first trigger of the capture in this region) and the objective is done when the Devil Walker (sq_tank) is dead. The door of the phase is then opened (when it opens is ours).`,
+      comment: `the tank. One player objective; the fight starts at the phase's own volume (pt_play_s01_x100_s01_x110, the first trigger of the capture in this region) and the objective is done when the Devil Walker (sq_tank) is dead. The door of the phase stands shut from the start and is opened then, as in one recording of the original.`,
       objectives: ["obj_s1_phase04_m1"],
       trigs: ["pt_play_s01_x100_s01_x110"],
       decls: [["object", "o_cosmo_strike01_door01"]],
       encs: [BLAST],
-      body: `pt_play_s01_x100_s01_x110.reset()  # armed before the lines
+      body: `o_cosmo_strike01_door01.create()  # stands shut until the Walker is dead
+o_cosmo_strike01_door01.set_device_position(0)
+pt_play_s01_x100_s01_x110.reset()  # armed before the lines
 obj_s1_phase04_m1.announce()
 # the party can pass the volume during phase03's completion line, before this phase can arm it: the wait is bounded
 sleep_until_timeout(pt_play_s01_x100_s01_x110.is_triggered(), 30)  # open value: ours
 ${BLAST}.begin_tank()
 sleep_until(${BLAST}.tank_cleared())
 obj_s1_phase04_m1.finish()
-o_cosmo_strike01_door01.create()
 o_cosmo_strike01_door01.set_device_position(1)`,
     },
     {
       name: "phase05",
       region: "ship",
       short: "into the Lair: to Sepiks and past its guards",
-      comment: `into the Lair. The hangar door is opened (ours), a goto objective is done at its volume, then the second objective: the guards fight at the arena's entry volume (pt_arenaentry01) and the objective is done when they are dead. That the four sq_bossbattle_fallen squads are the guards is ours.`,
+      comment: `into the Lair. The hangar door stands shut until the goto objective is done at its volume (as in one recording of the original), then the second objective: the guards fight at the arena's entry volume (pt_arenaentry01) and the objective is done when they are dead. That the four sq_bossbattle_fallen squads are the guards is ours.`,
       objectives: ["obj_s1_phase05_m1", "obj_s1_phase05_m2"],
       decls: [["object", "o_cosmo_strike01_hangar_door01"]],
       encs: [SHIP],
-      body: `o_cosmo_strike01_hangar_door01.create()
-o_cosmo_strike01_hangar_door01.set_device_position(1)
+      body: `o_cosmo_strike01_hangar_door01.create()  # stands shut until the party is at it
+o_cosmo_strike01_hangar_door01.set_device_position(0)
 ${SHIP}.arm_entry()
 obj_s1_phase05_m1.announce()
 sleep_until(obj_s1_phase05_m1.reached())
 obj_s1_phase05_m1.finish()
+o_cosmo_strike01_hangar_door01.set_device_position(1)
 obj_s1_phase05_m2.announce()
 ${SHIP}.begin_guards()
 sleep_until(${SHIP}.guards_cleared())
@@ -174,7 +177,7 @@ set_activity_complete()`,
     {
       bundle: REF,
       orders: lairOrders,
-      header: `The refinery: the encounter of phase01 to phase03 (slice set 152). The trash squads, the Fallen and Hive playfight, the three laser webs with their nut blocks and behaviour objects, the console (sp_placement_array) with the Ghost's scan cage, and three waves: suppressors01-03 with fallen01a and 01b, then 01c once 3 or fewer of a and b are left, then the Shank squads fallen01d and 01e once a, b and c are down; then the fallen02 squads; then the Hive squads and the fallen03 with suppressors04 and 05 (their captain is in fallen03c). One web falls after each wave. The order of the console, the first wave and the webs is the original's. STAND-INS (ours): which squads make waves two and three; the web falls on the death of its whole wave, except that the two flying Shank squads are waited on for 90 s at most after their placement, so one that cannot be reached or is miscounted never blocks the strike; a wait on squads ends after 240 s with the survivors left; a console not used within 180 s of the fight before it ending (itself capped) starts the scan by itself, so the step is never a dead end. Also ours: which squad takes which task of the bundle's AI objectives (tools/strike-gen/lair_orders.mjs). Not written: the laser web's pusher, the squad groups and the firing areas.`,
+      header: `The refinery: the encounter of phase01 to phase03 (slice set 152). The trash squads, the Fallen and Hive playfight, the three laser webs with their nut blocks and behaviour objects, the console (sp_placement_array) with the Ghost's scan cage, and three waves: suppressors01-03 with fallen01a and 01b, then 01c once 3 or fewer of a and b are left, then the Shank squads fallen01d and 01e once a, b and c are down; then the fallen02 squads; then the Hive squads and the fallen03 with suppressors04 and 05 (their captain is in fallen03c). One web falls after each wave. The order of the console, the first wave and the webs is the original's. STAND-INS (ours): which squads make waves two and three; the web falls on the death of its whole wave, except that no clock ends a wave that is being fought (a squad the client never reports is carried on by the shared wait, and a wave in which nothing changes for 180 s goes on; the tank and the boss never); a console not used within 180 s of the fight before it ending starts the scan by itself, so an unreported use is never a dead end. Also ours: which squad takes which task of the bundle's AI objectives (tools/strike-gen/lair_orders.mjs). Not written: the laser web's pusher, the squad groups and the firing areas.`,
       extraDecls: [`${W}_interact sp_placement_array`],
       body(e) {
         e.bools.push("scanning = false");
@@ -204,7 +207,7 @@ def begin_waves():
 script sc_waves():
     sp_placement_array.arm()
     # stand-in, ours: never a dead end, and the countdown starts only once the fight before the console is over
-    sleep_until_timeout(sp_placement_array.used() or ${e.D(/^sq_trash01_/, /^sq_playfight_/)}, 240)
+    sleep_until(sp_placement_array.used() or ${spent(e.D(/^sq_trash01_/, /^sq_playfight_/))})
     sleep_until_timeout(sp_placement_array.used(), 180)
     sp_placement_array.disarm()
     sp_placement_array._object.set_device_position(0.1)
@@ -216,12 +219,12 @@ script sc_waves():
     ${e.P(/^sq_objective_suppressors0[1-3]$/, /^sq_objective_fallen01[ab]$/)}
     # stand-in, ours: a 0 reported before a squad has spawned is not a loss
     sleep_until_timeout(sq_objective_fallen01a.was_reported_alive() and sq_objective_fallen01b.was_reported_alive(), 15)
-    sleep_until_timeout(sq_objective_fallen01a.alive_count() + sq_objective_fallen01b.alive_count() <= 3 or ${e.D(/^sq_objective_fallen01[ab]$/)}, 240)
+    sleep_until(sq_objective_fallen01a.alive_count() + sq_objective_fallen01b.alive_count() <= 3 or ${spent(e.D(/^sq_objective_fallen01[ab]$/))})
     ${e.P("sq_objective_fallen01c")}
-    ${capped(e, /^sq_objective_fallen01[a-c]$/)}
+    ${dead(e, /^sq_objective_fallen01[a-c]$/)}
     ${e.P(/^sq_objective_fallen01[de]$/)}
-    sleep_until_timeout(${e.D(/^sq_objective_fallen01[de]$/)}, 90)  # stand-in, ours: flying squads, capped
-    ${capped(e, /^sq_objective_suppressors0[1-3]$/)}
+    ${dead(e, /^sq_objective_fallen01[de]$/)}
+    ${dead(e, /^sq_objective_suppressors0[1-3]$/)}
     sleep(3)
 ${drop(0)}
     waves = 1
@@ -234,6 +237,7 @@ ${drop(1)}
     sleep(2)
     o_ghost_scan_cage_orb.delete_object()
     o_ghost_scan_cage_cyln.delete_object()
+    sp_placement_array._object.set_device_position(1)  # the scan is done
     sleep(1)
 ${drop(2)}
     waves = 3
@@ -256,7 +260,7 @@ def wave_count():
 
 script sc_tank():
     ${e.P("sq_tank", /^sq_fallen_(left|right|mid|rear|door)\d+$/, /^sq_fallen_shanks0[12]$/)}
-    ${capped(e, "sq_tank")}
+    sleep_until(${e.D("sq_tank")})
     tank_done = true
 
 def tank_cleared():
@@ -280,7 +284,9 @@ def begin_guards():
 
 script sc_guards():
     sleep_until(pt_arenaentry01.is_triggered())
-    ${fight(e, /^sq_bossbattle_fallen0[1-4]$/)}
+    ${e.P(/^sq_bossbattle_fallen0[1-4]$/)}
+    # the boss comes after these: no time limit of any kind (a tester's report, and the lab's run of 26 Dec: Sepiks placed with nobody there)
+    sleep_until(${e.D(/^sq_bossbattle_fallen0[1-4]$/)})
     guards_done = true
 
 def guards_cleared():
@@ -294,15 +300,18 @@ script sc_boss():
     sc_adds.wake()
     wait_fall(sq_bossbattle_boss01__servitor)
     sleep_until(${e.D("sq_bossbattle_boss01")})
+    # those who joined the fight fall with Sepiks (testers' accounts of the original)
+    for sq in [${["reinf01", "shanks01", "reinf02", "shanks02", "dropsquad01", "dropsquad02", "sweeper01", "shanks03", "shanks04"].map((n) => `sq_bossbattle_${n}`).join(", ")}]:
+        sq.kill()
     boss_done = true
 
 # no wave is placed once Sepiks is dead
 script sc_adds():
     ${e.P("sq_bossbattle_reinf01", "sq_bossbattle_shanks01")}
-    sleep_until_timeout(boss_done or ${e.D("sq_bossbattle_reinf01", "sq_bossbattle_shanks01")}, 240)  # stand-in, ours: capped
+    sleep_until(boss_done or ${spent(e.D("sq_bossbattle_reinf01", "sq_bossbattle_shanks01"))})
     if not boss_done:
         ${e.P("sq_bossbattle_reinf02", "sq_bossbattle_shanks02")}
-        sleep_until_timeout(boss_done or ${e.D("sq_bossbattle_reinf02", "sq_bossbattle_shanks02")}, 240)  # stand-in, ours: capped
+        sleep_until(boss_done or ${spent(e.D("sq_bossbattle_reinf02", "sq_bossbattle_shanks02"))})
     if not boss_done:
         ${e.P(/^sq_bossbattle_(dropsquad0[12]|sweeper01|shanks0[34])$/)}
 
@@ -314,10 +323,6 @@ def boss_cleared():
 };
 
 export function readme() {
-  cappedWaits(W, {
-    standing: "In this world a squad reported alive is still capped: the script stops waiting on it after 240 s (90 s for the two flying Shank squads of the refinery) and goes on, the survivors left. Only the boss's death has no cap.",
-    clock: "In this world a clock can end a step: the caps above, and the console's 180 s fallback.",
-  });
   write(path.join(OUT, W, "README.md"), `<!-- SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project -->
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 # ${W}: the project's own The Devils' Lair script (build 56578)

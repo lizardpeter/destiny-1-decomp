@@ -20,6 +20,7 @@ script init(): pass
 script complete(): pass
 
 script main():
+    strike_tracker_southerntides.shut_gates()
     pf_find_charge.announce()
     strike_tracker_southerntides.begin_campus()
     sleep_until(pf_find_charge.reached())
@@ -29,9 +30,13 @@ script main():
     strike_tracker_southerntides.begin_charge()
     sleep_until(strike_tracker_southerntides.charge_taken())
     pf_get_charge.finish()
+    strike_tracker_southerntides.open_first_gate()
     pf_bring_charge.announce()
     strike_tracker_southerntides.arm_deliver()
     strike_tracker_southerntides.begin_timotaurs()
+    sleep_until(strike_tracker_southerntides.first_delivered())
+    strike_tracker_southerntides.open_second_gate()
     sleep_until(strike_tracker_southerntides.delivered())
-    sleep_until(strike_tracker_southerntides.timotaurs_cleared())
+    strike_tracker_southerntides.open_last_gate()
+    # two recordings of the original end it under 1 s after the last delivery: the timotaurs are fought on behind it (ours)
     pf_bring_charge.finish()

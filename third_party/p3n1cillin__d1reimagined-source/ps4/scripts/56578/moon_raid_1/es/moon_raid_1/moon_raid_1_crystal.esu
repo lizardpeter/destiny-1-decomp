@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\moon_raid_1\moon_raid_1_crystal.esu
+#
+# The crystal of the crystal room (row crystal.o_crystal), where Crota's fight is
+# begun. A device: its light and its state go by its position. Our name for the class.
+
+object o_crystal
+
+def raise():
+    o_crystal.create()
+    o_crystal.set_device_position(0)
+
+def wake_up():
+    o_crystal.set_device_position(1)
+
+# Crota's room is furnished: one run of the original has it at 0.75 from the start of that phase until the party stands there.
+def ready():
+    o_crystal.set_device_position(0.75)
+
+def rest():
+    o_crystal.set_device_position(0)

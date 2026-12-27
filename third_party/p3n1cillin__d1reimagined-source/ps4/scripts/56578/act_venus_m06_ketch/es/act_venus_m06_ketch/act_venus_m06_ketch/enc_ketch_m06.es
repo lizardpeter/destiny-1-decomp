@@ -13,6 +13,7 @@
 
 @activity_bundle("enc_ketch_m06")
 bool throne_done = false
+bool throne_placed = false
 trigger_volume tv_hall
 player_trigger pt_hall bind(tv_hall)
 trigger_volume tv_right_mc
@@ -64,6 +65,10 @@ act_venus_m06_ketch_squadwait cw_15
 act_venus_m06_ketch_squadwait cw_16
 act_venus_m06_ketch_squadwait cw_17
 act_venus_m06_ketch_squadwait cw_18
+
+# his entrance, as a recording of the original orders it
+command_script cs_entrance_captain():
+    scripted_sequence("0xAC48BEB4")
 
 def arm_squad(sq):
     sq.set_objective(obj_ketch_m06)
@@ -181,6 +186,141 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_venus_m06_ketch: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending():
+            if idle_after([sq_equipment01, sq_equipment02, sq_equipment03, sq_hall_dregs, sq_hall_vandals, sq_control_anchor, sq_control01, sq_control02, sq_control03, sq_control_servitor, sq_control_right_mc, sq_control_left_mc, sq_throne_front, sq_throne_back, sq_captain_dreg01, sq_captain_dreg02, sq_captain_shanks01, sq_captain_shanks02, sq_captain_vandals], []) > 0:
+                cw_0.give_up("sq_equipment01", sq_equipment01, false)
+                cw_1.give_up("sq_equipment02", sq_equipment02, false)
+                cw_2.give_up("sq_equipment03", sq_equipment03, true)
+                cw_3.give_up("sq_hall_dregs", sq_hall_dregs, true)
+                cw_4.give_up("sq_hall_vandals", sq_hall_vandals, true)
+                cw_5.give_up("sq_control_anchor", sq_control_anchor, true)
+                cw_6.give_up("sq_control01", sq_control01, true)
+                cw_7.give_up("sq_control02", sq_control02, true)
+                cw_8.give_up("sq_control03", sq_control03, true)
+                cw_9.give_up("sq_control_servitor", sq_control_servitor, true)
+                cw_10.give_up("sq_control_right_mc", sq_control_right_mc, false)
+                cw_11.give_up("sq_control_left_mc", sq_control_left_mc, false)
+                cw_12.give_up("sq_throne_front", sq_throne_front, true)
+                cw_13.give_up("sq_throne_back", sq_throne_back, true)
+                cw_14.give_up("sq_captain_dreg01", sq_captain_dreg01, true)
+                cw_15.give_up("sq_captain_dreg02", sq_captain_dreg02, true)
+                cw_16.give_up("sq_captain_shanks01", sq_captain_shanks01, true)
+                cw_17.give_up("sq_captain_shanks02", sq_captain_shanks02, true)
+                cw_18.give_up("sq_captain_vandals", sq_captain_vandals, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_equipment03:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hall_dregs:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hall_vandals:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_control_anchor:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_control01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_control02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_control03:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_control_servitor:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_throne_front:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_throne_back:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_captain_dreg01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_captain_dreg02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_captain_shanks01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_captain_shanks02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_captain_vandals:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_equipment01:
+        return cw_0.still_for()
+    if sq == sq_equipment02:
+        return cw_1.still_for()
+    if sq == sq_equipment03:
+        return cw_2.still_for()
+    if sq == sq_hall_dregs:
+        return cw_3.still_for()
+    if sq == sq_hall_vandals:
+        return cw_4.still_for()
+    if sq == sq_control_anchor:
+        return cw_5.still_for()
+    if sq == sq_control01:
+        return cw_6.still_for()
+    if sq == sq_control02:
+        return cw_7.still_for()
+    if sq == sq_control03:
+        return cw_8.still_for()
+    if sq == sq_control_servitor:
+        return cw_9.still_for()
+    if sq == sq_control_right_mc:
+        return cw_10.still_for()
+    if sq == sq_control_left_mc:
+        return cw_11.still_for()
+    if sq == sq_throne_front:
+        return cw_12.still_for()
+    if sq == sq_throne_back:
+        return cw_13.still_for()
+    if sq == sq_captain_dreg01:
+        return cw_14.still_for()
+    if sq == sq_captain_dreg02:
+        return cw_15.still_for()
+    if sq == sq_captain_shanks01:
+        return cw_16.still_for()
+    if sq == sq_captain_shanks02:
+        return cw_17.still_for()
+    if sq == sq_captain_vandals:
+        return cw_18.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -265,9 +405,23 @@ script sc_throne():
     pt_throne.reset()
     sleep_until(pt_throne.is_triggered())
     place_squads([sq_throne_captain, sq_captain_dreg01, sq_captain_dreg02, sq_captain_shanks01, sq_captain_shanks02, sq_captain_vandals], [])
+    sleep(0.5)
+    sq_throne_captain__captain.execute(cs_entrance_captain())
+    throne_placed = true
     wait_fall(sq_throne_captain__captain)
     sleep_until(squads_dead([sq_captain_dreg01, sq_captain_dreg02, sq_captain_shanks01, sq_captain_shanks02, sq_captain_vandals], []))
     throne_done = true
 
+def captain_placed():
+    return throne_placed
+
 def captain_dead():
     return throne_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_equipment01.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_equipment01.area_passed()

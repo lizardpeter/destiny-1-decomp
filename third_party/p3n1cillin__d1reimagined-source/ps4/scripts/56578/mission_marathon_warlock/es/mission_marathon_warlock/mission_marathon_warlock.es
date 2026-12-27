@@ -44,7 +44,12 @@ mission_marathon_warlock_mission2 attune_arc_02_phase
 mission_marathon_warlock_mission3 attune_arc_cinematic_02a_phase
 mission_marathon_warlock_mission4 unleash_arc_03_phase
 
+# flags every player holds for the whole activity (recorded; no name found for them)
+activity_flag player1_activity_flag
+
 @startup()
 script ss_mission_marathon_warlock():
     print("script startup")
+    player1_activity_flag.import_only_bind("0xF24FAF96")
+    player1_activity_flag.activate()
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)

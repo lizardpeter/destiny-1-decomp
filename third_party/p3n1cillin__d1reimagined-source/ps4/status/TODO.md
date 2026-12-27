@@ -23,7 +23,7 @@ a local boot acceptance result.
 > - [x] Moon mission in `act_moon_m3_lowercitadel` can complete when one rear squad falls (fix merged, #1053; not yet seen in game).
 > - [x] Script host distinguishes squads the client never reported from those it reported alive (#1052).
 > - [ ] Audit the remaining mission waits and run them against client reports.
-> - [ ] Wipe handling for 56578: after "every player dead" nothing restarts the encounter (`D1_AH_HARD_WIPE` off, contract from another build, untested).
+> - [ ] Wipe handling for 56578: the step starts over 8 s after everybody is dead in a darkness zone (`D1_AH_HARD_WIPE=1`, seen with two players in Crota's End, lab, 25 December 2026). Open: after the wipe the dead still wait out their respawn time; a teammate's revive has not been seen.
 > - [ ] Story missions left early with no logged reason: `act_moon_m7_selection` (objective trigger not sent in two sessions), `act_venus_m01_engineering` (entrance phases).
 > - [ ] Tester-reported, unverified by us: Chamber of Night final room, doors not opening in some missions, padlocked slots, Sparrows, "it's invisible".
 > - [ ] Item manager on Our servers: switch on and see it in game.

@@ -15,6 +15,7 @@ player_monitor pm_trigger bind(_triggervolume)
 
 def raise():
     o_well.create()
+    o_well.set_device_position(0.2)  # the position a recording of the original makes it with
 
 def reached():
     return pm_trigger.test_any_inside()

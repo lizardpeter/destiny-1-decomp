@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\quest_safari\quest_safari_oracle.esu
+#
+# One Vex Oracle of the bridge: it stands, sings its note from where it stands and goes once
+# destroyed. It has no time and leaves no mark (the raid's class, venus_raid_1_oracle.esu, has
+# both). Our name for the class.
+
+object _destruct
+sequence _sound
+bool standing = false     # it is up
+
+def appear():
+    standing = true
+    sc_song.restart()
+
+script sc_song():
+    _destruct.create()
+    sleep(0.5)
+    _sound.start(_destruct)
+    sleep(2)
+    _sound.stop()
+    sleep_until_timeout(not _destruct.is_alive(), 15)  # open value: ours; one nobody destroys goes by itself
+    _destruct.delete_object()
+    standing = false

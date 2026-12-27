@@ -63,6 +63,8 @@ act_mars_m01_valley_squadwait cw_2
 act_mars_m01_valley_squadwait cw_3
 
 # The wait on a squad (ours, see act_mars_m01_valley_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
+static_array<object, 10> can_objects_dynamic
+encounter_handle bundle_11b7a83e  # recorded sequences
 def carry_mark(sq):
     if sq == sq_boss_phalanx_a:
         cw_0.mark()
@@ -100,6 +102,73 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_mars_m01_valley: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending():
+            if idle_after([sq_boss_phalanx_a, sq_boss_phalanx_b, sq_boss_phalanx_c, sq_boss], []) > 0:
+                cw_0.give_up("sq_boss_phalanx_a", sq_boss_phalanx_a, true)
+                cw_1.give_up("sq_boss_phalanx_b", sq_boss_phalanx_b, true)
+                cw_2.give_up("sq_boss_phalanx_c", sq_boss_phalanx_c, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_boss_phalanx_a:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_boss_phalanx_b:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_boss_phalanx_c:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_boss:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_boss_phalanx_a:
+        return cw_0.still_for()
+    if sq == sq_boss_phalanx_b:
+        return cw_1.still_for()
+    if sq == sq_boss_phalanx_c:
+        return cw_2.still_for()
+    if sq == sq_boss:
+        return cw_3.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -202,6 +271,7 @@ def console_used():
 
 def console_disarm():
     sp_placement_console.disarm()
+    sp_placement_console.scan(0.45, 4.5)
 
 def begin_boss():
     lane_cage.wake()
@@ -260,3 +330,32 @@ def psions_thinned():
 
 def boss_cleared():
     return boss_done
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sq_road_front_legionary.area_passed()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    can_objects_dynamic[0].create()
+    can_objects_dynamic[1].create()
+    can_objects_dynamic[2].create()
+    can_objects_dynamic[3].create()
+    can_objects_dynamic[4].create()
+    can_objects_dynamic[5].create()
+    can_objects_dynamic[6].create()
+    can_objects_dynamic[7].create()
+    can_objects_dynamic[8].create()
+    can_objects_dynamic[9].create()
+
+@startup()
+script sc_area():
+    make_area()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sp_placement_console.used())
+    sleep(1.9)
+    bundle_11b7a83e.seq_dialog_checkpoint_console_complete.cue_start()
+# end of recorded sequences

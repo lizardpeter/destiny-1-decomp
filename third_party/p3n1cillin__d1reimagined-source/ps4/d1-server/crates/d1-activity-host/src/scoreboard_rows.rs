@@ -42,7 +42,9 @@
 //! [`Columns::default`], for missions. Every Crucible mode's definition starts with the same 30
 //! stats instead ([`Columns::crucible`]): `deaths` is at 19 and `score` at 20, where the mission
 //! list has a death counter. Their team lists start with `score`; the global list is unknown and
-//! left empty. `D1_AH_CRUCIBLE_COLUMNS` replaces them.
+//! left empty. `D1_AH_CRUCIBLE_COLUMNS` replaces them. Each raid has a definition of its own, with pages
+//! per encounter that pick the columns the screen shows ([`raid_columns`], [`raid_page`]). The client reads the
+//! raid's own definition only with `D1_AH_OWN_RULES=1`; without it a raid's board goes out in the mission list.
 //!
 //! ## The lifetime's named values (`score_to_win`)
 //!
@@ -79,6 +81,34 @@ pub const ROW_STAT_COUNT: usize = 0xC;
 pub const ROW_STATS: usize = 0x10;
 pub const ROW_STAT_CAPACITY: usize = 64;
 pub const ROW_REWARD_COUNT: usize = 0x110;
+/// A row's rewards: typed values, `0xE0` apart, the payload `0x10` in. In 35 private captures of the original
+/// (build 51539) a row named at most one, always an instanced item (weapon, armour, ship).
+pub const ROW_REWARDS: usize = 0x120;
+pub const REWARD_TAG: u32 = 0x8080_19A8;
+pub const REWARD_PAYLOAD: usize = 0x10;
+pub const REWARD_SIZE: usize = 200;
+/// The item element inside the payload, and its content index.
+pub const ITEM_ELEMENT_SIZE: usize = 0xB8;
+const ITEM_CONTENT_INDEX: usize = 0x24;
+
+/// Put `element` (a decoded `0x80801732` item) on the board as the reward of the player whose row names `id`.
+/// False when there is no such row or the element has another size.
+pub fn set_reward(b: &mut [u8], id: [u8; 8], element: &[u8]) -> bool {
+    let mut rows = (0..PLAYER_CAPACITY).map(|i| PLAYER_ROWS + PLAYER_STRIDE * i);
+    let Some(row) = rows.find(|r| b.len() >= SIZE && b[*r..r + 8] == id) else { return false };
+    if element.len() != ITEM_ELEMENT_SIZE {
+        return false;
+    }
+    let at = row + ROW_REWARDS;
+    put_i32(b, row + ROW_REWARD_COUNT, 1);
+    b[at..at + 4].copy_from_slice(&REWARD_TAG.to_le_bytes());
+    let p = at + REWARD_PAYLOAD;
+    b[p..p + REWARD_SIZE].fill(0);
+    b[p..p + ITEM_ELEMENT_SIZE].copy_from_slice(element);
+    b[p + 0xB8..p + 0xBC].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+    b[p + 0xBC..p + 0xBE].copy_from_slice(&element[ITEM_CONTENT_INDEX..ITEM_CONTENT_INDEX + 2]);
+    true
+}
 
 pub const TEAM_COUNT: usize = 0x4A10;
 pub const TEAM_ROWS: usize = 0x4A14;
@@ -125,6 +155,43 @@ pub const OPTION_STRIDE: usize = 24;
 pub const OPTION_CAPACITY: usize = 50;
 /// `score_to_win`, the one option the client reads (`0x4001A0`).
 pub const SCORE_TO_WIN: u32 = 0xBE4D_B480;
+
+/// A raid's own board, by its world: column 0 is the orbs created, 1 the kills. The third, precision
+/// kills in three of the four, stays empty: no client report names one. Read from build 56578's scoreboard definitions. `None`: the mission list.
+pub fn raid_columns(world: &str) -> Option<Columns> {
+    let count = match world {
+        "venus_raid_1" => 34,
+        "moon_raid_1" => 15,
+        "raid_epiphany" => 54,
+        "raid_promise" => 52,
+        _ => return None,
+    };
+    let mut player = vec![None; count];
+    player[0] = Some(fnv1("orbs_created"));
+    player[1] = Some(fnv1("kills"));
+    Some(Columns { player, team: Vec::new(), global: Vec::new() })
+}
+
+/// The definition's page for a raid's script phase ([`CATEGORY`]), else [`NONE_HASH`]. Page hashes read from
+/// build 56578's scoreboard definitions; which phase each belongs to is matched by the encounter.
+pub fn raid_page(world: &str, phase: &str) -> u32 {
+    match (world, phase) {
+        ("venus_raid_1", "bridge_phase01") => 0x80FC_1B96,
+        ("venus_raid_1", "bridge_phase02") => 0x153C_89BE,
+        ("venus_raid_1", "bridge_phase03") => 0xDAA8_7108,
+        ("venus_raid_1", "pit_phase00") => 0xE12C_5D5C,
+        ("venus_raid_1", "throne_phase02") => 0xC877_9C49,
+        // Crota's End: the two pages of the recorded boards, by the time in that run.
+        ("moon_raid_1", "raid1_abyss_maze_phase") => 0xF263_0B0A,
+        ("moon_raid_1", "raid1_lens_finale_phase") => 0xF15C_33C3,
+        ("raid_epiphany", "knight_boss_phase") => 0x27CA_16E4,
+        ("raid_epiphany", "ogre_boss_phase") => 0x1413_1016,
+        ("raid_epiphany", "oryx_boss_phase") => 0xB7D2_2610,
+        // shortcut: no page for the other phases or Wrath of the Machine: which of their pages is
+        // whose is not known; a recorded board per encounter settles it.
+        _ => NONE_HASH,
+    }
+}
 
 /// The stat columns, by stat name hash, in each block's order. `None` is a slot the definition
 /// has but this table cannot name; it is sent as 0.
@@ -519,6 +586,36 @@ mod tests {
         assert_eq!(&b[CATEGORY..CATEGORY + 4], &NONE_HASH.to_le_bytes());
     }
 
+    /// The sample board's item element.
+    fn sample_item() -> Vec<u8> {
+        let text = include_str!("../../../../fixtures/56578/postgame/agr-postgame-scoreboard-arcadia-ratio30.draft.txt");
+        let hex = text.split_whitespace().find(|w| w.len() == 2 * SIZE).expect("the image");
+        let at = PLAYER_ROWS + ROW_REWARDS + REWARD_PAYLOAD;
+        let board = d1_oracle::control::hex(hex).unwrap();
+        assert_eq!(board[at - REWARD_PAYLOAD..at - REWARD_PAYLOAD + 4], REWARD_TAG.to_le_bytes());
+        board[at..at + ITEM_ELEMENT_SIZE].to_vec()
+    }
+
+    #[test]
+    fn a_reward_goes_on_its_own_players_row() {
+        let mut b = image(&state(), &Columns::default(), &ids);
+        let plain = b.clone();
+        let mut element = vec![0x5A; ITEM_ELEMENT_SIZE];
+        element[ITEM_CONTENT_INDEX..ITEM_CONTENT_INDEX + 2].copy_from_slice(&3518u16.to_le_bytes());
+        assert!(!set_reward(&mut b, [9; 8], &element), "no row names that player");
+        assert!(!set_reward(&mut b, ids("2").unwrap(), &element[1..]), "not an item element");
+        assert_eq!(b, plain);
+        assert!(set_reward(&mut b, ids("2").unwrap(), &element));
+        let row = PLAYER_ROWS + PLAYER_STRIDE;
+        let (count, tag, p) = (row + ROW_REWARD_COUNT, row + ROW_REWARDS, row + ROW_REWARDS + REWARD_PAYLOAD);
+        assert_eq!(b[count..count + 4], 1u32.to_le_bytes());
+        assert_eq!(b[tag..tag + 4], REWARD_TAG.to_le_bytes());
+        assert_eq!(b[p..p + ITEM_ELEMENT_SIZE], element);
+        assert_eq!(b[p + ITEM_ELEMENT_SIZE..p + REWARD_SIZE], [0, 0, 0, 0x80, 0xBE, 0x0D, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(b[..count], plain[..count], "the other row and this one's stats stay");
+        assert_eq!(b[p + REWARD_SIZE..], plain[p + REWARD_SIZE..]);
+    }
+
     #[test]
     fn a_column_file_names_slots_by_name_or_hash() {
         let c = Columns::parse("kills\n-\n0xcfc7f8d0 # deaths\nteam:\nscore\nglobal:\n").unwrap();
@@ -552,7 +649,8 @@ mod tests {
             eprintln!("SKIP the_images_encode_through_native_rsat: needs the owned eboot (D1_EBOOT)");
             return;
         }
-        let b = image(&state(), &Columns::default(), &ids);
+        let mut b = image(&state(), &Columns::default(), &ids);
+        assert!(set_reward(&mut b, ids("2").unwrap(), &sample_item()));
         let e = d1_rsat::encode(TAG, &b).expect("the scoreboard encodes natively");
         let d = d1_rsat::decode(TAG, &e.payload).expect("and decodes");
         assert_eq!(&d.object[..PLAYER_ROWS + PLAYER_STRIDE * 2], &b[..PLAYER_ROWS + PLAYER_STRIDE * 2], "player rows");

@@ -10,8 +10,10 @@
 # bluff bundle (bundle_d8f569fa, slice 8) places its squads as the first objective starts (ours).
 
 mission_hound_objective bluff_wait_until_guns_generic_objective
+nav_point bluff_guns_nav_point
 mission_hound_goto_nav bluff_goto_bunker_objective
 encounter_handle bundle_d8f569fa
+encounter_handle bundle_7aae6008
 
 script init(): pass
 
@@ -19,9 +21,13 @@ script complete(): pass
 
 script main():
     bluff_wait_until_guns_generic_objective.announce()
+    bluff_wait_until_guns_generic_objective._player_objective.nav_point_activate(bluff_guns_nav_point)  # waypoint: by analogy (ours)
     bundle_d8f569fa.begin_bluff()
-    sleep_until(bundle_d8f569fa.bluff_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_d8f569fa.bluff_cleared() or bundle_7aae6008.passed())
+    bluff_wait_until_guns_generic_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     bluff_wait_until_guns_generic_objective.finish()
     bluff_goto_bunker_objective.announce()
-    sleep_until(bluff_goto_bunker_objective.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(bluff_goto_bunker_objective.reached() or bundle_7aae6008.entered())
     bluff_goto_bunker_objective.finish()

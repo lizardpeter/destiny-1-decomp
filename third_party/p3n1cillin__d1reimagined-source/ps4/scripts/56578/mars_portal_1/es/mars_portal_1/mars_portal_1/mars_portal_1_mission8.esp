@@ -6,6 +6,7 @@
 
 mars_portal_1_objective pf_killsquads_courtyard1
 encounter_handle enc_courtyard_portal1
+encounter_handle bundle_edfb1e57  # recorded sequences
 
 script init(): pass
 
@@ -16,3 +17,17 @@ script main():
     enc_courtyard_portal1.begin_courtyard()
     sleep_until(enc_courtyard_portal1.courtyard_cleared())
     pf_killsquads_courtyard1.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_killsquads_courtyard1.seq_is_done())
+    sleep(1.2)
+    bundle_edfb1e57.mss01_040_030_trigger._dialog_sequence.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(bundle_edfb1e57.mss01_040_030_trigger._dialog_sequence.is_done())
+    sleep(0.8)
+    bundle_edfb1e57.mss01_040_040_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

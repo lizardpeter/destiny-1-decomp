@@ -8,6 +8,8 @@
 # Rocket Yard's ambient squads are not this strike's.
 
 cosmo_portal_1_goto_nav obj_s1_phase00_m1
+encounter_handle enc_refinery_portal1
+encounter_handle bundle_c65adeef  # recorded sequences
 
 script init(): pass
 
@@ -17,5 +19,13 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     obj_s1_phase00_m1.announce()
-    sleep_until(obj_s1_phase00_m1.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(obj_s1_phase00_m1.reached() or enc_refinery_portal1.entered())
     obj_s1_phase00_m1.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_s1_phase00_m1.seq_is_up())
+    bundle_c65adeef.music_intro01.cue_start()
+# end of recorded sequences

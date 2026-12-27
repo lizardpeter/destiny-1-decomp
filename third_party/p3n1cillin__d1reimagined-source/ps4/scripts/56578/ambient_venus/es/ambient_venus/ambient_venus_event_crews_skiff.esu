@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\ambient_venus\ambient_venus_event_crews_skiff.esu
+#
+# One of the seven Skiffs that come out of the Ketch (row
+# <event>.pf_skiffs[n].seq_dropship_skiff). Generated
+# (tools/script-host/tools/story-gen/events.mjs). Row: the names. The order of things is ours. Not
+# Bungie's script.
+
+sequence seq_dropship_skiff

@@ -114,7 +114,7 @@ impl Report {
 
 /// The script folder for an activity, as the sidecar resolves it (`scriptsDirFromEnv` in
 /// `tools/script-host/src/scripts.mjs`): `D1_SCRIPTS_DIR_FOR` is `activity=folder` entries separated
-/// by `;`, else `D1_SCRIPTS_DIR`.
+/// by `;`, else the activity's own folder under `D1_SCRIPTS_DIR`, else that folder itself.
 pub fn scripts_dir_for(activity: &str, dir_for: Option<&str>, main: Option<&str>) -> Option<PathBuf> {
     for entry in dir_for.unwrap_or("").split(';') {
         if let Some((name, dir)) = entry.split_once('=') {
@@ -123,7 +123,9 @@ pub fn scripts_dir_for(activity: &str, dir_for: Option<&str>, main: Option<&str>
             }
         }
     }
-    main.map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from)
+    let main = main.map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from)?;
+    let own = main.join(activity);
+    Some(if !activity.is_empty() && own.join("es").exists() { own } else { main })
 }
 
 /// The script files under `dir` (everything but `.md` notes); an error if it is not a folder or has none.
@@ -507,9 +509,11 @@ pub fn main(opts: &Options) -> i32 {
         eprintln!("check-scripts: no scripted activity is in the worlds {:?}", opts.worlds);
         return 2;
     }
-    let command = config.sidecar.clone();
     let assist_env = config.assist.as_ref().map(d1_activity_host::script_bridge::AssistKnob::sidecar_env).unwrap_or_default();
-    let launch = move |a: &ScriptedActivity| TailLink::spawn(&command, &launch_env(a, &assist_env));
+    let launch = |a: &ScriptedActivity| {
+        let (command, own) = config.sidecar_for(a);
+        TailLink::spawn(command, &[launch_env(a, &assist_env), own].concat())
+    };
     let dir_for = std::env::var("D1_SCRIPTS_DIR_FOR").ok();
     let main_dir = std::env::var("D1_SCRIPTS_DIR").ok();
     let start_phase = start_phase_table();
@@ -727,6 +731,10 @@ mod tests {
         assert_eq!(scripts_dir_for("cine_reveal", Some(for_env.as_str()), Some("main")), Some(PathBuf::from(dir.path())));
         assert_eq!(scripts_dir_for("x", Some(for_env.as_str()), Some("main")), Some(PathBuf::from("main")));
         assert_eq!(scripts_dir_for("x", Some(""), Some(" ")), None);
+        let own = PathBuf::from(dir.path()).join("own_world");
+        std::fs::create_dir_all(own.join("es")).unwrap();
+        assert_eq!(scripts_dir_for("own_world", None, Some(dir.path().as_str())), Some(own));
+        assert_eq!(scripts_dir_for("other_world", None, Some(dir.path().as_str())), Some(PathBuf::from(dir.path())));
     }
 
     #[test]

@@ -170,3 +170,20 @@ script sc_unveil():
     glass_throne_plane.set_device_position(1)
     sleep(3)
     o_ultra_minotaur_fx.set_device_position(0.2)
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    dynamic_object_candy[0].create()
+    dynamic_object_candy[1].create()
+    dynamic_object_candy[2].create()
+    dynamic_object_candy[3].create()
+    dynamic_object_candy[4].create()
+    dynamic_object_candy[5].create()
+    dynamic_object_candy[6].create()
+    dynamic_object_candy[7].create()
+    dynamic_object_candy[8].create()
+    dynamic_object_candy[9].create()
+
+@startup()
+script sc_area():
+    make_area()

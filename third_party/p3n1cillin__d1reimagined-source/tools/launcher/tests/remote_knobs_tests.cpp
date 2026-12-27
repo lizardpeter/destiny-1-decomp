@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Unit tests for the client knobs document (src/remote_knobs.h): the address, key and value validation, the deny rules, the entry limit,
@@ -171,7 +171,7 @@ void shippedAllowFile() {
     const std::string text((std::istreambuf_iterator<char>(in)), {});
     const std::set<std::string> names = d1l::parseAllowList(text);
     EXPECT(names.size() >= 8);
-    for (const char* must : {"D1_GROUND_CAST_INLINE", "D1_CAST_OUT_GUARD", "D1_STALE_NODE_GUARD", "D1_HANDLE_UNHOOK_GUARD"}) EXPECT(names.count(must) == 1);
+    for (const char* must : {"D1_GROUND_CAST_INLINE", "D1_CAST_OUT_GUARD", "D1_STALE_NODE_GUARD", "D1_HANDLE_UNHOOK_GUARD", "D1_DEVICE_ORDERS_ALL"}) EXPECT(names.count(must) == 1);
     // every name line parses (none was silently ignored) and carries a reason comment
     std::size_t lines = 0;
     std::size_t pos = 0;

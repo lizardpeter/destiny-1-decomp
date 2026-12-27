@@ -11,8 +11,9 @@
 # from one run of the live capture (Xbox 360, build 51539) of this same world (provenance label
 # capture); the place of the intro and the outro phase is inferred; the flow inside a phase is
 # read from row names and is ours or inferred wherever it says so. It is not Bungie's script (see
-# the README beside the scripts). The bundle lists the phases in no order. The mission's dialogue
-# and music sequences, its cinematics (but the outro's) and checkpoints are not written.
+# the README beside the scripts). The bundle lists the phases in no order. Of the mission's
+# dialogue and music sequences only the Ghost's lines inside the Wall are played; its cinematics
+# (but the outro's) and checkpoints are not written.
 #
 #   act_cosmo_m0_highway_mission1.esp  cosmo_m0_phase00_highway_intro   the intro (the start, inferred)
 #   act_cosmo_m0_highway_mission2.esp  cosmo_m0_phase00_highway         the first objective
@@ -25,8 +26,9 @@
 # The encounters are the mission's own bundles; none has a name found, so each is a file named for
 # its group id. Which phase and objective a squad belongs to is ours; that one run of the live
 # capture (Xbox 360, build 51539) serves it, and in which order, is from that run of the live
-# capture (Xbox 360, build 51539) (see the README). The dialogue and music bundle (0x3c2f5ed5) and
-# the other slice bundles (public or shared with other worlds) are not written.
+# capture (Xbox 360, build 51539) (see the README). Of the dialogue and music bundle (0x3c2f5ed5)
+# only the Ghost's lines inside the Wall are played; the other slice bundles (public or shared
+# with other worlds) are not written.
 
 @activity_bundle("act_cosmo_m0_highway")
 # The regions are the slice sets' own (FNV-1 of the names equals the region hashes: highway is
@@ -55,8 +57,22 @@ act_cosmo_m0_highway_mission4 cosmo_m0_phase01b_breach
 act_cosmo_m0_highway_mission5 cosmo_m0_phase02_graveyard
 act_cosmo_m0_highway_mission6 cosmo_m0_phase03_hangar
 act_cosmo_m0_highway_mission7 cosmo_m0_phase04_outro
+encounter_handle bundle_3c2f5ed5  # recorded sequences
 
 @startup()
 script ss_act_cosmo_m0_highway():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    sleep(2.1)
+    bundle_3c2f5ed5.seq_d_o1_10.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(c_lifetime_script_utilities.get_lifetime_sensor().is_over())
+    bundle_3c2f5ed5.seq_m_ascent.cue_start()
+# end of recorded sequences

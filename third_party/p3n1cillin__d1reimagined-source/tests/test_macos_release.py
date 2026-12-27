@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+# SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The macOS release zip: macos/make-macos-release.sh, Play-macOS.command, d1-mac.sh's release mode and the workflow.
 
@@ -58,21 +58,14 @@ class StaticTests(unittest.TestCase):
         self.assertIn('"${D1_USE_OWN:-}" != 1', text)
         self.assertIn('bin_dir() { echo "${D1_SERVER_BIN:-$D1_SRC/ps4/d1-server/target/release}"; }', text)
 
-    def test_intel_support(self):
+    def test_universal_servers_and_no_intel_driver(self):
         wf = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("lipo -create", wf)
-        self.assertRegex(wf, r"MOLTENVK_SHA256: [0-9a-f]{64}\b")
-        self.assertRegex(wf, r"MOLTENVK_VERSION: v\d+\.\d+\.\d+\b")
-        self.assertIn("sha256sum -c", wf)
-        self.assertIn("--moltenvk moltenvk", wf)
-        mac = MAC_SH.read_text(encoding="utf-8")
-        self.assertIn('"$(uname -m)" == x86_64', mac)
-        self.assertIn("$D1_EMU/moltenvk/MoltenVK_icd.json", mac)
-        self.assertNotIn("arch -x86_64", mac)
-        play = PLAY.read_text(encoding="utf-8")
-        self.assertIn('"$(uname -m)" == x86_64', play)
-        self.assertIn("experimental and untested", play)
-        self.assertIn("macOS 26", play)
+        for p in (WORKFLOW, *sorted((REPO / "macos").iterdir())):       # an Intel Mac is refused: no driver is shipped or picked for it
+            if p.is_file():
+                self.assertNotRegex(p.read_text(encoding="utf-8"), "(?i)molten|MAC_VK", p.name)
+        self.assertNotIn("arch -x86_64", MAC_SH.read_text(encoding="utf-8"))
+        self.assertIn("macOS 26", PLAY.read_text(encoding="utf-8"))
 
     def test_starter_never_prints_the_key(self):
         text = PLAY.read_text(encoding="utf-8")
@@ -90,7 +83,7 @@ class StaticTests(unittest.TestCase):
             self.skipTest("PyYAML is not installed")
         wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         on = wf.get("on", wf.get(True))
-        self.assertEqual(set(on["workflow_dispatch"]["inputs"]), {"release_tag", "emulator_repo", "emulator_tag", "upload", "arm_runner"})
+        self.assertEqual(set(on["workflow_dispatch"]["inputs"]), {"release_tag", "emulator_tag", "upload", "arm_runner"})
         jobs = wf["jobs"]
         arm = "${{ inputs.arm_runner }}"
         self.assertEqual(on["workflow_dispatch"]["inputs"]["arm_runner"]["default"], "macos-26")
@@ -190,33 +183,6 @@ class BuildTests(unittest.TestCase):
             rel = subprocess.run(["unzip", "-p", str(out), top + "RELEASE.txt"], capture_output=True, text=True).stdout.splitlines()
             self.assertEqual(rel[0], "Project Tiger tester release 9.9.9")
             self.assertTrue(rel[1].startswith("macOS build: ") and COMMIT[:12] in rel[1])
-
-    def test_moltenvk_goes_beside_the_emulator(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            base = self.make_base(work)
-            servers = work / "servers"
-            servers.mkdir()
-            for b in SERVERS:
-                (servers / b).write_text("bin")
-            emu = work / "emu"
-            emu.mkdir()
-            (emu / "shadps4").write_text("emu")
-            mvk = work / "mvk"
-            mvk.mkdir()
-            (mvk / "libMoltenVK.dylib").write_text("vk")
-            (mvk / "MoltenVK_icd.json").write_text("{}")
-            args = ["--base", str(base), "--servers", str(servers), "--emulator", str(emu), "--ui-dist", self.make_ui(work)]
-            bad = self.run_make(work, *args, "--moltenvk", str(work / "nope"), "--out", str(work / "bad.zip"))
-            self.assertNotEqual(bad.returncode, 0)
-            self.assertIn("missing", bad.stderr)
-            out = work / "ok.zip"
-            ok = self.run_make(work, *args, "--moltenvk", str(mvk), "--out", str(out))
-            self.assertEqual(ok.returncode, 0, ok.stderr)
-            names = subprocess.run(["unzip", "-Z1", str(out)], capture_output=True, text=True).stdout.split()
-            top = "ProjectTiger-macos-9.9.9/"
-            for n in ("bin/macos/moltenvk/libMoltenVK.dylib", "bin/macos/moltenvk/MoltenVK_icd.json"):
-                self.assertIn(top + n, names)
 
     def test_a_full_build_needs_the_built_ui(self):
         with tempfile.TemporaryDirectory() as tmp:

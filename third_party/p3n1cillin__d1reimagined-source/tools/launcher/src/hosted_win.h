@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Destiny.exe - playing on the hosted servers, the Windows side (the pure parts are d1l/hosted.h): which servers a start uses, the tester
@@ -17,7 +17,7 @@
 
 namespace d1_hosted {
 
-// %LOCALAPPDATA%\d1reimagined\tester-key.txt ("" when LOCALAPPDATA is not set).
+// %LOCALAPPDATA%\ProjectTiger\tester-key.txt ("" when LOCALAPPDATA is not set).
 std::wstring keyFilePath();
 
 // The saved key as the screens show it: `present` when a file holds a key of the right shape, `masked` its masked text.
@@ -48,7 +48,7 @@ d1l::LocalRelay localRelay();
 bool localServersChosen();
 // launcher.env D1_TEST_RELAY_URL (d1l::testRelayFromEnvText): the Test server's address; "" when not set or not valid. Read at each call.
 std::string testRelay();
-// Saves D1_SERVERS in %APPDATA%\d1reimagined\launcher.env, preserving all other settings.
+// Saves D1_SERVERS in %APPDATA%\ProjectTiger\launcher.env, preserving all other settings.
 bool saveServers(d1l::Servers mode, std::string& error);
 
 // The relay address request (blocking; use a worker thread). `key` is sent as a Bearer token and nothing else is sent. TLS certificates are
@@ -61,6 +61,10 @@ d1l::LinkStart startLink();
 d1l::LinkPoll pollLink(const std::string& poll);
 bool openLink(const std::string& link);
 
+// "Start over" on Our servers, or the Test server (`test`): blocking; use a worker thread; the same request rules as fetchRelay, on the
+// relay's own address.
+d1l::ResetResult resetGuardian(const std::string& key, bool test);
+
 // Friends on our servers (blocking; use a worker thread; the same request rules as fetchRelay). `op` is "refresh" (GET) or request / accept /
 // decline / remove (POST {"name"}). The result is the "state/friends" bridge message (d1l::encodeFriendsMessage), never an empty string.
 std::string friendsMessage(const std::string& key, const std::string& op, const std::string& name);
@@ -69,7 +73,7 @@ std::string friendsMessage(const std::string& key, const std::string& op, const 
 // account (`start` "fresh" or "geared") or renames it (`start` empty). The key is sent as a Bearer token and appears nowhere else.
 d1l::AccountAnswer fetchAccount(const std::string& key);
 d1l::AccountAnswer putAccount(const std::string& key, const std::string& name, const std::string& start);
-// %LOCALAPPDATA%\d1reimagined\account.json: {"name","account","start"}, display only (never the key). False when there is none or it is not valid.
+// %LOCALAPPDATA%\ProjectTiger\account.json: {"name","account","start"}, display only (never the key). False when there is none or it is not valid.
 bool loadAccountCache(d1l::Account& out);
 void saveAccountCache(const d1l::Account& a);
 // account.json becomes account-before.json: no screen and no Play uses it any more, but earlier logs hold that name and reports go on hiding it.

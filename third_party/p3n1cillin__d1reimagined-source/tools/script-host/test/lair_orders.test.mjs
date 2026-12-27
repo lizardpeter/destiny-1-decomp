@@ -11,6 +11,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { loadBullshcript } from "../src/bullshcript.mjs";
+import { IncidentTable } from "../src/incidents.mjs";
+import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
+import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
+import { neverPlacedIn } from "../tools/strike-gen/never_placed.mjs";
 import { lairOrders } from "../tools/strike-gen/lair_orders.mjs";
 import { fnv1 } from "../tools/strike-gen/h.mjs";
 
@@ -29,7 +34,8 @@ describe("the orders of the Devils' Lair squads", () => {
         const text = read(world, `${bundle}.es`);
         const squads = [...text.matchAll(/^squad (\w+)$/gm)].map((m) => m[1]);
         assert.ok(squads.length > 0, bundle);
-        for (const sq of squads) {
+        const left = neverPlacedIn(`${bundle}.es`, text);  // never placed by the original: not in the script
+        for (const sq of squads.filter((s) => !left.includes(s))) {
           const order = lairOrders(sq);
           if (NO_ORDERS.test(sq)) { assert.equal(order, null, `${sq} takes no order`); continue; }
           assert.ok(order, `${bundle}: ${sq} has no order`);
@@ -58,4 +64,41 @@ describe("the orders of the Devils' Lair squads", () => {
       }
     });
   }
+});
+
+const noReplay = bundlesPathFor("cosmo_portal_1", process.env) ? false : "no content export (set D1_BUNDLES_DIR)";
+if (noReplay) console.log(`# Sepiks Prime's death skipped: ${noReplay}`);
+describe("Sepiks Prime's death (replay)", { skip: noReplay }, () => {
+  it("takes those who joined the fight with him", async () => {
+    const W = "cosmo_portal_1";
+    const bs = await loadBullshcript();
+    const bundles = readBundlesFile(bundlesPathFor(W, process.env));
+    const { scripts } = synthesiseLifetimeBinders(ScriptSet.fromDir(bs.api, join(SCRIPTS, W)), bundles);
+    const session = await ActivitySession.create({ activity: W, bs, bundles, emit: () => undefined, incidents: IncidentTable.load(), phaseIndex: 6, scripts });
+    const rows = bundles.bundles.flatMap((b) => b.rows.map((r) => ({ ...r, bundle: b.bundle })));
+    const killed = new Set();
+    const take = (out) => {
+      for (const c of out.filter((m) => m.type === "rows").flatMap((m) => m.changes)) {
+        if (c.kind === "squad" && c.state.killed > 0) killed.add(rows.find((r) => r.bundle === c.item.bundle && r.typeIndex === c.item.typeIndex).name);
+      }
+    };
+    const tell = (type, name, more) => {
+      const r = rows.find((x) => x.name === name);
+      take(session.handle({ type, bundle: r.bundle, type_index: r.typeIndex, ...more }));
+    };
+    const wait = (seconds) => { for (let i = 0; i < seconds * session.tickHz; i++) take(session.handle({ now: session.ticks + 1, type: "tick" })); };
+    take(session.handle({ type: "start" }));
+    take(session.handle({ key: "0", type: "player_spawned" }));
+    wait(20);
+    for (const n of ["sq_bossbattle_boss01", "sq_bossbattle_reinf01", "sq_bossbattle_shanks01"]) tell("squad_alive", n, { count: 1 });
+    tell("actor_alive", "sq_bossbattle_boss01__servitor", { alive: true });
+    wait(4);
+    assert.deepEqual([...killed], [], "nobody while he stands");
+    tell("squad_tally", "sq_bossbattle_boss01", { tally: [1] });
+    tell("actor_alive", "sq_bossbattle_boss01__servitor", { alive: false });
+    tell("squad_alive", "sq_bossbattle_boss01", { count: 0 });
+    wait(10);
+    for (const n of ["sq_bossbattle_reinf01", "sq_bossbattle_shanks01"]) assert.ok(killed.has(n), n);
+    assert.ok(!killed.has("sq_bossbattle_boss01"));
+  });
 });

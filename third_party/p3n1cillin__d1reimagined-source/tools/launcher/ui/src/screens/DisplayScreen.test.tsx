@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -78,7 +78,7 @@ describe("Options on the home", () => {
 
   it("the tabs ask for their values, wait while something is unsaved, and Cancel puts the saved values back", () => {
     render(<App />);
-    toPage({ type: "state/info", payload: { rotation: "", players: "", status: "", news: "", teleport: false, language: 1, setup: "", setupState: "", setupNext: "", setupHint: "", activitiesWhy: "" } });
+    toPage({ type: "state/info", payload: { rotation: "", players: "", status: "", news: "", teleport: false, teleportKey: "F1", language: 1, setup: "", setupState: "", setupNext: "", setupHint: "", activitiesWhy: "" } });
     fireEvent.click(button("Options"));
     toPage({ type: "state/display", payload: saved });
     fireEvent.click(screen.getByLabelText("Windowed"));
@@ -95,7 +95,7 @@ describe("Options on the home", () => {
 
   it("opens the Display page, and Other settings opens the launcher's own screen", () => {
     render(<App />);
-    toPage({ type: "state/info", payload: { rotation: "", players: "", status: "", news: "", teleport: false, language: 1, setup: "", setupState: "", setupNext: "", setupHint: "", activitiesWhy: "" } });
+    toPage({ type: "state/info", payload: { rotation: "", players: "", status: "", news: "", teleport: false, teleportKey: "F1", language: 1, setup: "", setupState: "", setupNext: "", setupHint: "", activitiesWhy: "" } });
     fireEvent.click(button("Options"));
     expect(post).toHaveBeenLastCalledWith({ type: "settings/get-display" });
     expect(screen.getByRole("status").textContent).toBe("Reading your settings...");

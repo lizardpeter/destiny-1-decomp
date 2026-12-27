@@ -52,6 +52,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
+use d1_mp::identity::bot_ids;
+
 use crate::entity::{EntitySlotMask, ENTITY_INDEX_COUNT};
 use crate::messages::ReplicateMembership as RM;
 
@@ -108,6 +110,8 @@ pub struct Member {
     in_world: bool,
     /// Kill reports from this group's physics host, consumed by this connection.
     step_kills: u32,
+    /// Its answer to the group's slice-set request ([`RM::MEMBER_REQUEST_TOKEN`]).
+    request_token: u8,
 }
 
 impl Member {
@@ -160,6 +164,8 @@ pub struct Migration {
 #[derive(Debug, Clone, Default)]
 pub struct InstanceGroup {
     members: BTreeMap<usize, Member>,
+    /// Bots fill a fireteam: `(seats in all, machine id of the console that plays them)` ([`InstanceGroup::bot_seats`]).
+    bots: Option<(usize, [u8; 8])>,
     /// Places held for peers the session host announced and that have not joined yet.
     reserved: BTreeMap<usize, Identity>,
     views: BTreeMap<usize, RegionView>,
@@ -199,6 +205,20 @@ impl InstanceGroup {
         (0..MEMBER_CAPACITY).find(|s| !self.members.contains_key(s) && !self.reserved.contains_key(s))
     }
 
+    /// Where the bots sit: `(slot, bot)`, from the last slot down. A client takes the first member with its own machine id for
+    /// itself (`0x29FE70`) and looks no player up in the last of the 20 places (`0x2A54D0`: 0 to 18), and a bot has the machine id of the console that plays it, so a bot never sits before a player.
+    /// None unless the console that plays them holds the simulation (so none in a public instance somebody else holds), and none
+    /// in place of a player of its fireteam or a held place. A game that just joined names no fireteam yet, and counts.
+    fn bot_seats(&self) -> Vec<(usize, usize)> {
+        let Some((seats, machine)) = self.bots else { return Vec::new() };
+        let lead = self.physics_host.and_then(|s| self.members.get(&s));
+        let Some(lead) = lead.filter(|m| m.identity[..8] == machine) else { return Vec::new() };
+        let people = self.members.values().filter(|m| m.fireteam() == 0 || m.fireteam() == lead.fireteam()).count();
+        let bots = seats.saturating_sub(people + self.reserved.len()).min(MOST_BOTS);
+        let last = self.members.keys().chain(self.reserved.keys()).max().copied().unwrap_or(lead.slot);
+        (last + 1..MEMBERS_LOOKED_AT).rev().take(bots).enumerate().map(|(n, slot)| (slot, n)).collect()
+    }
+
     fn elect_earliest(&mut self) -> Migration {
         let from = self.physics_host;
         self.physics_host = self.members.values().min_by_key(|m| m.joined).map(|m| m.slot);
@@ -220,8 +240,26 @@ impl InstanceGroup {
             image[base..base + RM::IDENTITY_SIZE].copy_from_slice(&m.identity);
             let p = base + RM::MEMBER_PROPERTIES;
             image[p..p + m.properties.len()].copy_from_slice(&m.properties);
+            image[p + RM::MEMBER_REQUEST_TOKEN] = m.request_token;
             mask |= 1 << m.slot;
             in_world |= u32::from(m.in_world) << m.slot;
+        }
+        // A bot is a member of the console that holds the simulation: that game plays it, and lists it in its own session as one
+        // more player of its machine. The games make a player only of somebody this list names with a fireteam (`0xBA6830`).
+        if let Some(lead) = self.physics_host.and_then(|s| self.members.get(&s)) {
+            for (slot, n) in self.bot_seats() {
+                let base = RM::MEMBERS + slot * RM::MEMBER_STRIDE;
+                let mut id = lead.identity;
+                for (k, v) in bot_ids(n).into_iter().enumerate() {
+                    id[8 + 8 * k..16 + 8 * k].copy_from_slice(&v.to_le_bytes());
+                }
+                image[base..base + RM::IDENTITY_SIZE].copy_from_slice(&id);
+                let p = base + RM::MEMBER_PROPERTIES;
+                image[p..p + lead.properties.len()].copy_from_slice(&lead.properties);
+                image[p + RM::MEMBER_REQUEST_TOKEN] = lead.request_token;
+                mask |= 1 << slot;
+                in_world |= u32::from(lead.in_world) << slot;
+            }
         }
         // A held place is listed by identity only: the session host lets a peer start its own
         // join once it finds that identity here (`0x75A520`).
@@ -312,10 +350,17 @@ pub struct Joined {
     pub migration: Option<Migration>,
 }
 
+/// How many places of the list a client looks through for a player ([`InstanceGroup::bot_seats`]).
+const MEMBERS_LOOKED_AT: usize = 19;
+/// The most bots one console can put into its session (`together.c`).
+const MOST_BOTS: usize = 11;
+
 /// Every shared instance, by activity host id.
 #[derive(Debug, Default)]
 pub struct InstanceGroups {
     groups: HashMap<u64, InstanceGroup>,
+    /// [`InstanceGroup::bots`] ([`Self::set_bots`]).
+    bots: Option<(usize, [u8; 8])>,
 }
 
 pub type SharedGroups = Arc<Mutex<InstanceGroups>>;
@@ -329,6 +374,12 @@ impl InstanceGroups {
         self.groups.get(&host)
     }
 
+    /// The instance of `host`, made if it is new: with the bots there are.
+    fn entry(&mut self, host: u64) -> &mut InstanceGroup {
+        let bots = self.bots;
+        self.groups.entry(host).or_insert_with(|| InstanceGroup { bots, ..Default::default() })
+    }
+
     /// `conn` joins `host` with its join request. A connection joining again (a re-join on the
     /// same connection) keeps its slot and refreshes its identity.
     pub fn join(&mut self, host: u64, conn: u64, join_request_image: &[u8]) -> Result<Joined, GroupError> {
@@ -338,7 +389,7 @@ impl InstanceGroups {
         let props = join_request_image
             .get(RM::JOIN_REQUEST_PROPERTIES..RM::JOIN_REQUEST_PROPERTIES + RM::PROPERTIES_PREFIX_SIZE)
             .ok_or(GroupError::ShortJoinRequest(join_request_image.len()))?;
-        let g = self.groups.entry(host).or_default();
+        let g = self.entry(host);
         let slot = match g.members.values().find(|m| m.conn == conn).map(|m| m.slot) {
             Some(s) => s,
             None => g
@@ -357,7 +408,7 @@ impl InstanceGroups {
                 g.next_join
             }
         };
-        g.members.insert(slot, Member { conn, slot, identity: id.try_into().unwrap(), properties: props.to_vec(), joined, in_world: false, step_kills: 0 });
+        g.members.insert(slot, Member { conn, slot, identity: id.try_into().unwrap(), properties: props.to_vec(), joined, in_world: false, step_kills: 0, request_token: 0 });
         let migration = if g.physics_host.is_none() { Some(g.elect_earliest()) } else { None };
         g.generation += 1;
         Ok(Joined { slot, physics_host: g.physics_host, generation: g.generation, migration })
@@ -366,7 +417,7 @@ impl InstanceGroups {
     /// Hold a place for each of `peers` that has none. `fresh` (a new startup of `host`) first drops
     /// the places an earlier startup held.
     pub fn reserve(&mut self, host: u64, peers: &[Identity], fresh: bool) {
-        let g = self.groups.entry(host).or_default();
+        let g = self.entry(host);
         if fresh {
             g.reserved.clear();
         }
@@ -400,6 +451,11 @@ impl InstanceGroups {
         if g.members.is_empty() {
             self.groups.remove(&host);
         }
+        // The bots go with the console that plays them.
+        let gone = |machine: [u8; 8]| !self.groups.values().any(|g| g.members.values().any(|m| m.identity[..8] == machine));
+        if let Some((_, machine)) = self.bots.filter(|b| gone(b.1)) {
+            self.set_bots(0, machine);
+        }
         migration
     }
 
@@ -416,6 +472,21 @@ impl InstanceGroups {
                 true
             }
         }
+    }
+
+    /// From now on bots, played by the console `machine`, fill its fireteam to `seats` (0: none), in every instance there is and
+    /// every one that comes: a fireteam in the open world is in several at once, and goes from one to the next. Returns whether
+    /// that changed something.
+    pub fn set_bots(&mut self, seats: usize, machine: [u8; 8]) -> bool {
+        let bots = (seats > 0).then_some((seats, machine));
+        self.bots = bots;
+        let mut changed = false;
+        for g in self.groups.values_mut().filter(|g| g.bots != bots) {
+            g.bots = bots;
+            g.generation += 1;
+            changed = true;
+        }
+        changed
     }
 
     /// The activity host moves the role (a migration it decided, e.g. the host's link degraded).
@@ -469,10 +540,13 @@ impl GroupLink {
     /// Join the instance the request names (else `own_host`). Returns the host joined.
     pub fn join(&mut self, own_host: u64, join_request_image: &[u8]) -> Result<(u64, Joined), GroupError> {
         let host = requested_host(join_request_image).unwrap_or(own_host);
+        // The old instance is left after the join (a console that only moves on keeps its bots), and after a refused one too.
+        let joined = self.lock().join(host, self.conn, join_request_image);
         if let Some(old) = self.host.filter(|h| *h != host) {
             self.lock().leave(old, self.conn);
+            (self.host, self.slot) = (None, None);
         }
-        let j = self.lock().join(host, self.conn, join_request_image)?;
+        let j = joined?;
         self.host = Some(host);
         self.slot = Some(j.slot);
         self.seen_generation = j.generation;
@@ -483,6 +557,16 @@ impl GroupLink {
         self.host
     }
 
+    /// The players of this member's fireteam in the instance, this one included (the Discord status).
+    pub fn fireteam_size(&self) -> usize {
+        let Some(host) = self.host else { return 1 };
+        let groups = self.lock();
+        let Some(g) = groups.get(host) else { return 1 };
+        let team = g.members().find(|m| m.conn == self.conn).map_or(0, Member::fireteam);
+        let n = g.members().filter(|m| team != 0 && m.fireteam() == team).count();
+        n.max(1)
+    }
+
     /// The startup request for `host` announced these peers ([`InstanceGroups::reserve`]).
     pub fn reserve_startup(&self, host: u64, peers: &[Identity]) {
         self.lock().reserve(host, peers, true);
@@ -491,7 +575,7 @@ impl GroupLink {
     /// What the startup request for `host` launched: an activity and the map named beside it.
     pub fn launch(&self, host: u64, activity: u16, map: u16) {
         let mut groups = self.lock();
-        let g = groups.groups.entry(host).or_default();
+        let g = groups.entry(host);
         g.launched = Some((activity, map));
         g.cinematic_over = None;
     }
@@ -536,6 +620,17 @@ impl GroupLink {
 
     pub fn slot(&self) -> Option<usize> {
         self.slot
+    }
+
+    /// Bots fill the fireteam of the console that holds this instance's simulation to `seats` ([`InstanceGroups::set_bots`]).
+    pub fn set_bots(&self, seats: usize) -> bool {
+        let mut groups = self.lock();
+        let lead = self.host.and_then(|h| groups.get(h)).and_then(|g| g.members.get(&g.physics_host?));
+        let machine: Option<[u8; 8]> = lead.and_then(|m| m.identity[..8].try_into().ok());
+        match machine {
+            Some(machine) => groups.set_bots(seats, machine),
+            None => seats == 0 && groups.set_bots(0, [0; 8]),
+        }
     }
 
     /// Rewrite a membership image with the whole instance.
@@ -583,6 +678,17 @@ impl GroupLink {
         }
     }
 
+    /// This member's game took up a slice-set request: every member's list says so.
+    pub fn answered_request(&self, token: u8) {
+        let (Some(host), Some(slot)) = (self.host, self.slot) else { return };
+        let mut groups = self.lock();
+        let Some(g) = groups.groups.get_mut(&host) else { return };
+        if let Some(m) = g.members.get_mut(&slot).filter(|m| m.request_token != token) {
+            m.request_token = token;
+            g.generation += 1;
+        }
+    }
+
     /// Share this member's area with the others, who re-publish when it changed.
     pub fn share_region(&self, view: Option<RegionView>) {
         let (Some(host), Some(slot)) = (self.host, self.slot) else { return };
@@ -608,15 +714,16 @@ impl GroupLink {
 
     /// Only the elected physics host reports another member's kills. Resolve
     /// under the membership lock so a migration or slot reuse cannot redirect XP.
-    pub(crate) fn report_step_kills(&self, player: [u8; 8], kills: u32) {
+    /// Whether a member took them.
+    pub(crate) fn report_step_kills(&self, player: [u8; 8], kills: u32) -> bool {
         let mut groups = self.lock();
-        let Some(g) = self.host.and_then(|h| groups.groups.get_mut(&h)) else { return };
-        if self.slot.is_none() || g.physics_host != self.slot { return; }
-        if let Some(m) = g.members.values_mut().find(|m| m.conn != self.conn
+        let Some(g) = self.host.and_then(|h| groups.groups.get_mut(&h)) else { return false };
+        if self.slot.is_none() || g.physics_host != self.slot { return false; }
+        let Some(m) = g.members.values_mut().find(|m| m.conn != self.conn
             && crate::scoreboard_rows::native_identity(&m.identity) == Some(player))
-        {
-            m.step_kills = m.step_kills.saturating_add(kills);
-        }
+        else { return false };
+        m.step_kills = m.step_kills.saturating_add(kills);
+        true
     }
 
     pub(crate) fn take_step_kills(&self, player: [u8; 8]) -> u32 {
@@ -682,6 +789,90 @@ mod tests {
 
     fn mask(image: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(image[at..at + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn bots_are_members_of_the_console_that_holds_the_simulation() {
+        let groups = InstanceGroups::shared();
+        let (mut a, mut b) = (GroupLink::new(groups.clone(), 1), GroupLink::new(groups, 2));
+        let (ra, rb) = (join_request(HOST, 0xA1, 0xF1), join_request(HOST, 0xB2, 0xF1));
+        a.join(1, &ra).unwrap();
+        b.join(1, &rb).unwrap();
+        let mut image = solo_image(&ra);
+        assert!(a.compose(&mut image));
+        let before = image.clone();
+        assert!(a.set_bots(4) && !a.set_bots(4), "two people and two bots");
+        assert!(b.take_changed(), "the others are told");
+        assert!(a.compose(&mut image));
+        assert_eq!(mask(&image, RM::OCCUPANCY_MASK), 1 << 18 | 1 << 17 | 0b11);
+        assert_eq!(mask(&image, RM::SIMULATION_OCCUPANCY_MASK), 1 << 18 | 1 << 17 | 0b11);
+        let member = |image: &[u8], s: usize| image[RM::MEMBERS + s * RM::MEMBER_STRIDE..][..RM::MEMBER_STRIDE].to_vec();
+        assert_eq!((member(&image, 0), member(&image, 1)), (member(&before, 0), member(&before, 1)), "the players are listed as before");
+        for (slot, n) in [(18, 0), (17, 1)] {
+            let (m, lead) = (member(&image, slot), member(&image, 0));
+            assert_eq!(m[..8], lead[..8], "the machine of the console that plays it");
+            for (k, id) in bot_ids(n).into_iter().enumerate() {
+                assert_eq!(m[8 + 8 * k..16 + 8 * k], id.to_le_bytes());
+            }
+            assert_eq!(m[0x20..], lead[0x20..], "its fireteam and what else that member says");
+        }
+        assert_eq!(a.fireteam_size(), 2, "a bot is nobody who could launch something or be waited for");
+        a.answered_request(3);
+        assert!(a.compose(&mut image));
+        for slot in [0, 17, 18] {
+            assert_eq!(member(&image, slot)[RM::MEMBER_PROPERTIES + RM::MEMBER_REQUEST_TOKEN], 3, "member {slot}");
+        }
+        drop(a);
+        assert!(b.compose(&mut image));
+        assert_eq!(mask(&image, RM::OCCUPANCY_MASK), 0b10, "the bots left with the console that played them");
+    }
+
+    #[test]
+    fn a_refused_join_still_leaves_the_old_instance() {
+        let groups = InstanceGroups::shared();
+        for n in 0..MEMBER_CAPACITY as u64 {
+            groups.lock().unwrap().join(HOST + 1, 100 + n, &join_request(HOST + 1, 0x100 + n, 0xF1)).unwrap();
+        }
+        let mut a = GroupLink::new(groups.clone(), 1);
+        a.join(HOST, &join_request(HOST, 0xA1, 0xF2)).unwrap();
+        assert!(a.join(HOST, &join_request(HOST + 1, 0xA1, 0xF2)).is_err());
+        assert!(groups.lock().unwrap().get(HOST).is_none(), "no ghost member");
+        assert_eq!((a.host(), a.slot()), (None, None));
+    }
+
+    #[test]
+    fn a_joining_friend_takes_a_bots_place() {
+        let groups = InstanceGroups::shared();
+        let (mut a, mut b) = (GroupLink::new(groups.clone(), 1), GroupLink::new(groups, 2));
+        let ra = join_request(HOST, 0xA1, 0xF1);
+        a.join(1, &ra).unwrap();
+        assert!(a.set_bots(6));
+        let listed = |a: &GroupLink| {
+            let mut image = solo_image(&ra);
+            assert!(a.compose(&mut image));
+            mask(&image, RM::OCCUPANCY_MASK)
+        };
+        assert_eq!(listed(&a), 0b11111 << 14 | 1);
+        b.join(1, &join_request(HOST, 0xB2, 0xF1)).unwrap();
+        assert_eq!(listed(&a), 0b1111 << 15 | 0b11);
+        assert!(a.set_bots(19));
+        assert_eq!(listed(&a).count_ones(), 2 + MOST_BOTS as u32);
+    }
+
+    #[test]
+    fn a_bot_gives_its_seat_to_a_player() {
+        let mut g = InstanceGroups::default();
+        for n in 0..18 {
+            g.join(HOST, n, &join_request(HOST, 0x100 + n, 0xF1)).unwrap();
+        }
+        assert!(g.set_bots(19, (0x100u64 ^ 0x5555).to_le_bytes()));
+        assert_eq!(g.get(HOST).unwrap().bot_seats(), [(18, 0)]);
+        g.join(HOST, 50, &join_request(HOST, 0x500, 0xF1)).unwrap();
+        assert!(g.get(HOST).unwrap().bot_seats().is_empty());
+        g.join(HOST + 1, 60, &join_request(HOST + 1, 0x600, 0xF2)).unwrap();
+        assert!(g.get(HOST + 1).unwrap().bot_seats().is_empty(), "somebody else holds that one");
+        g.join(HOST + 2, 61, &join_request(HOST + 2, 0x100, 0xF1)).unwrap();
+        assert_eq!(g.get(HOST + 2).unwrap().bot_seats().len(), MOST_BOTS, "an instance that comes later has them too");
     }
 
     #[test]

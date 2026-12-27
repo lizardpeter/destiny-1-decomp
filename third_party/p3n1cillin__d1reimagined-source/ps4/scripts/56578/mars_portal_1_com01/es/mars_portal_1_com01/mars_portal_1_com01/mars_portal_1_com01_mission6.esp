@@ -8,6 +8,7 @@ mars_portal_1_com01_objective pf_killsquads_penthouse1
 mars_portal_1_com01_objective pf_kill_taken_penthouse
 mars_portal_1_com01_objective pf_kill_vex_penthouse
 encounter_handle enc_penthouse_portal1_com01
+encounter_handle enc_courtyard_portal1_com01
 
 script init(): pass
 
@@ -20,9 +21,10 @@ script main():
     pf_killsquads_penthouse1.finish()
     pf_kill_taken_penthouse.announce()
     enc_penthouse_portal1_com01.begin_taken()
-    sleep_until(enc_penthouse_portal1_com01.taken_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_penthouse_portal1_com01.taken_cleared() or enc_courtyard_portal1_com01.passed())
     pf_kill_taken_penthouse.finish()
     pf_kill_vex_penthouse.announce()
     enc_penthouse_portal1_com01.begin_vex()
-    sleep_until(enc_penthouse_portal1_com01.vex_cleared())
+    sleep_until(enc_penthouse_portal1_com01.vex_cleared() or enc_courtyard_portal1_com01.passed())
     pf_kill_vex_penthouse.finish()

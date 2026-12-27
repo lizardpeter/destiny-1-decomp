@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Unit tests for the bug report core (d1l/report.h): the redaction of user paths, the exclusion list, the report text and the
@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
         EXPECT(redactUserPaths("E:\\people\\jane\\a", "E:\\people\\jane") == "%USERPROFILE%\\a");
         EXPECT(redactUserPaths("E:\\people\\jane2\\a", "E:\\people\\jane") == "E:\\people\\jane2\\a");
         // a trailing slash on the profile; drive letters and other paths stay
-        EXPECT(redactUserPaths("F:\\dumps\\CUSA00219 and D:\\D1Reimagined\\run", "C:\\Us" "ers\\Jane Doe\\") == "F:\\dumps\\CUSA00219 and D:\\D1Reimagined\\run");
+        EXPECT(redactUserPaths("F:\\dumps\\CUSA00219 and D:\\ProjectTiger\\run", "C:\\Us" "ers\\Jane Doe\\") == "F:\\dumps\\CUSA00219 and D:\\ProjectTiger\\run");
         EXPECT(redactUserPaths("", profile).empty());
         EXPECT(redactUserPaths("no paths here", "") == "no paths here");
         const std::string out = redactUserPaths("a C:\\Us" "ers\\Jane Doe\\one b C:\\Us" "ers\\Jane Doe\\two", profile);
@@ -68,7 +68,7 @@ int main(int argc, char** argv) {
         EXPECT(redactUserPaths("D:\\OneDrive\\Desktop\\run\\x.log", r) == "%DESKTOP%\\run\\x.log");
         EXPECT(redactUserPaths("D:\\OneDrive\\Documents\\a", r) == "%ONEDRIVE%\\Documents\\a");
         EXPECT(redactUserPaths("\\\\fileserver\\homes\\jdoe\\Desktop\\z", r) == "%HOMESHARE%\\Desktop\\z");
-        EXPECT(redactUserPaths("D:\\Apps\\Local\\Temp\\d1reimagined", r) == "%LOCALAPPDATA%\\Temp\\d1reimagined");
+        EXPECT(redactUserPaths("D:\\Apps\\Local\\Temp\\ProjectTiger", r) == "%LOCALAPPDATA%\\Temp\\ProjectTiger");
         EXPECT(redactUserPaths(usr("C", "Jane Doe") + "\\AppData\\Local\\Temp", r) == "%LOCALAPPDATA%\\Temp");  // the more specific one
         // a bare user name inside a sentence (any case), with a space in it, and the computer name; whole tokens only
         EXPECT(redactUserPaths("Signed in as jane doe, on host desktop-abc1.", r) == "Signed in as %USERNAME%, on host %COMPUTERNAME%.");

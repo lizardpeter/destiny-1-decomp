@@ -46,8 +46,37 @@ act_venus_m05_vault_mission2 phase_archive_objective01
 act_venus_m05_vault_mission3 phase_goto_vault
 act_venus_m05_vault_mission4 phase_vault_objective02
 act_venus_m05_vault_mission5 phase_vault_outro
+object light_seq_event1
+encounter_handle bundle_a7fdba00  # recorded sequences
 
 @startup()
 script ss_act_venus_m05_vault():
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded opening orders: made as the phase starts, opened at the step below
+def make_recorded_2():
+    light_seq_event1.create()
+
+# recorded opening orders: the rows and that the original opens them are recorded; the moment (this step) is ours
+def open_recorded_2():
+    light_seq_event1.set_device_position(1)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(c_player_script_utilities.all_players_are_ready())
+    bundle_a7fdba00.seq_act_venus_m5_intro_music.cue_start()
+
+@startup()
+script seq_cue_2():
+    sleep_until(light_seq_event1.get_device_position() == 1)
+    bundle_a7fdba00.seq_vn05_020_s127.cue_start()
+    bundle_a7fdba00.seq_act_venus_m5_cue2_music.cue_mask(15)
+    bundle_a7fdba00.seq_vn05_020_s010.cue_stop()
+
+@startup()
+script seq_cue_3():
+    sleep_until(bundle_a7fdba00.seq_vn05_020_s127.is_done())
+    bundle_a7fdba00.seq_vn05_020_s070.cue_start()
+# end of recorded sequences

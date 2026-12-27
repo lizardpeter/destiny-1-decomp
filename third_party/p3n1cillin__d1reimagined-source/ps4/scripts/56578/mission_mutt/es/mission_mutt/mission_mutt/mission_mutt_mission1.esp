@@ -11,9 +11,11 @@
 # places its two squads as the objective starts (ours).
 
 mission_mutt_objective mutt_tanker_goto_generic_objective
+nav_point mutt_tanker_goto_nav_point
 trigger_volume mutt_tanker_goto_volume
 player_trigger mutt_tanker_goto_trigger bind(mutt_tanker_goto_volume)
 encounter_handle bundle_71eb65ee
+encounter_handle bundle_5ea85051
 
 script init(): pass
 
@@ -23,7 +25,10 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     mutt_tanker_goto_generic_objective.announce()
+    mutt_tanker_goto_generic_objective._player_objective.nav_point_activate(mutt_tanker_goto_nav_point)  # waypoint: by analogy (ours)
     bundle_71eb65ee.begin_coast()
     mutt_tanker_goto_trigger.reset()
-    sleep_until(mutt_tanker_goto_trigger.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(mutt_tanker_goto_trigger.is_triggered() or bundle_5ea85051.entered())
+    mutt_tanker_goto_generic_objective._player_objective.nav_point_clear()  # waypoint: by analogy (ours)
     mutt_tanker_goto_generic_objective.finish()

@@ -8,6 +8,7 @@
 # variant (pobj_gotosilo_hive) is not written.
 
 player_objective pobj_gotosilo_fallen
+nav_point nav_silo
 player_monitor pm_silo
 
 script init(): pass
@@ -24,5 +25,7 @@ def done(o):
 
 script main():
     show(pobj_gotosilo_fallen)
+    pobj_gotosilo_fallen.nav_point_activate(nav_silo)  # waypoint: by analogy (ours)
     sleep_until(pm_silo.test_any_inside())
+    pobj_gotosilo_fallen.nav_point_clear()  # waypoint: by analogy (ours)
     done(pobj_gotosilo_fallen)

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
+[package]
+name = "d1-status"
+description = "What the player is doing, for Discord: the wording, the pictures and the status file's one writer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true             # MIT OR Apache-2.0
+serde_json.workspace = true        # MIT OR Apache-2.0
+tracing.workspace = true           # MIT

@@ -133,7 +133,7 @@ set_activity_complete()`,
   encounters: [
     {
       bundle: UP,
-      header: `The upper citadel: the encounter of phase01, in the bundle ${UP} (slice set 96). The Hive set (the overlook, the lower hall, three rounds of left, right and rear waves with sustain squads, and the wave boss: a wave-boss squad and two ogre squads with members __ogre) and, not written, the Fallen set (the _fallen squads and the two hive_fallen mixes). Authored from the row names; the order, and the number in a name as the round, are ours. Not written: the three seraph turrets, the bone traps, the tendril clouds, the ogre-roar, room-b spawn and fly-by volumes, the kill volume, the AI objectives and the squad groups (the rows list no children).`,
+      header: `The upper citadel: the encounter of phase01, in the bundle ${UP} (slice set 96). The Hive set (the overlook, the lower hall, three rounds of left, right and rear waves with sustain squads, and the wave boss: a wave-boss squad and two ogre squads with members __ogre) and, not written, the Fallen set (the _fallen squads and the two hive_fallen mixes). Authored from the row names; the order, and the number in a name as the round, are ours. Not written: the three seraph turrets, the bone traps, the ogre-roar, room-b spawn and fly-by volumes, the kill volume, the AI objectives and the squad groups (the rows list no children). The tendril clouds are made by objects.mjs.`,
       extraDecls: [`${W}_interact pf_i_door_placement`],
       body(e) {
         e.bools.push("hall_done = false", "round1_done = false", "round2_done = false", "round3_done = false", "boss_done = false");
@@ -202,7 +202,7 @@ def boss_cleared():
     },
     {
       bundle: LO,
-      header: `The lower citadel: the encounter of phase02, in the bundle ${LO} (slice set 40). The hall (wizards, fodder, captains, Fallen), the floor (boomers, fodder, snipers) and its reinforcements, the balcony (knights, fodder, wizards), the skiff ambush with its shanks, the agitator wizards and the tomb wizard, and the two door blockers. The rows hold Hive and Fallen squads side by side with no suffix to tell the variants apart, so all of them are placed. Authored from the row names; the order is ours. Not written: the two seraph turrets, the grounded hop-on and its trigger, the bone traps, the tendril clouds, the cutter-platform objects, the cutter-start monitor, the no-spawn and spawn-override volumes, the kill volumes, the ammo drops and the squad groups (the rows list no children).`,
+      header: `The lower citadel: the encounter of phase02, in the bundle ${LO} (slice set 40). The hall (wizards, fodder, captains, Fallen), the floor (boomers, fodder, snipers) and its reinforcements, the balcony (knights, fodder, wizards), the skiff ambush with its shanks, the agitator wizards and the tomb wizard, and the two door blockers. The rows hold Hive and Fallen squads side by side with no suffix to tell the variants apart, so all of them are placed. Authored from the row names; the order is ours. Not written: the two seraph turrets, the grounded hop-on and its trigger, the bone traps, the cutter-platform objects, the cutter-start monitor, the no-spawn and spawn-override volumes, the kill volumes, the ammo drops and the squad groups (the rows list no children). The tendril clouds are made by objects.mjs.`,
       body(e) {
         e.bools.push("lower_done = false");
         e.trig("pt_floor_reinf", "pt_skiff_reinf", "pt_door_blockers");

@@ -17,6 +17,7 @@
 @hard_wipe()
 act_venus_m01_engineering_objective_nav pf_vex_block
 act_venus_m01_engineering_objective pf_kill_vex
+nav_point ap_kill_vex
 act_venus_m01_engineering_watch watch_sq_march01
 act_venus_m01_engineering_watch watch_sq_march02
 act_venus_m01_engineering_watch watch_sq_march03
@@ -106,6 +107,7 @@ script main():
     print("venus: released md_vn01_020_70 done")
     print("venus: waiting pf_kill_vex incoming line")
     pf_kill_vex.announce()
+    pf_kill_vex._player_objective.nav_point_activate(ap_kill_vex)  # waypoint: the live capture's
     if pf_kill_vex._incoming_sequence.is_done():
         print("venus: released pf_kill_vex incoming line done")
     else:

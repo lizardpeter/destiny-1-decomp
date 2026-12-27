@@ -3,28 +3,41 @@
 #
 # es\cosmo_portal_1\cosmo_portal_1\cosmo_portal_1_mission6.esp
 #
-# Phase 6, phase05: into the Lair. The hangar door is opened (ours), a goto objective is done at
-# its volume, then the second objective: the guards fight at the arena's entry volume
-# (pt_arenaentry01) and the objective is done when they are dead. That the four
-# sq_bossbattle_fallen squads are the guards is ours.
+# Phase 6, phase05: into the Lair. The hangar door stands shut until the goto objective is done at
+# its volume (as in one recording of the original), then the second objective: the guards fight at
+# the arena's entry volume (pt_arenaentry01) and the objective is done when they are dead. That
+# the four sq_bossbattle_fallen squads are the guards is ours.
 
 cosmo_portal_1_goto_nav obj_s1_phase05_m1
 cosmo_portal_1_objective obj_s1_phase05_m2
+nav_point ap_kill_guards01
 object o_cosmo_strike01_hangar_door01
 encounter_handle enc_ship_portal1
+encounter_handle bundle_c65adeef  # recorded sequences
 
 script init(): pass
 
 script complete(): pass
 
 script main():
-    o_cosmo_strike01_hangar_door01.create()
-    o_cosmo_strike01_hangar_door01.set_device_position(1)
+    o_cosmo_strike01_hangar_door01.create()  # stands shut until the party is at it
+    o_cosmo_strike01_hangar_door01.set_device_position(0)
     enc_ship_portal1.arm_entry()
     obj_s1_phase05_m1.announce()
     sleep_until(obj_s1_phase05_m1.reached())
     obj_s1_phase05_m1.finish()
+    o_cosmo_strike01_hangar_door01.set_device_position(1)
     obj_s1_phase05_m2.announce()
+    obj_s1_phase05_m2._player_objective.nav_point_activate(ap_kill_guards01)  # waypoint: the live capture's
     enc_ship_portal1.begin_guards()
     sleep_until(enc_ship_portal1.guards_cleared())
+    obj_s1_phase05_m2._player_objective.nav_point_clear()  # waypoint: the live capture's
     obj_s1_phase05_m2.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_s1_phase05_m2.seq_is_done())
+    bundle_c65adeef.cue3.cue_mask(1)
+    bundle_c65adeef.cue3.cue_start()
+# end of recorded sequences

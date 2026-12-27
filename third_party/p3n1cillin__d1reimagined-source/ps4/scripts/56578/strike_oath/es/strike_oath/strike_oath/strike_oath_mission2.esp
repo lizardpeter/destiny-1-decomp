@@ -11,6 +11,7 @@
 player_objective pobj_hubbunker
 player_objective pobj_gotomidboss
 encounter_handle enc_oath_bunker
+encounter_handle enc_oath_silo
 
 script init(): pass
 
@@ -25,12 +26,15 @@ def done(o):
     o.clear()
 
 script main():
+    enc_oath_bunker.place_area_2()
     show(pobj_hubbunker)
     enc_oath_bunker.begin_outside()
-    sleep_until(enc_oath_bunker.outside_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_oath_bunker.outside_cleared() or enc_oath_silo.passed() or enc_oath_bunker.targets_gone_2())
     enc_oath_bunker.begin_inside()
-    sleep_until(enc_oath_bunker.inside_cleared())
+    sleep_until(enc_oath_bunker.inside_cleared() or enc_oath_silo.passed() or enc_oath_bunker.targets_gone_2())
     done(pobj_hubbunker)
     show(pobj_gotomidboss)
-    sleep_until(enc_oath_bunker.at_inner_door())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(enc_oath_bunker.at_inner_door() or enc_oath_silo.entered())
     done(pobj_gotomidboss)

@@ -1,0 +1,24 @@
+{
+  "name": "tiger",
+  "private": true,
+  "type": "module",
+  "description": "TypeScript libraries for Destiny's Tiger engine data",
+  "workspaces": [
+    "packages/poodle",
+    "packages/rsat",
+    "packages/gibbon",
+    "packages/bullshcript",
+    "packages/datamine",
+    "packages/tiger-packets"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "dev": "node scripts/dev.mjs",
+    "typecheck": "npm run typecheck --workspaces",
+    "release": "node scripts/release.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "typescript": "^5"
+  }
+}

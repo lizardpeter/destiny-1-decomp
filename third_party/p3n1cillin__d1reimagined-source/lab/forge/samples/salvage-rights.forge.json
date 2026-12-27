@@ -1,0 +1,704 @@
+{
+ "forge": 1,
+ "build": 56578,
+ "id": "salvage-rights",
+ "kind": "mission",
+ "title": "Salvage Rights",
+ "author": "Forge",
+ "about": "A short mission in the Ishtar Sink. A Fallen crew is stripping the old weather station, and its survey data must not leave with them. Made to be taken apart: every kind of step is in it once.",
+ "world": "act_venus_m02_southern_tides",
+ "areas": [
+  {
+   "slice": 168,
+   "name": "Campus 9"
+  }
+ ],
+ "things": [
+  {
+   "id": "start",
+   "type": "start",
+   "area": 168,
+   "name": "Start",
+   "position": [
+    276,
+    -472,
+    10.898
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "z-yard",
+   "type": "zone",
+   "area": 168,
+   "name": "The yard",
+   "shape": "cylinder",
+   "size": [
+    16,
+    16,
+    8
+   ],
+   "position": [
+    334.6,
+    -483.4,
+    -0.379
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "z-terrace",
+   "type": "zone",
+   "area": 168,
+   "name": "Observatory terrace",
+   "shape": "cylinder",
+   "size": [
+    18,
+    18,
+    7
+   ],
+   "position": [
+    376,
+    -431,
+    2.06
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "q-strippers",
+   "type": "squad",
+   "area": 168,
+   "name": "Strippers",
+   "members": [
+    {
+     "enemy": "0x80fed608:0x16e22545",
+     "name": "Dreg",
+     "weapon": "Shock pistol",
+     "count": 4
+    }
+   ],
+   "position": [
+    358.5,
+    -498.2,
+    -1.79
+   ],
+   "yaw": 130,
+   "spread": 2,
+   "behaviour": "fight",
+   "ground": [
+    -2.024,
+    -1.77,
+    -1.516,
+    -1.817
+   ]
+  },
+  {
+   "id": "q-lookouts",
+   "type": "squad",
+   "area": 168,
+   "name": "Lookouts",
+   "members": [
+    {
+     "enemy": "0x80fed60a:0x80160d05",
+     "name": "Vandal",
+     "weapon": "Wire rifle",
+     "count": 2
+    }
+   ],
+   "position": [
+    337,
+    -460,
+    2.84
+   ],
+   "yaw": -60,
+   "spread": 3,
+   "behaviour": "guard",
+   "ground": [
+    2.86,
+    2.828
+   ]
+  },
+  {
+   "id": "q-yard",
+   "type": "squad",
+   "area": 168,
+   "name": "Yard crew",
+   "members": [
+    {
+     "enemy": "0x80fed601:0x49b0f1ea",
+     "name": "Vandal",
+     "weapon": "Shock rifle",
+     "count": 3
+    }
+   ],
+   "position": [
+    346,
+    -480,
+    -5.477
+   ],
+   "yaw": 180,
+   "spread": 2,
+   "behaviour": "fight",
+   "ground": [
+    -5.614,
+    -5.477,
+    -5.008
+   ]
+  },
+  {
+   "id": "q-shanks",
+   "type": "squad",
+   "area": 168,
+   "name": "Shanks",
+   "members": [
+    {
+     "enemy": "0x80ff5942:-",
+     "name": "Shank",
+     "count": 4
+    }
+   ],
+   "position": [
+    376,
+    -478,
+    -3.183
+   ],
+   "yaw": 180,
+   "spread": 2.5,
+   "behaviour": "fight",
+   "ground": [
+    -3.169,
+    -3.225,
+    -2.803,
+    -3.062
+   ]
+  },
+  {
+   "id": "q-dock",
+   "type": "squad",
+   "area": 168,
+   "name": "Dock crew",
+   "members": [
+    {
+     "enemy": "0x80fed608:0x16e22545",
+     "name": "Dreg",
+     "weapon": "Shock pistol",
+     "count": 4
+    }
+   ],
+   "position": [
+    402,
+    -469,
+    0.024
+   ],
+   "yaw": 200,
+   "spread": 2,
+   "behaviour": "fight",
+   "ground": [
+    -0.022,
+    0.007,
+    -0.012,
+    0.025
+   ]
+  },
+  {
+   "id": "q-guard",
+   "type": "squad",
+   "area": 168,
+   "name": "Dock guard",
+   "members": [
+    {
+     "enemy": "0x80fed601:0x49b0f1ea",
+     "name": "Vandal",
+     "weapon": "Shock rifle",
+     "count": 3
+    }
+   ],
+   "position": [
+    395,
+    -462,
+    -0.351
+   ],
+   "yaw": 215,
+   "spread": 2,
+   "behaviour": "fight",
+   "ground": [
+    -0.019,
+    -0.351,
+    -0.298
+   ]
+  },
+  {
+   "id": "d-mast",
+   "type": "device",
+   "area": 168,
+   "name": "Survey mast",
+   "prompt": "Hold to read the survey data",
+   "reach": 2.5,
+   "hold": 2.5,
+   "position": [
+    402,
+    -487.5,
+    -0.26
+   ],
+   "yaw": 0
+  },
+  {
+   "id": "p-loot1",
+   "type": "prop",
+   "area": 168,
+   "template": 2160994967,
+   "kind": "loose",
+   "from": [
+    "act_cosmo_m2_dome_c",
+    24
+   ],
+   "name": "",
+   "position": [
+    403.6,
+    -488.6,
+    -0.209
+   ],
+   "rotation": [
+    0,
+    0,
+    0.21644,
+    0.9763
+   ],
+   "scale": 1,
+   "box": [
+    -0.3,
+    -0.328,
+    -0.001,
+    0.3,
+    0.326,
+    0.6
+   ]
+  },
+  {
+   "id": "p-loot2",
+   "type": "prop",
+   "area": 168,
+   "template": 2160961295,
+   "kind": "loose",
+   "from": [
+    "act_cosmo_m2_dome_c",
+    24
+   ],
+   "name": "",
+   "position": [
+    400.6,
+    -489.3,
+    -0.262
+   ],
+   "rotation": [
+    0,
+    0,
+    -0.08716,
+    0.99619
+   ],
+   "scale": 1,
+   "box": [
+    -0.804,
+    -0.81,
+    -0.009,
+    0.968,
+    0.759,
+    1.039
+   ]
+  },
+  {
+   "id": "p-loot3",
+   "type": "prop",
+   "area": 168,
+   "template": 2164312692,
+   "kind": "loose",
+   "name": "",
+   "position": [
+    399.2,
+    -487.2,
+    -0.34
+   ],
+   "rotation": [
+    0,
+    0,
+    0,
+    1
+   ],
+   "scale": 1,
+   "box": [
+    -0.183,
+    -0.183,
+    0.002,
+    0.183,
+    0.183,
+    2.048
+   ]
+  },
+  {
+   "id": "q-raid1",
+   "type": "squad",
+   "area": 168,
+   "name": "Raiders",
+   "members": [
+    {
+     "enemy": "0x80fed608:0x16e22545",
+     "name": "Dreg",
+     "weapon": "Shock pistol",
+     "count": 4
+    }
+   ],
+   "position": [
+    352,
+    -436,
+    1.366
+   ],
+   "yaw": 40,
+   "spread": 2,
+   "behaviour": "fight",
+   "ground": [
+    1.199,
+    1.438,
+    1.631,
+    1.258
+   ]
+  },
+  {
+   "id": "q-raid2",
+   "type": "squad",
+   "area": 168,
+   "name": "Raider vandals",
+   "members": [
+    {
+     "enemy": "0x80fed601:0x49b0f1ea",
+     "name": "Vandal",
+     "weapon": "Shock rifle",
+     "count": 3
+    }
+   ],
+   "position": [
+    360,
+    -425,
+    3.009
+   ],
+   "yaw": -20,
+   "spread": 2,
+   "behaviour": "fight",
+   "ground": [
+    3.051,
+    3.009,
+    2.99
+   ]
+  },
+  {
+   "id": "q-captain",
+   "type": "squad",
+   "area": 168,
+   "name": "Vekris",
+   "members": [
+    {
+     "enemy": "0x80fed592:0x2b7f0cd1",
+     "name": "Captain",
+     "weapon": "Shrapnel launcher",
+     "count": 1
+    }
+   ],
+   "position": [
+    384,
+    -443,
+    3.761
+   ],
+   "yaw": 110,
+   "spread": 3,
+   "behaviour": "fight",
+   "ground": [
+    3.761
+   ]
+  },
+  {
+   "id": "q-escort",
+   "type": "squad",
+   "area": 168,
+   "name": "Vekris's escort",
+   "members": [
+    {
+     "enemy": "0x80fed601:0x49b0f1ea",
+     "name": "Vandal",
+     "weapon": "Shock rifle",
+     "count": 2
+    },
+    {
+     "enemy": "0x80ff5942:-",
+     "name": "Shank",
+     "count": 2
+    }
+   ],
+   "position": [
+    380,
+    -428,
+    1.9
+   ],
+   "yaw": 200,
+   "spread": 2.5,
+   "behaviour": "fight",
+   "ground": [
+    1.806,
+    1.911,
+    1.955,
+    1.887
+   ]
+  },
+  {
+   "id": "q-vex",
+   "type": "squad",
+   "area": 168,
+   "name": "Visitors",
+   "members": [
+    {
+     "enemy": "0x80ffa0dc:0xf513963c",
+     "name": "Goblin",
+     "weapon": "Slap rifle",
+     "count": 4
+    },
+    {
+     "enemy": "0x80ffa2be:-",
+     "name": "Harpy",
+     "count": 2
+    }
+   ],
+   "position": [
+    392,
+    -455,
+    -0.652
+   ],
+   "yaw": 180,
+   "spread": 2.5,
+   "behaviour": "fight",
+   "ground": [
+    0.177,
+    -0.678,
+    -0.325,
+    -0.139,
+    -0.98,
+    -0.512
+   ]
+  },
+  {
+   "id": "c-dock",
+   "type": "start",
+   "area": 168,
+   "name": "The dock",
+   "position": [
+    396,
+    -470,
+    -1.1
+   ],
+   "yaw": -60,
+   "checkpoint": true
+  },
+  {
+   "id": "c-terrace",
+   "type": "start",
+   "area": 168,
+   "name": "The terrace",
+   "position": [
+    366,
+    -428,
+    2.032
+   ],
+   "yaw": -30,
+   "checkpoint": true
+  }
+ ],
+ "steps": [
+  {
+   "id": "s1",
+   "kind": "reach",
+   "title": "Leave the ruins",
+   "zone": "z-yard",
+   "checkpoint": null,
+   "say": [
+    {
+     "who": "Ghost",
+     "text": "This was the Collective's weather station. The Fallen got here first."
+    }
+   ],
+   "begin": [],
+   "end": []
+  },
+  {
+   "id": "s2",
+   "kind": "defeat",
+   "title": "Drive off the lookouts",
+   "waves": [
+    [
+     "q-strippers",
+     "q-lookouts"
+    ],
+    [
+     "q-yard"
+    ]
+   ],
+   "left": 0,
+   "checkpoint": null,
+   "say": [
+    {
+     "who": "Ghost",
+     "text": "A whole salvage crew. They are taking the station apart."
+    }
+   ],
+   "begin": [],
+   "end": []
+  },
+  {
+   "id": "s3",
+   "kind": "defeat",
+   "title": "Clear the loading dock",
+   "waves": [
+    [
+     "q-dock",
+     "q-shanks"
+    ],
+    [
+     "q-guard"
+    ]
+   ],
+   "left": 1,
+   "checkpoint": null,
+   "say": [],
+   "begin": [],
+   "end": []
+  },
+  {
+   "id": "s4",
+   "kind": "use",
+   "title": "Read the survey mast",
+   "device": "d-mast",
+   "checkpoint": "c-dock",
+   "say": [
+    {
+     "who": "Ghost",
+     "text": "There. The mast still has power. Give me a few seconds with it."
+    }
+   ],
+   "begin": [],
+   "end": [
+    {
+     "do": "say",
+     "who": "Ghost",
+     "text": "Eighty years of storms, all in order. Now to the dome, so I can send it.",
+     "seconds": 5
+    }
+   ]
+  },
+  {
+   "id": "s5",
+   "kind": "reach",
+   "title": "Cross to the observatory",
+   "zone": "z-terrace",
+   "checkpoint": null,
+   "say": [],
+   "begin": [],
+   "end": []
+  },
+  {
+   "id": "s6",
+   "kind": "hold",
+   "title": "Hold the terrace while Ghost sends",
+   "seconds": 60,
+   "waves": [
+    [
+     "q-raid1"
+    ],
+    [
+     "q-raid2"
+    ]
+   ],
+   "checkpoint": null,
+   "say": [
+    {
+     "who": "Ghost",
+     "text": "The dome is answering. Keep them off me while it sends."
+    }
+   ],
+   "begin": [],
+   "end": []
+  },
+  {
+   "id": "s7",
+   "kind": "boss",
+   "title": "Stop Vekris",
+   "boss": "q-captain",
+   "waves": [
+    [
+     "q-escort"
+    ]
+   ],
+   "checkpoint": "c-terrace",
+   "say": [
+    {
+     "who": "Vekris",
+     "text": "Ours. The station, the metal, you."
+    }
+   ],
+   "begin": [
+    {
+     "do": "big",
+     "text": "Vekris, House of Winter"
+    }
+   ],
+   "end": []
+  },
+  {
+   "id": "s8",
+   "kind": "wait",
+   "title": "Listen",
+   "seconds": 6,
+   "checkpoint": null,
+   "say": [
+    {
+     "who": "Ghost",
+     "text": "It is sent. The Vanguard will want to know why the storms stopped the day the Vex arrived."
+    }
+   ],
+   "begin": [],
+   "end": []
+  }
+ ],
+ "rules": [
+  {
+   "id": "r1",
+   "when": {
+    "event": "dead",
+    "squad": "q-lookouts"
+   },
+   "again": false,
+   "then": [
+    {
+     "do": "say",
+     "who": "Ghost",
+     "text": "No more eyes on us. Go quietly, if you like that sort of thing.",
+     "seconds": 4
+    }
+   ]
+  },
+  {
+   "id": "r2",
+   "when": {
+    "event": "left",
+    "squad": "q-escort",
+    "count": 1
+   },
+   "again": false,
+   "then": [
+    {
+     "do": "spawn",
+     "squad": "q-vex"
+    },
+    {
+     "do": "say",
+     "who": "Ghost",
+     "text": "Vex! They heard the dome too.",
+     "seconds": 3
+    }
+   ]
+  }
+ ]
+}

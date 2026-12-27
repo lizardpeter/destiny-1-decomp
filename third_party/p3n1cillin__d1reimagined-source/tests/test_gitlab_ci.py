@@ -160,7 +160,7 @@ class GitLabCi(unittest.TestCase):
 
     def test_release_discovery_survives_no_match(self):
         text = yaml.safe_dump(self.resolved("linux-release")["script"])
-        self.assertEqual(text.count("|| true)"), 4)  # the fetch and the three greps
+        self.assertEqual(text.count("|| true)"), 3)  # the fetch and the two greps
 
     def test_conventions_runs_only_on_merge_requests(self):
         self.assertIn("merge_request_event", yaml.safe_dump(self.resolved("conventions")["rules"]))

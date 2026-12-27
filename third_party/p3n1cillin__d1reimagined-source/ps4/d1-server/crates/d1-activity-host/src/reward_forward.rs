@@ -104,7 +104,7 @@ pub struct GrantDetails {
     pub reputation: Vec<(String, u32)>,
 }
 
-fn target_word(target: &GrantTarget) -> Result<String, String> {
+pub fn target_word(target: &GrantTarget) -> Result<String, String> {
     Ok(match target {
         GrantTarget::Identity(b) if b.len() == d1_mp::identity::MemberIdentity::SIZE => {
             format!("id:{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
@@ -511,6 +511,49 @@ impl crate::rewards::ActivityRewards for GrantForwarder {
         }
         self.send(drop_line(&target_of(character), serial, id)?)
     }
+    fn patrol_mission(&mut self, character: &crate::rewards::CharacterRef, reputation: u32, glimmer: u32, xp: u32) -> Result<(), String> {
+        self.send(patrol_line(&target_of(character), reputation, glimmer, xp)?)
+    }
+
+    fn public_event(&mut self, character: &crate::rewards::CharacterRef, tier: crate::open_world::EventTier, material: Option<u32>) -> Result<(), String> {
+        self.send(event_line(&target_of(character), tier, material)?)
+    }
+
+    fn gathered(&mut self, character: &crate::rewards::CharacterRef, stacks: &[(u32, u32)]) -> Result<(), String> {
+        if stacks.is_empty() {
+            return Ok(());
+        }
+        self.send(stacks_line(&target_of(character), stacks)?)
+    }
+}
+
+/// The control line for an opened chest's or node's stacks: `grant CHARACTER 0x00000000 completed stacks=ITEM:N,.. source=gathered`.
+pub fn stacks_line(target: &GrantTarget, stacks: &[(u32, u32)]) -> Result<String, String> {
+    let list = stacks.iter().map(|(item, n)| format!("{item}:{n}")).collect::<Vec<_>>().join(",");
+    Ok(format!("grant {} 0x00000000 completed stacks={list} source=gathered", target_word(target)?))
+}
+
+/// The control line for a public event: `grant CHARACTER 0x00000000 completed source=public-event event=TIER:MATERIAL`. What a
+/// tier pays is the store's to say (`rewards::public_event` in the responder: the day's first gold one pays more).
+pub fn event_line(target: &GrantTarget, tier: crate::open_world::EventTier, material: Option<u32>) -> Result<String, String> {
+    use crate::open_world::EventTier;
+    let tier = match tier {
+        EventTier::Bronze => "bronze",
+        EventTier::Silver => "silver",
+        EventTier::Gold => "gold",
+    };
+    let material = material.map_or(String::new(), |m| format!(":{m}"));
+    Ok(format!("grant {} 0x00000000 completed source=public-event event={tier}{material}", target_word(target)?))
+}
+
+/// The control line for a finished patrol mission: `grant CHARACTER 0x00000000 completed rep=faction_fotc_vanguard:N
+/// stacks=GLIMMER:N xp=N source=patrol`.
+pub fn patrol_line(target: &GrantTarget, reputation: u32, glimmer: u32, xp: u32) -> Result<String, String> {
+    Ok(format!(
+        "grant {} 0x00000000 completed rep=faction_fotc_vanguard:{reputation} stacks={}:{glimmer} xp={xp} source=patrol",
+        target_word(target)?,
+        crate::gather::GLIMMER
+    ))
 }
 
 /// F49: the loot cache's grant, `grant CHARACTER 0x00000000 completed source=chest
@@ -522,6 +565,23 @@ pub fn special_weapon_line(target: &GrantTarget) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_public_events_line_is_the_one_the_responder_reads() {
+        use crate::open_world::EventTier::{Bronze, Gold};
+        let who = GrantTarget::Key(0xD100_0000_0000_0101);
+        // The same line is parsed in the responder's `rewards::remote` tests.
+        assert_eq!(event_line(&who, Gold, Some(2_882_093_969)).unwrap(), "grant 0xd100000000000101 0x00000000 completed source=public-event event=gold:2882093969");
+        assert_eq!(event_line(&who, Bronze, None).unwrap(), "grant 0xd100000000000101 0x00000000 completed source=public-event event=bronze");
+    }
+
+    #[test]
+    fn a_patrol_mission_is_one_grant_line() {
+        assert_eq!(
+            patrol_line(&GrantTarget::Key(0xD100_0000_0000_0101), 40, 50, 250).unwrap(),
+            "grant 0xd100000000000101 0x00000000 completed rep=faction_fotc_vanguard:40 stacks=3159615086:50 xp=250 source=patrol"
+        );
+    }
 
     #[test]
     fn open_failure_retries_before_writing_one_complete_record() {

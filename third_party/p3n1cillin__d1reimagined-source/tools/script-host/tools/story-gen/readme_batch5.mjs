@@ -99,7 +99,7 @@ const SEQ_LINE = "The mission's dialogue and music sequences and the objectives'
 
 const EXCLUSION = {
   world: "act_mars_m01_valley",
-  sources: "**One community source:** the garage's doors and cages (the garage control, created 6 s after begin_garage_control, which runs after pt_control_near, and the Sparrow terminal's cage, created and set to 1, then the door and the lights set to 1; ours: once the control placement has been used, where the reference waits for the cage to be destroyed) and the checkpoint's Ghost cage (created and set to 1; ours: after the console is used, the reference times it from startup) follow Blam Network's restored 56578 mission scripts (Fukugen Daihon, read from a local checkout; see THIRD_PARTY.md), as values, order and timing in our own words. Every other flow below is read from row names and is labelled ours or inferred.",
+  sources: "**One community source:** the garage's doors and cages (the garage control, created 6 s after begin_garage_control, which runs once the control is armed, 1.8 s after the scan of the vent, and the Sparrow terminal's cage, created and set to 1, then the door and the lights set to 1; ours: once the control placement has been used, where the reference waits for the cage to be destroyed) and the checkpoint's Ghost cage (created and set to 1; ours: after the console is used, the reference times it from startup) follow Blam Network's restored 56578 mission scripts (Fukugen Daihon, read from a local checkout; see THIRD_PARTY.md), as values, order and timing in our own words. Every other flow below is read from row names and is labelled ours or inferred.",
   title: "Exclusion Zone",
   activity: 196,
   spec: "mars_m01.mjs",
@@ -122,7 +122,7 @@ const EXCLUSION = {
   orderLabel: "`capture` except the first phase, which is inferred (above)",
   phases: [
     ["1", "`phase_plains_cinematic`", "`plains` (145, the start)", "none (inferred)", "none", "ready, then the cutscene, until it is done"],
-    ["2", "`phase_plains_intro`", "`plains` (144)", "vent, control", "`enc_plains_m01`", "the dunes trigger, the plains' squads and the vent placement; the control near trigger and the control placement"],
+    ["2", "`phase_plains_intro`", "`plains` (144)", "vent, control", "`enc_plains_m01`", "the dunes trigger, the plains' squads and the vent placement; the control placement, 1.8 s after the vent's scan"],
     ["3", "`phase_plains_base`", "`plains` (144)", "kill", "`enc_plains_m01`", "done once the plains' squads are dead (ours)"],
     ["4", "`phase_checkpoint`", "`plains` (144, then 24)", "goto, console", "`enc_checkpoint_m01`", "the goto; the road squads behind their triggers and the console placement"],
     ["5", "`phase_checkpoint_boss`", "`cabal_checkpoint` (24)", "loot", "`enc_checkpoint_m01`", "the boss part, done once the boss is dead (ours)"],
@@ -184,7 +184,7 @@ const SPIRE = {
   openList: "Open: the invulnerability hop-on (`ho_ultra_invuln`: no verb of its type is known); the squads that run does not show change.",
   notWritten: [
     "The mission's music sequences (the bundle `0x3d68033c`), the alarm and wave announcement sequences and " + SEQ_LINE.replace("The mission's dialogue and music sequences and ", ""),
-    "The phases' climax trigger groups and their volumes, the ghost and Minotaur eye objects, the objectives' encounter bindings, nav points and action points.",
+    "The ghost and Minotaur eye objects, the objectives' encounter bindings, nav points and action points.",
     "`pt_bubble` of the warbase bundle (it has no volume of its own name there; the other two bubble triggers are declared and not waited on).",
     "The invulnerability hop-on `ho_ultra_invuln`, the key prefab's objects (laser, pillar, cable, eye), the boss arena volume, the squad groups, the control points and the filters.",
     "The squads that run does not show change, among them the Rubicon's bunkers, walls, courtyard and drop assault, the gatehouse's exit squads and the warbase's start, snipers and later last-line and pre-boss squads.",
@@ -222,7 +222,7 @@ const TIDE = {
     ["4", "`phase_m06_lobby_s`", "`lobby` (96)", "the south trigger", "`enc_lobby_m06`", "the south squads behind their triggers, the objective's own trigger"],
     ["5", "`phase_m06_lobby_n`", "`lobby` (96)", "the north trigger", "`enc_lobby_m06`", "the north squads behind their triggers, the objective's own trigger (after the south one: ours)"],
     ["6", "`phase_m06_subway_goto`", "`lobby` (96, then 176)", "goto the subway", "none", "the goto; the bubble monitor declared"],
-    ["7", "`phase_m06_subway`", "`subway` (176)", "kill the warp gates, clear", "`enc_subway_m06`", "the platform and gate squads behind their triggers, dead (ours); the last squad of the run, dead (ours)"],
+    ["7", "`phase_m06_subway`", "`subway` (176)", "kill the warp gates, clear", "`enc_subway_m06`", "the platform and gate squads behind their triggers, dead (ours); the last squad of the run, dead or after 60 s (it refills; ours)"],
     ["8", "`phase_m06_subway_close`", "`subway` (176)", "the subway interaction", "none", "the placement, used once; then a 3 s wait (open value, ours), `set_activity_complete()` and the lifetime's `end_game(30)`"],
   ],
   regionNote: "Regions: a phase's region is the slice its first objective is served in in that run.",

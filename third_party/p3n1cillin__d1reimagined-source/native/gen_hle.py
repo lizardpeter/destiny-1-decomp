@@ -5,8 +5,8 @@
 
 usage: gen_hle.py <outdir> <src files...> [--names path/to/aerolib.inl]
 
-The names table is optional. Point --names at src/core/aerolib/aerolib.inl in your
-project-tiger-shadps4 checkout to get function names instead of raw NIDs in the logs.
+The names table is optional. Point --names at src/core/aerolib/aerolib.inl in
+emulator/ to get function names instead of raw NIDs in the logs.
 """
 import base64, hashlib, re, struct, sys
 

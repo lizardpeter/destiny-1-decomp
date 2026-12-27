@@ -14,18 +14,20 @@ A run starts only in a region that has a public list. Written regions with one: 
 | Placing a group on a player or after 20 seconds; a group with no monitor row only after the wait | ours |
 | Placing a group again once every squad has been reported dead for 120 seconds (a group with a monitor row: and no player is in its volume) | ours |
 | 20 and 120 seconds (no row names a count or a time; the `_respawn_timer` rows carry no value) | open value (ours) |
-| Firing areas, squad groups, dropships and their paths, respawn timer rows | not written |
+| The patrol beacons (`patrol_beacons[..]`), there from the start | row; the original created them so in recorded missions of these areas |
+| A beacon's terminal, what a player uses at the post | not here: the patrol's own world has it (`patrol_*`) |
+| Firing areas, squad groups, the transports of sp_enc_ca_champ_fill, sp_enc_ca_champ_w_b, sp_enc_ca_plateau_b, sp_enc_ca_plateau_d, sp_enc_ca_ribs_a, sp_enc_hi_champ_fill, sp_enc_hi_champ_w_a, sp_enc_hi_champ_w_b, sp_amb_drop_e_w_a, sp_amb_drop_e_w_b, sp_amb_drop_n_s_a, sp_amb_drop_n_s_b, sp_amb_drop_s_n_a, sp_amb_drop_s_n_b, sp_amb_drop_w_e_a, sp_amb_drop_w_e_b, respawn timer rows | not written |
 
 The return needs the client's own squad reports (`held_down`): the activity host passes each member's udt 6 squad and
 monitor counts to the instance's ambient run.
 
 ## Written
 
-| Slice set | Bundle | Groups and their squads | Squads |
-| --- | --- | --- | --- |
-| 8 | `0x4e8d6ed0` | sp_enc_ca_champ_fill 1, sp_enc_ca_champ_w_b 1, sp_enc_ca_plateau_a 3, sp_enc_ca_plateau_b 1, sp_enc_ca_plateau_c 2, sp_enc_ca_plateau_d 1, sp_enc_ca_plateau_e 1, sp_enc_ca_ribs_a 1, sp_enc_ca_rift_a 2, sp_enc_ca_rift_b 2, sp_enc_ca_rift_c 1, sp_enc_hi_bowl_a 2, sp_enc_hi_champ_fill 1, sp_enc_hi_champ_main 1, sp_enc_hi_champ_w_a 1, sp_enc_hi_champ_w_b 1, sp_enc_hi_harass_a 1, sp_enc_hi_harass_b 1, sp_enc_hi_harass_c 2, sp_enc_hi_plateau_a 4, sp_enc_hi_plateau_b 2, sp_enc_hi_ribs_a 1, sp_enc_hi_ribs_b 1, sp_enc_hi_rift_a 2, sp_enc_hi_rift_b 2 | 38 |
-| 72 | `0x189e3872` | sp_amb_chamber_a 3, sp_amb_drop_e_w_a 1, sp_amb_drop_e_w_b 1, sp_amb_drop_n_s_a 1, sp_amb_drop_n_s_b 1, sp_amb_drop_s_n_a 1, sp_amb_drop_s_n_b 1, sp_amb_drop_w_e_a 1, sp_amb_drop_w_e_b 1, sp_amb_grub_a 2, sp_amb_moth_a 2, sp_amb_tb_bridge_a 1, sp_amb_tb_ent_a 1, sp_amb_tb_ent_b 1, sp_amb_tb_plat_a 1, sp_amb_tw_bridge_a 1, sp_amb_tw_ent_a 1, sp_amb_tw_ent_b 1 | 22 |
-| 152 | `0x40d0d5a7` | sp_enc_ca_hilltop_l_a 1, sp_enc_ca_hilltop_mid_a 1, sp_enc_ca_hilltop_r_a 1, sp_enc_ca_hilltop_roam_a 1, sp_enc_ca_hilltop_snipe_a 1, sp_enc_ca_hilltop_snipe_b 1, sp_enc_ca_pat_a 1, sp_enc_ca_pat_b 1, sp_enc_hi_b_ent_a 2, sp_enc_hi_guard_a 4, sp_enc_hi_hill_a 2, sp_enc_hi_hill_l_a 1, sp_enc_hi_rampart_a 2, sp_enc_hi_stairs_a 1 | 20 |
+| Slice set | Bundle | Groups and their squads | Squads | Beacons |
+| --- | --- | --- | --- | --- |
+| 8 | `0x4e8d6ed0` | sp_enc_ca_champ_fill 1, sp_enc_ca_champ_w_b 1, sp_enc_ca_plateau_a 3, sp_enc_ca_plateau_b 1, sp_enc_ca_plateau_c 2, sp_enc_ca_plateau_d 1, sp_enc_ca_plateau_e 1, sp_enc_ca_ribs_a 1, sp_enc_ca_rift_a 2, sp_enc_ca_rift_b 2, sp_enc_ca_rift_c 1, sp_enc_hi_bowl_a 2, sp_enc_hi_champ_fill 1, sp_enc_hi_champ_main 1, sp_enc_hi_champ_w_a 1, sp_enc_hi_champ_w_b 1, sp_enc_hi_harass_a 1, sp_enc_hi_harass_b 1, sp_enc_hi_harass_c 2, sp_enc_hi_plateau_a 4, sp_enc_hi_plateau_b 2, sp_enc_hi_ribs_a 1, sp_enc_hi_ribs_b 1, sp_enc_hi_rift_a 2, sp_enc_hi_rift_b 2 | 38 | 3 |
+| 72 | `0x189e3872` | sp_amb_chamber_a 3, sp_amb_drop_e_w_a 1, sp_amb_drop_e_w_b 1, sp_amb_drop_n_s_a 1, sp_amb_drop_n_s_b 1, sp_amb_drop_s_n_a 1, sp_amb_drop_s_n_b 1, sp_amb_drop_w_e_a 1, sp_amb_drop_w_e_b 1, sp_amb_grub_a 2, sp_amb_moth_a 2, sp_amb_tb_bridge_a 1, sp_amb_tb_ent_a 1, sp_amb_tb_ent_b 1, sp_amb_tb_plat_a 1, sp_amb_tw_bridge_a 1, sp_amb_tw_ent_a 1, sp_amb_tw_ent_b 1 | 22 | 3 |
+| 152 | `0x40d0d5a7` | sp_enc_ca_hilltop_l_a 1, sp_enc_ca_hilltop_mid_a 1, sp_enc_ca_hilltop_r_a 1, sp_enc_ca_hilltop_roam_a 1, sp_enc_ca_hilltop_snipe_a 1, sp_enc_ca_hilltop_snipe_b 1, sp_enc_ca_pat_a 1, sp_enc_ca_pat_b 1, sp_enc_hi_b_ent_a 2, sp_enc_hi_guard_a 4, sp_enc_hi_hill_a 2, sp_enc_hi_hill_l_a 1, sp_enc_hi_rampart_a 2, sp_enc_hi_stairs_a 1 | 20 | 3 |
 
 ## Left out
 
@@ -112,3 +114,27 @@ the written groups (dropships), and:
 | 152 | pf_event_skirmish[0] | 14 | no objective of its own |
 
 Checked offline only (`tools/script-host/test/ambient_cosmo.test.mjs`). Nothing here is seen in the game yet.
+
+## Opening orders taken from a recording of the original
+
+Written by `tools/script-host/tools/strike-gen/recorded.mjs`. This replaces anything above that calls these rows not written. The
+rows and their opening are recorded; the phase or step they are given in is ours. None is closed again: a door the original shuts
+again later stays open, as an open door blocks nothing. Recorded rows that are not ordered, and why: `recorded_data.mjs`
+(`LEFT_OUT`). In all worlds: 90 rows are written this way, in 35 worlds; of 1038 recorded rows, 447 are ordered by a script and 591 are left out.
+
+- start of the patrol: `breech_door_device`, `wall_door_device`
+- start of the patrol: `bow_door_device`
+- start of the patrol: `cabal_screen_a`, `cabal_screen_b`, `hive_console_a`, `hive_console_b`, `lz_device`
+- start of the patrol: `stern_door_device`
+- start of the patrol: `gateway.gateway_device`
+- start of the patrol: `hull_door_device`
+
+## Volume switches taken from a recording of the original
+
+Kill, damage and respawn zones (trigger groups), written by `tools/script-host/tools/strike-gen/recorded.mjs`, each with its
+volume. The switch is recorded; the moment of ours that stands for it is ours. The host sends the volume in every activity
+once its row settings are wanted (`D1_AH_SCRIPTS_HOP_ONS`).
+
+- `bundle_c0b675d3`, `sc_recorded`: off `ring_of_blood_aod_floor.remove_fire_debuff_toggle`, `ring_of_blood_aod_floor.safe_area_back_toggle`, `ring_of_blood_aod_floor.safe_area_left_toggle`, `ring_of_blood_aod_floor.safe_area_right_toggle`, `ring_of_blood_aod_floor.safe_area_middle_toggle`, `ring_of_blood_aod_floor.safe_area_bottom_toggle`, `arena_spawn_override_toggle`, `pit_high_spawn_override_toggle`, `pit_low_spawn_override_toggle`
+- not ordered, a fire floor the party walks on, whose cycle no script of ours runs: `ring_of_blood_aod_floor.fire_floor_back_toggle` on, `ring_of_blood_aod_floor.fire_floor_left_toggle` on, `ring_of_blood_aod_floor.fire_floor_right_toggle` on, `ring_of_blood_aod_floor.fire_floor_middle_toggle` on, `ring_of_blood_aod_floor.fire_floor_bottom_toggle` on, `ring_of_blood_aod_floor.center_left_toggle` on, `ring_of_blood_aod_floor.center_right_toggle` on, `ring_of_blood_aod_floor.bottom_left_toggle` on, `ring_of_blood_aod_floor.bottom_right_toggle` on, `ring_of_blood_aod_floor.stairs_left_toggle` on, `ring_of_blood_aod_floor.stairs_right_toggle` on, `ring_of_blood_aod_floor.top_volume_toggle` on, `ring_of_blood_aod_floor.fire_floor_back_toggle` off, `ring_of_blood_aod_floor.fire_floor_left_toggle` off, `ring_of_blood_aod_floor.fire_floor_right_toggle` off, `ring_of_blood_aod_floor.fire_floor_middle_toggle` off, `ring_of_blood_aod_floor.fire_floor_bottom_toggle` off, `ring_of_blood_aod_floor.center_left_toggle` off, `ring_of_blood_aod_floor.center_right_toggle` off, `ring_of_blood_aod_floor.bottom_left_toggle` off, `ring_of_blood_aod_floor.bottom_right_toggle` off, `ring_of_blood_aod_floor.stairs_left_toggle` off, `ring_of_blood_aod_floor.stairs_right_toggle` off, `ring_of_blood_aod_floor.top_volume_toggle` off
+- not ordered, switched by the original's public event, which our patrol does not run: `ring_of_blood_aod_floor.remove_fire_debuff_toggle` on, `arena_spawn_override_toggle` on, `pit_high_spawn_override_toggle` on, `pit_low_spawn_override_toggle` on, `dangerous_marked_trigger_toggle` on, `dangerous_marked_trigger_toggle` off

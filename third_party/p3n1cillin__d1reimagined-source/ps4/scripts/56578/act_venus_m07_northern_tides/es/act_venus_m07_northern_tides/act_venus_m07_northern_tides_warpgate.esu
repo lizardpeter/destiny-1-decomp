@@ -12,4 +12,4 @@
 object warpgate_large_animated
 
 def arm():
-    warpgate_large_animated.create()
+    warpgate_large_animated.set_device_position(1)  # one run of the live capture takes it from 0 to 1 just after the boss

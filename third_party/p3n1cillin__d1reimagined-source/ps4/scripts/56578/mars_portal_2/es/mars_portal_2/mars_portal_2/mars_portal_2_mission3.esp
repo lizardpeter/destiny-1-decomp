@@ -9,6 +9,8 @@
 
 mars_portal_2_objective_nav pf_obj_gatehouse_outer_kill_squad
 encounter_handle enc_gatehouse_outer_portal2
+encounter_handle enc_tank_portal2
+encounter_handle bundle_83f52850  # recorded sequences
 
 script init(): pass
 
@@ -17,16 +19,26 @@ script complete(): pass
 trigger_volume tv_phalanx_objective
 player_trigger pt_phalanx_objective bind(tv_phalanx_objective)
 script main():
+    # the outpost's first groups stand as the party comes in, not in front of it at the volume (a player of the original, #1997)
+    enc_gatehouse_outer_portal2.place_outpost()
     pt_phalanx_objective.reset()
     sleep_until(pt_phalanx_objective.is_triggered())
-    # first the guard: he stands when the objective appears
     enc_gatehouse_outer_portal2.begin_outpost()
     pf_obj_gatehouse_outer_kill_squad.announce()
     pf_obj_gatehouse_outer_kill_squad.count_from_zero(3)  # three guards: three major_phalanx squads
-    sleep_until(enc_gatehouse_outer_portal2.guards_down() >= 1)
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(enc_gatehouse_outer_portal2.guards_down() >= 1 or enc_tank_portal2.passed())
     pf_obj_gatehouse_outer_kill_squad.count(1)
-    sleep_until(enc_gatehouse_outer_portal2.guards_down() >= 2)
+    sleep_until(enc_gatehouse_outer_portal2.guards_down() >= 2 or enc_tank_portal2.passed())
     pf_obj_gatehouse_outer_kill_squad.count(2)
-    sleep_until(enc_gatehouse_outer_portal2.guards_down() >= 3)
+    sleep_until(enc_gatehouse_outer_portal2.guards_down() >= 3 or enc_tank_portal2.passed())
     pf_obj_gatehouse_outer_kill_squad.count(3)
     pf_obj_gatehouse_outer_kill_squad.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_obj_gatehouse_outer_kill_squad.seq_is_done())
+    sleep(1.2)
+    bundle_83f52850.mss02_020_030_trigger._dialog_sequence.cue_start()
+# end of recorded sequences

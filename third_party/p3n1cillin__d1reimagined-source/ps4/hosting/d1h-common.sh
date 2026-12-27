@@ -105,6 +105,7 @@ d1h_load_env || exit $?
 : "${D1H_SUPERVISOR:=auto}"                    # auto | systemd | process
 : "${D1H_SRV_USER:=}"                          # the account the servers run as (empty: whoever runs the scripts)
 : "${D1H_SRV_GROUP:=$D1H_SRV_USER}"
+: "${D1H_RELAY_USER:=}"                        # the relay's account, which owns the chat secret (empty: the owner of D1H_STORE_ROOT)
 : "${D1H_REPORT_GROUP:=}"                      # group that may read the logs (empty: none set)
 # Dev switches, all off by default; README.md ("Developing a change") says what each does.
 : "${D1H_DEV_TESTERS:=}"                       # shell globs of tester ids that are dev keys
@@ -117,7 +118,7 @@ d1h_load_env || exit $?
 : "${D1H_SCRIPTS_OPTIONAL:=0}"                 # 1 = a set starts without the script overlays when node/tiger/bundles are missing
 export D1H_ROOT D1H_SLOTS_DIR D1H_FLAGS_DIR D1H_ACTIVITIES D1H_STORE_ROOT D1H_LOG_ROOT D1H_SESSION_MAP D1H_ENV_DIR \
   D1H_RUN_ROOT D1H_RELEASES D1H_CURRENT D1H_PRIVATE D1H_CACHE_ROOT D1H_EBOOT D1H_MANIFEST D1H_NODE D1H_TIGER D1H_BUNDLES \
-  D1H_MAX_SLOTS D1H_SUPERVISOR D1H_SRV_USER D1H_SRV_GROUP D1H_REPORT_GROUP D1H_DEV_TESTERS D1H_DEV_ENV_FILE \
+  D1H_MAX_SLOTS D1H_SUPERVISOR D1H_SRV_USER D1H_SRV_GROUP D1H_RELAY_USER D1H_REPORT_GROUP D1H_DEV_TESTERS D1H_DEV_ENV_FILE \
   D1H_RESPONDER_BIN D1H_ACTIVITY_HOST_BIN D1H_ACTIVITY_HOST_ENV_FILE D1H_SCRIPTS_OVERRIDE_DIR D1H_SCRIPTS_OPTIONAL D1H_ITEMS_PORT
 
 # d1h_is_dev TESTER: is this tester id one of D1H_DEV_TESTERS?
@@ -131,6 +132,8 @@ d1h_is_dev() {
 }
 # d1h_flag NAME: does the rollout flag file exist?
 d1h_flag() { [[ -e $D1H_FLAGS_DIR/$1 ]]; }
+# d1h_chat_on TESTSET: chat.on is chat in both shared sets, chat-test.on in the Test servers' alone (TESTSET 1).
+d1h_chat_on() { d1h_flag chat.on || { [[ $1 == 1 ]] && d1h_flag chat-test.on; }; }
 # d1h_mkdir MODE OWNER-GROUP DIR: make a folder; set its owner only when the settings name one and we are root.
 d1h_mkdir() {
   local mode=$1 grp=$2 dir=$3

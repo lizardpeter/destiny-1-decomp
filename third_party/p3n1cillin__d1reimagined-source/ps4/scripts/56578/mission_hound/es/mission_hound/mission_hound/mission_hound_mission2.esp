@@ -15,6 +15,7 @@ mission_hound_objective foundry_interior_enter_plaguelands_generic_objective
 mission_hound_objective foundry_interior_kill_ai_generic_objective
 mission_hound_goto_nav foundry_goto_bluff_obj
 encounter_handle bundle_9d3694b6
+encounter_handle bundle_d8f569fa
 
 script init(): pass
 
@@ -27,8 +28,10 @@ script main():
     foundry_interior_enter_plaguelands_generic_objective.finish()
     foundry_interior_kill_ai_generic_objective.announce()
     bundle_9d3694b6.begin_interior()
-    sleep_until(bundle_9d3694b6.interior_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_9d3694b6.interior_cleared() or bundle_d8f569fa.passed())
     foundry_interior_kill_ai_generic_objective.finish()
     foundry_goto_bluff_obj.announce()
-    sleep_until(foundry_goto_bluff_obj.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(foundry_goto_bluff_obj.reached() or bundle_d8f569fa.entered())
     foundry_goto_bluff_obj.finish()

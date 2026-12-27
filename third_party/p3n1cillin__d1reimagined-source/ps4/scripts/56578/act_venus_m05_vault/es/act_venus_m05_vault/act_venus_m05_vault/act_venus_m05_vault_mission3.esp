@@ -13,6 +13,8 @@
 
 act_venus_m05_vault_objective_nav pf_po_vault_core
 act_venus_m05_vault_interact pf_ia_vault_core
+encounter_handle enc_vault_m05
+encounter_handle bundle_a7fdba00  # recorded sequences
 
 script init(): pass
 
@@ -21,9 +23,30 @@ script complete(): pass
 def user_import():
     pf_ia_vault_core.bind_listener("0x54B8D9F7")
 
+script sc_core_scanned():
+    sleep_until(enc_vault_m05.defended())
+    pf_ia_vault_core._object.set_device_position(1)
+
 script main():
     pf_po_vault_core.announce()
     pf_ia_vault_core.arm()
+    pf_ia_vault_core._object.set_device_position(0.5)  # it stands at 0.5 until it is used
     sleep_until(pf_ia_vault_core.used())
     pf_ia_vault_core.disarm()
+    pf_ia_vault_core._object.set_device_position(0.5)  # ordered again at the use
+    sc_core_scanned.wake()
     pf_po_vault_core.finish()
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(pf_po_vault_core.seq_is_done())
+    sleep(6)
+    bundle_a7fdba00.seq_act_venus_m5_cue1_music.cue_stop()
+
+@startup()
+script seq_cue_2():
+    sleep_until(pf_ia_vault_core.used())
+    sleep(2.1)
+    bundle_a7fdba00.seq_act_venus_m5_cue2_music.cue_stop()
+# end of recorded sequences

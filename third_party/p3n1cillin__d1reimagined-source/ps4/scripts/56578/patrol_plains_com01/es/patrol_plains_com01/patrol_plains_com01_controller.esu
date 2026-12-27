@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright 2026 Destiny 1 Preservation Project
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# es\patrol_plains_com01\patrol_plains_com01_controller.esu
+#
+# The patrol's own controller (rows mars_patrol_controller.*). Written: its voices. Not written: _intro_music.
+
+patrol_plains_com01_patrol_audio patrol_audio

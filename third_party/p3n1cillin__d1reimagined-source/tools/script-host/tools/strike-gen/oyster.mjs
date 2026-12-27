@@ -15,6 +15,9 @@ const GATES = ["o_gate_intro", "o_gate_exit", "o_gate_exit_ketch", "o_gate_exit_
 const BAY = ["bay_entrance_door_object", "bay_exit_door_object"];
 const DEPOT = ["depot_entrance_door_object"];
 
+// the bundle that holds o_gate_rush (no name found)
+const RUSH = "bundle_26f3186d";
+
 const spec = {
   world: W,
   phaseBundle: "strike_oyster",
@@ -30,9 +33,13 @@ const spec = {
       comment: `the launch tubes. Once the party is ready the activity goes live. The gateway's Hive set (the drop, the turret, the ranged squad, the thralls, the melee squad) stands at the start volume and the court at its volume; then the player objective "kill the bowl" (kill_bowl_generic_objective) runs the tube squads (Fallen and Hive), the pods (boomers and acolytes, knights, wizard) and the tube objective squads, and is done when they are down; the phase ends at the volume that leaves the launch tubes. The gate doors are created and opened as the phase starts (stand-in, ours: the rows do not say what opens them); o_gate_blocker is left uncreated. The _alt squads, the siva turrets and tendril clouds, the bone traps and the waypoint monitor are not written.`,
       objectives: ["kill_bowl_generic_objective"],
       encs: [LT],
+      handles: [RUSH],
       decls: doorDecls(GATES),
-      body: `${READY}
-${openDoors(GATES)}
+      // the gates stand (shut) before the wait for the players, so they are in the world when they open
+      body: `${GATES.map((n) => `${n}.create()`).join("\n")}
+${READY}
+${RUSH}.open_rush_gate()
+${GATES.map((n) => `${n}.set_device_position(1)`).join("\n")}
 kill_bowl_generic_objective.announce()
 ${LT}.begin_gateway()
 ${LT}.begin_bowl()
@@ -54,7 +61,7 @@ ${MT}.begin_guard()
 sleep_until(${MT}.throne_cleared())
 ${MT}.open_teleporter()
 sleep_until(${MT}.guard_cleared())
-sleep_until(ketch_trigger_volume_objective.reached())
+sleep_until_timeout(ketch_trigger_volume_objective.reached(), 180)  # ours: the waypoint is outside this volume
 ketch_trigger_volume_objective.finish()
 ${MT}.begin_boss()
 sleep_until(${MT}.boss_cleared())`,
@@ -145,6 +152,17 @@ set_activity_complete()`,
     },
   ],
   encounters: [
+    {
+      bundle: RUSH,
+      id: 0x26f3186d,
+      header: `The bundle 0x26f3186d (no name found for it): only the gate o_gate_rush is written. One run of the live capture creates it at position 1 as the strike starts (capture).`,
+      body(e) {
+        e.obj("o_gate_rush");
+        return `def open_rush_gate():
+    o_gate_rush.create()
+    o_gate_rush.set_device_position(1)`;
+      },
+    },
     {
       bundle: LT,
       id: 0x6e792092,

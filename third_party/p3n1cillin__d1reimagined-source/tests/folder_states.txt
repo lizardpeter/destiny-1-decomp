@@ -1,0 +1,32 @@
+# old new used: which data folder every resolver takes (C++, shell, Python, PowerShell, Rust; tests read this file).
+# live/dead: a link (Windows: junction) to a folder elsewhere that is there / gone. ours: a link whose target is the new name.
+absent absent new
+absent folder new
+absent live new
+absent dead new
+absent file new
+folder absent old
+folder folder new
+folder live new
+folder dead old
+folder file old
+live absent old
+live folder new
+live live new
+live dead old
+live file old
+dead absent old
+dead folder new
+dead live new
+dead dead old
+dead file old
+ours absent new
+ours folder new
+ours live new
+ours dead new
+ours file new
+file absent old
+file folder new
+file live new
+file dead old
+file file old

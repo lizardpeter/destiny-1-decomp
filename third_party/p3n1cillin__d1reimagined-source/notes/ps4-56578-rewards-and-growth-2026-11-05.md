@@ -112,8 +112,11 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 | `loot.activity_rewards` | Completion grants the activity's own reward list | Manifest `DestinyActivityDefinition.rewards` | verified |
 | `loot.display_map` | A display item stands for the same-named stackable | Manifest names | verified |
 | `loot.weekly_bonus` | The weekly-bonus marker limits the list to N a week, per account | Manifest marker; account scope from cryptarch-guide | community |
+| `loot.weekly_items` | An item a reward list names as itself (Armor Core, Etheric Light) is paid once a week per character and activity; the `House of Judgment` line adds to that reputation on every clear | Items from the manifest list; the weekly limit needs evidence | placeholder |
 | `loot.mark_limits` | Per-activity Mark grants and daily/weekly limits | cryptarch-guide `activityPageData` | community |
 | `loot.drop_chance` | End-of-activity engrams: Rare 400‰, Legendary 100‰, Exotic 10‰ | Needs evidence | placeholder |
+| `event.tier` | A public event pays Glimmer, XP, materials and, at gold, reputation, an engram and Motes by its tier | Players' figures for the last version (`rewards/public_event.rs`); how often a "chance of" comes is a placeholder | community |
+| `event.first_gold` | A character's first gold event since the daily reset pays the day's bundle instead | the same; the Exotic Shard's chance is a placeholder | community |
 | `loot.per_player` | Each fireteam member rolls separately | D1's personal loot; `loot-and-rewards.md` design | community |
 | `currency.caps` | Wallet caps = `maxStackSize`: Glimmer 25,000, Legendary Marks 200, Silver Dust 250, planetary materials 200 | Manifest | verified |
 | `currency.overflow` | Amounts over a cap are lost | | community |
@@ -144,8 +147,8 @@ The placeholders' values are all in `rewards/placeholders.rs`. A test checks thi
 
 Count:
 - 23 verified;
-- 14 community;
-- 17 placeholder.
+- 16 community;
+- 18 placeholder.
 
 ## Evidence needed, by rule
 

@@ -1,10 +1,10 @@
-// SPDX-FileCopyrightText: Copyright 2026 D1 Reimagined contributors
+// SPDX-FileCopyrightText: Copyright 2026 Project Tiger contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 // What the settings pages share: the frame with the tabs, the row of choices, the switch and the Save row.
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 
-export const SETTINGS_TABS = [{ id: "display", label: "Display" }, { id: "controls", label: "Controls" }, { id: "game", label: "Game" }, { id: "servers", label: "Servers" }] as const;
+export const SETTINGS_TABS = [{ id: "display", label: "Display" }, { id: "controls", label: "Controls" }, { id: "keys", label: "Keys" }, { id: "game", label: "Game" }, { id: "servers", label: "Servers" }] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 
 // What every settings page gets from the app.

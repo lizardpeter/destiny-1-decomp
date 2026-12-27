@@ -28,6 +28,18 @@ const placed = (k, at, extra = {}) => k.onChange({ kind: "squad", item: { bundle
 const killed = (k, at, v) => k.onChange({ kind: "squad", item: { bundle: 1, typeId: 1, typeIndex: SQUAD }, state: { bodies: 3, placedAt: at, killed: v } }, 1);
 
 describe("kills derived from squad_alive drops", () => {
+  it("credits nothing for a squad the script took away with remove(), until it is placed again", () => {
+    const { calls, k } = make();
+    placed(k, 1);
+    k.onAlive("1:32", 3);
+    k.onChange({ kind: "squad", item: { bundle: 1, typeId: 1, typeIndex: SQUAD }, state: { bodies: 0, placedAt: 1 } }, 1);
+    assert.equal(k.onAlive("1:32", 0), 0);
+    assert.equal(calls.length, 0);
+    placed(k, 2);
+    k.onAlive("1:32", 3);
+    assert.equal(k.onAlive("1:32", 2), 1);
+  });
+
   it("credits each lost member with squad_kill (when the row has an identifier) and kill", () => {
     const { calls, k } = make();
     assert.equal(k.onAlive("1:32", 3), 0);

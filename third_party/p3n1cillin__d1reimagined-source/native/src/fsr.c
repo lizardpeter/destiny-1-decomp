@@ -416,3 +416,214 @@ void fsr_rcas_consts(float c[12], uint32_t W, uint32_t H, float sharp_stops, flo
     display_gamma_consts(c, W, H, gamma);
     c[0] = exp2f(-sharp_stops);
 }
+
+// ---- Minimal SPIR-V shaders for alpha-blended UI overlay rectangles (modal hover border) ----
+// Push constant block (32 bytes): { vec4 rect (x0,y0,x1,y1 in NDC); vec4 color (r,g,b,a); }.
+uint32_t* ui_rect_vs_spirv(size_t* nwords) {
+    Spv m;
+    spv_init(&m);
+    SPV_OP(&m.caps, SpvOpCapability, 1);         // Shader
+    SPV_OP(&m.memmodel, SpvOpMemoryModel, 0, 1); // Logical, GLSL450
+
+    SpvId t_void = spv_void(&m), t_bool = spv_bool(&m);
+    SpvId t_i32 = spv_int(&m, 32), t_f32 = spv_float(&m, 32);
+    SpvId t_v4 = spv_vec(&m, t_f32, 4);
+
+    SpvId pc_f[2] = {t_v4, t_v4};
+    SpvId t_pc = spv_type(&m, SpvOpTypeStruct, pc_f, 2);
+    SPV_OP(&m.decos, SpvOpDecorate, t_pc, 2);                // Block
+    SPV_OP(&m.decos, SpvOpMemberDecorate, t_pc, 0, 35, 0);   // Offset 0
+    SPV_OP(&m.decos, SpvOpMemberDecorate, t_pc, 1, 35, 16);  // Offset 16
+    SpvId v_pc = spv_id(&m);
+    SPV_OP(&m.globals, SpvOpVariable, spv_ptr(&m, 9, t_pc), v_pc, 9); // PushConstant
+
+    SpvId v_vi = spv_id(&m);
+    SPV_OP(&m.globals, SpvOpVariable, spv_ptr(&m, 1, t_i32), v_vi, 1); // Input
+    SPV_OP(&m.decos, SpvOpDecorate, v_vi, 11, 42);                     // BuiltIn VertexIndex
+
+    SpvId pv_f[1] = {t_v4};
+    SpvId t_pv = spv_type(&m, SpvOpTypeStruct, pv_f, 1);
+    SPV_OP(&m.decos, SpvOpDecorate, t_pv, 2);               // Block
+    SPV_OP(&m.decos, SpvOpMemberDecorate, t_pv, 0, 11, 0);  // BuiltIn Position
+    SpvId v_out = spv_id(&m);
+    SPV_OP(&m.globals, SpvOpVariable, spv_ptr(&m, 3, t_pv), v_out, 3); // Output
+
+    SpvId fn = spv_id(&m), lbl = spv_id(&m);
+    uint32_t ep_pre[2] = {0, fn}, ep_post[3] = {v_pc, v_vi, v_out}; // ExecutionModel Vertex = 0
+    spv_string_op(&m.entries, SpvOpEntryPoint, ep_pre, 2, "main", ep_post, 3);
+
+    SPV_OP(&m.funcs, SpvOpFunction, t_void, fn, 0, spv_func_type0(&m, t_void));
+    SPV_OP(&m.funcs, SpvOpLabel, lbl);
+
+    SpvId vi = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpLoad, t_i32, vi, v_vi);
+    SpvId c0 = spv_const_i32(&m, 0), c1 = spv_const_i32(&m, 1), c2 = spv_const_i32(&m, 2);
+    SpvId p_rect = spv_id(&m), rect = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpAccessChain, spv_ptr(&m, 9, t_v4), p_rect, v_pc, c0);
+    SPV_OP(&m.funcs, SpvOpLoad, t_v4, rect, p_rect);
+
+    SpvId x0 = spv_id(&m), y0 = spv_id(&m), x1 = spv_id(&m), y1 = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpCompositeExtract, t_f32, x0, rect, 0);
+    SPV_OP(&m.funcs, SpvOpCompositeExtract, t_f32, y0, rect, 1);
+    SPV_OP(&m.funcs, SpvOpCompositeExtract, t_f32, x1, rect, 2);
+    SPV_OP(&m.funcs, SpvOpCompositeExtract, t_f32, y1, rect, 3);
+
+    SpvId bit0 = spv_id(&m), bit1 = spv_id(&m), bx = spv_id(&m), by = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpBitwiseAnd, t_i32, bit0, vi, c1);
+    SPV_OP(&m.funcs, SpvOpBitwiseAnd, t_i32, bit1, vi, c2);
+    SPV_OP(&m.funcs, SpvOpINotEqual, t_bool, bx, bit0, c0);
+    SPV_OP(&m.funcs, SpvOpINotEqual, t_bool, by, bit1, c0);
+
+    SpvId px = spv_id(&m), py = spv_id(&m), pos = spv_id(&m), p_pos = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpSelect, t_f32, px, bx, x1, x0);
+    SPV_OP(&m.funcs, SpvOpSelect, t_f32, py, by, y1, y0);
+    SPV_OP(&m.funcs, SpvOpCompositeConstruct, t_v4, pos, px, py, spv_const_f32(&m, 0.0f), spv_const_f32(&m, 1.0f));
+    SPV_OP(&m.funcs, SpvOpAccessChain, spv_ptr(&m, 3, t_v4), p_pos, v_out, c0);
+    SPV_OP(&m.funcs, SpvOpStore, p_pos, pos);
+    spv_emit0(&m.funcs, SpvOpReturn);
+    spv_emit0(&m.funcs, SpvOpFunctionEnd);
+
+    uint32_t* w = spv_finish(&m, nwords);
+    spv_free(&m);
+    return w;
+}
+
+uint32_t* ui_rect_fs_spirv(size_t* nwords) {
+    Spv m;
+    spv_init(&m);
+    SPV_OP(&m.caps, SpvOpCapability, 1);         // Shader
+    SPV_OP(&m.memmodel, SpvOpMemoryModel, 0, 1); // Logical, GLSL450
+
+    SpvId t_void = spv_void(&m), t_f32 = spv_float(&m, 32);
+    SpvId t_v4 = spv_vec(&m, t_f32, 4);
+
+    SpvId pc_f[2] = {t_v4, t_v4};
+    SpvId t_pc = spv_type(&m, SpvOpTypeStruct, pc_f, 2);
+    SPV_OP(&m.decos, SpvOpDecorate, t_pc, 2);                // Block
+    SPV_OP(&m.decos, SpvOpMemberDecorate, t_pc, 0, 35, 0);   // Offset 0
+    SPV_OP(&m.decos, SpvOpMemberDecorate, t_pc, 1, 35, 16);  // Offset 16
+    SpvId v_pc = spv_id(&m);
+    SPV_OP(&m.globals, SpvOpVariable, spv_ptr(&m, 9, t_pc), v_pc, 9); // PushConstant
+
+    SpvId v_col = spv_id(&m);
+    SPV_OP(&m.globals, SpvOpVariable, spv_ptr(&m, 3, t_v4), v_col, 3); // Output
+    SPV_OP(&m.decos, SpvOpDecorate, v_col, 30, 0);                     // Location 0
+
+    SpvId fn = spv_id(&m), lbl = spv_id(&m);
+    uint32_t ep_pre[2] = {4, fn}, ep_post[2] = {v_pc, v_col}; // ExecutionModel Fragment = 4
+    spv_string_op(&m.entries, SpvOpEntryPoint, ep_pre, 2, "main", ep_post, 2);
+    SPV_OP(&m.modes, SpvOpExecutionMode, fn, 7);        // OriginUpperLeft
+
+    SPV_OP(&m.funcs, SpvOpFunction, t_void, fn, 0, spv_func_type0(&m, t_void));
+    SPV_OP(&m.funcs, SpvOpLabel, lbl);
+
+    SpvId p_col = spv_id(&m), col = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpAccessChain, spv_ptr(&m, 9, t_v4), p_col, v_pc, spv_const_i32(&m, 1));
+    SPV_OP(&m.funcs, SpvOpLoad, t_v4, col, p_col);
+    SPV_OP(&m.funcs, SpvOpStore, v_col, col);
+    spv_emit0(&m.funcs, SpvOpReturn);
+    spv_emit0(&m.funcs, SpvOpFunctionEnd);
+
+    uint32_t* w = spv_finish(&m, nwords);
+    spv_free(&m);
+    return w;
+}
+
+// Pixels out of a storage buffer (bytes R G B A, premultiplied), one per screen pixel of the rect.
+// The rect shader's colour slot carries (left, top, width, sRGB target) instead. On an sRGB
+// target the colour is squared (near enough to linear for text and panels).
+uint32_t* ui_image_fs_spirv(size_t* nwords) {
+    Spv m;
+    spv_init(&m);
+    SPV_OP(&m.caps, SpvOpCapability, 1);         // Shader
+    SPV_OP(&m.memmodel, SpvOpMemoryModel, 0, 1); // Logical, GLSL450
+
+    SpvId t_void = spv_void(&m), t_bool = spv_bool(&m);
+    SpvId t_f32 = spv_float(&m, 32), t_u32 = spv_uint(&m, 32);
+    SpvId t_v4 = spv_vec(&m, t_f32, 4);
+
+    SpvId pc_f[2] = {t_v4, t_v4};
+    SpvId t_pc = spv_type(&m, SpvOpTypeStruct, pc_f, 2);
+    SPV_OP(&m.decos, SpvOpDecorate, t_pc, 2);                // Block
+    SPV_OP(&m.decos, SpvOpMemberDecorate, t_pc, 0, 35, 0);   // Offset 0
+    SPV_OP(&m.decos, SpvOpMemberDecorate, t_pc, 1, 35, 16);  // Offset 16
+    SpvId v_pc = spv_id(&m);
+    SPV_OP(&m.globals, SpvOpVariable, spv_ptr(&m, 9, t_pc), v_pc, 9); // PushConstant
+
+    SpvId t_rta = spv_type(&m, 29 /* OpTypeRuntimeArray */, &t_u32, 1);
+    SPV_OP(&m.decos, SpvOpDecorate, t_rta, 6, 4);            // ArrayStride
+    SpvId t_blk = spv_type(&m, SpvOpTypeStruct, &t_rta, 1);
+    SPV_OP(&m.decos, SpvOpDecorate, t_blk, 2);               // Block
+    SPV_OP(&m.decos, SpvOpMemberDecorate, t_blk, 0, 35, 0);
+    SPV_OP(&m.decos, SpvOpMemberDecorate, t_blk, 0, 24);     // NonWritable: no fragment-store feature needed
+    SpvId v_buf = spv_id(&m);
+    SPV_OP(&m.globals, SpvOpVariable, spv_ptr(&m, 12, t_blk), v_buf, 12); // StorageBuffer
+    SPV_OP(&m.decos, SpvOpDecorate, v_buf, 34, 0);           // DescriptorSet 0
+    SPV_OP(&m.decos, SpvOpDecorate, v_buf, 33, 0);           // Binding 0
+
+    SpvId v_fc = spv_id(&m);
+    SPV_OP(&m.globals, SpvOpVariable, spv_ptr(&m, 1, t_v4), v_fc, 1); // Input
+    SPV_OP(&m.decos, SpvOpDecorate, v_fc, 11, 15);                    // BuiltIn FragCoord
+    SpvId v_col = spv_id(&m);
+    SPV_OP(&m.globals, SpvOpVariable, spv_ptr(&m, 3, t_v4), v_col, 3); // Output
+    SPV_OP(&m.decos, SpvOpDecorate, v_col, 30, 0);                     // Location 0
+
+    SpvId fn = spv_id(&m), lbl = spv_id(&m);
+    uint32_t ep_pre[2] = {4, fn}, ep_post[4] = {v_pc, v_buf, v_fc, v_col};
+    spv_string_op(&m.entries, SpvOpEntryPoint, ep_pre, 2, "main", ep_post, 4);
+    SPV_OP(&m.modes, SpvOpExecutionMode, fn, 7);        // OriginUpperLeft
+
+    SPV_OP(&m.funcs, SpvOpFunction, t_void, fn, 0, spv_func_type0(&m, t_void));
+    SPV_OP(&m.funcs, SpvOpLabel, lbl);
+
+    SpvId fc = spv_id(&m), p_at = spv_id(&m), at = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpLoad, t_v4, fc, v_fc);
+    SPV_OP(&m.funcs, SpvOpAccessChain, spv_ptr(&m, 9, t_v4), p_at, v_pc, spv_const_i32(&m, 1));
+    SPV_OP(&m.funcs, SpvOpLoad, t_v4, at, p_at);
+    SpvId f[4], a[4];
+    for (int i = 0; i < 4; i++) {
+        f[i] = spv_id(&m);
+        a[i] = spv_id(&m);
+        SPV_OP(&m.funcs, SpvOpCompositeExtract, t_f32, f[i], fc, (uint32_t)i);
+        SPV_OP(&m.funcs, SpvOpCompositeExtract, t_f32, a[i], at, (uint32_t)i);
+    }
+    SpvId dx = spv_id(&m), dy = spv_id(&m), x = spv_id(&m), y = spv_id(&m), w = spv_id(&m), row = spv_id(&m), n = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpFSub, t_f32, dx, f[0], a[0]);
+    SPV_OP(&m.funcs, SpvOpFSub, t_f32, dy, f[1], a[1]);
+    SPV_OP(&m.funcs, SpvOpConvertFToU, t_u32, x, dx);
+    SPV_OP(&m.funcs, SpvOpConvertFToU, t_u32, y, dy);
+    SPV_OP(&m.funcs, SpvOpConvertFToU, t_u32, w, a[2]);
+    SPV_OP(&m.funcs, SpvOpIMul, t_u32, row, y, w);
+    SPV_OP(&m.funcs, SpvOpIAdd, t_u32, n, row, x);
+    SpvId p_px = spv_id(&m), px = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpAccessChain, spv_ptr(&m, 12, t_u32), p_px, v_buf, spv_const_i32(&m, 0), n);
+    SPV_OP(&m.funcs, SpvOpLoad, t_u32, px, p_px);
+    SpvId c[4];
+    for (int i = 0; i < 4; i++) {
+        SpvId sh = spv_id(&m), by = spv_id(&m), fl = spv_id(&m);
+        c[i] = spv_id(&m);
+        SPV_OP(&m.funcs, SpvOpShiftRightLogical, t_u32, sh, px, spv_const_u32(&m, (uint32_t)i * 8));
+        SPV_OP(&m.funcs, SpvOpBitwiseAnd, t_u32, by, sh, spv_const_u32(&m, 255));
+        SPV_OP(&m.funcs, SpvOpConvertUToF, t_f32, fl, by);
+        SPV_OP(&m.funcs, SpvOpFDiv, t_f32, c[i], fl, spv_const_f32(&m, 255.0f));
+    }
+    SpvId srgb = spv_id(&m), den = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpFOrdGreaterThan, t_bool, srgb, a[3], spv_const_f32(&m, 0.5f));
+    SPV_OP(&m.funcs, SpvOpFAdd, t_f32, den, c[3], spv_const_f32(&m, 1e-5f));
+    for (int i = 0; i < 3; i++) {
+        SpvId q = spv_id(&m), k = spv_id(&m), out = spv_id(&m);
+        SPV_OP(&m.funcs, SpvOpFDiv, t_f32, q, c[i], den);
+        SPV_OP(&m.funcs, SpvOpSelect, t_f32, k, srgb, q, spv_const_f32(&m, 1.0f));
+        SPV_OP(&m.funcs, SpvOpFMul, t_f32, out, c[i], k);
+        c[i] = out;
+    }
+    SpvId col = spv_id(&m);
+    SPV_OP(&m.funcs, SpvOpCompositeConstruct, t_v4, col, c[0], c[1], c[2], c[3]);
+    SPV_OP(&m.funcs, SpvOpStore, v_col, col);
+    spv_emit0(&m.funcs, SpvOpReturn);
+    spv_emit0(&m.funcs, SpvOpFunctionEnd);
+
+    uint32_t* code = spv_finish(&m, nwords);
+    spv_free(&m);
+    return code;
+}

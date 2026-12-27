@@ -6,8 +6,7 @@ Prints KEY=VALUE lines (an empty value unsets the knob) that d1-set-run lays ove
 Built from the full-game profile (ps4/profiles/full-game.env of the release): its [server] D1_AH_WORLDS*,
 D1_AH_PUBLIC_* and D1_AH_SCRIPTS* lines, then the hosted overrides:
   - D1_AH_ACTIVITY_REMAP=164:<index> (164 is Mission 1's own activity; the remap plays any other)
-  - D1_AH_SCRIPTS_READY_ON_SENSE=0, D1_AH_SCRIPTS_START_DELAY=60 (hold the scripts while the first slices load:
-    phase-0 squads going live during slice loading crash the client at eboot+0x4cd7ea)
+  - every other D1_AH_SCRIPTS* value stays the profile's, so players get what was tested (tests/test_hosting_templates.py)
   - D1_UNLOCK_FLAGS = the rendered mission1 list + 435 (Taken King) + 128 (Vault of Glass access)
   - D1_AH_SENSOR_PHASE=3, the bundle7-team0 sensor clients and world-table-cine-live (the activity host reads its
     script config only in the sensor-phase arm; without them no sidecar ever starts)
@@ -94,8 +93,6 @@ def main():
         # Picker sets keep mission1's tutorial roster, profile and inventory: only the tutorial client auto-launches 164,
         # which the remap swaps for the chosen activity; a geared Guardian just sits in Orbit.
         'D1_AH_DISTINCT_HOST_IDS': '1',  # with the public host, as full-game.env and the script runs
-        'D1_AH_SCRIPTS_READY_ON_SENSE': '0',
-        'D1_AH_SCRIPTS_START_DELAY': '60',
         'D1_UNLOCK_FLAGS': ','.join(flags),
         'D1_SCRIPTS_DIR': scripts,
         'D1_SCRIPTS_DIR_FOR': f'{activity}={scripts}',

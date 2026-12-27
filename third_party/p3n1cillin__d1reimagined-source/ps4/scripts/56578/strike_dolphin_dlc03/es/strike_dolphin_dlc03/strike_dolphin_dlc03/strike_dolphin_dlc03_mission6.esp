@@ -8,9 +8,11 @@
 # pt_hivetrash02) and the Hive of the basement (ours: the rows hold the basement's Hive, base and
 # ogre squads and no phase for them); the second sends the party on to the Hive dome
 # (pt_strike2_phase04), where it ends with the Ghost's scan of pf_strike_ghost02 (45 s at most
-# after the place is reached, ours). The dialogue prefab (pf_md_020_30) is not used; the dialogue
-# volume pt_dialog_30 releases the first objective. Whether this phase plays in dome C or already
-# in the Hive dome is not in the rows.
+# after the place is reached, ours). The dialogue prefab (pf_md_020_30) is not used; no recording
+# and no server log of ours shows the dialogue volume pt_dialog_30 or pt_strike2_phase04 firing,
+# so neither is waited on alone: the first objective starts when the party is in the Hive dome or
+# after 10 s (ours), and both it and the way on also end there. Whether this phase plays in dome C
+# or already in the Hive dome is not in the rows.
 
 strike_dolphin_dlc03_objective_nav obj_r1_s2_strike2_phase04_m1
 strike_dolphin_dlc03_objective_nav obj_r1_s2_strike2_phase04_m2
@@ -26,16 +28,17 @@ script init(): pass
 script complete(): pass
 
 script main():
+    # or the party is in the dome already; a party still in dome C gets the last squad and its way on after 10 s (ours)
     pt_dialog_30.reset()
-    sleep_until(pt_dialog_30.is_triggered())
+    sleep_until_timeout(pt_dialog_30.is_triggered() or enc_dolphin_dome_hive_dlc03.entered(), 10)
     obj_r1_s2_strike2_phase04_m1.announce()
     enc_dolphin_dome_c_dlc03.begin_end()
-    sleep_until(enc_dolphin_dome_c_dlc03.end_cleared())
+    sleep_until(enc_dolphin_dome_c_dlc03.end_cleared() or enc_dolphin_dome_hive_dlc03.entered())
     obj_r1_s2_strike2_phase04_m1.finish()
     obj_r1_s2_strike2_phase04_m2.announce()
     enc_dolphin_dome_hive_dlc03.arm_console()
     pt_strike2_phase04.reset()
-    sleep_until(enc_dolphin_dome_hive_dlc03.console_used() or pt_strike2_phase04.is_triggered())
+    sleep_until(enc_dolphin_dome_hive_dlc03.console_used() or pt_strike2_phase04.is_triggered() or enc_dolphin_dome_hive_dlc03.entered())
     sleep_until_timeout(enc_dolphin_dome_hive_dlc03.console_used(), 45)  # stand-in, ours: at most this long when no prompt shows
     enc_dolphin_dome_hive_dlc03.disarm_console()
     obj_r1_s2_strike2_phase04_m2.finish()

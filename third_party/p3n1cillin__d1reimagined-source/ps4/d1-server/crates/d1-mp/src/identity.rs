@@ -345,6 +345,17 @@ impl IdentityRegistry {
     }
 }
 
+/// The ids of bot `n` (0..) in an activity: `{player, account, character}`. Ours, and the same in every activity, so that the
+/// activity host (who lists it), the responder (who tells the games what it wears) and the console that plays it agree.
+pub fn bot_ids(n: usize) -> [u64; 3] {
+    [0x0B07_0001, 0xD1B0_7000_0000_1001, 0xD1B0_7000_0000_1501].map(|first| first + ((n as u64) << 16))
+}
+
+/// Whether a player key (identity `+0x18`, the bytes reversed) is a bot's.
+pub fn is_bot_key(key: [u8; 8]) -> bool {
+    (0..20).any(|n| bot_ids(n)[2].to_be_bytes() == key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

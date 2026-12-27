@@ -42,7 +42,8 @@ script main():
     sleep_until(pt_engineering_entrance01.is_triggered())
     enc_engineering_lobster.begin_floors()
     # Ends at the place or when the encounter's squads are dead (ours): the place trigger may never be reported.
-    sleep_until(engineering_bubble_objective.reached() or enc_engineering_lobster.floors_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(engineering_bubble_objective.reached() or enc_engineering_lobster.floors_cleared() or enc_dig_site_lobster.passed())
     engineering_bubble_objective.finish()
     kill_squad_engineering.announce()
     enc_engineering_lobster.begin_objective()

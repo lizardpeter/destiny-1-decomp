@@ -16,6 +16,7 @@ name = "d1-relay"
 path = "src/main.rs"
 
 [dependencies]
+d1-status = { path = "../d1-status" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

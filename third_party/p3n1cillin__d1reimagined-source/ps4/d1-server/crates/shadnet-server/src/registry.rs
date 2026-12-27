@@ -105,6 +105,10 @@ pub struct ServerState {
     /// emulator. Implemented anyway because the alternative - inferring a port - is fabrication.
     signaling: Mutex<HashMap<String, SocketAddr>>,
     pub rooms: Mutex<RoomTable>,
+    /// Connected to `--mod-forward` (loopback UDP): where mod messages go. None: they are unsupported.
+    pub mods: Option<std::net::UdpSocket>,
+    /// The set's secret (`--seat-secret-file`): a seat line counts only with it, and mod datagrams carry it.
+    pub seat_secret: Option<String>,
     next_conn_id: AtomicU64,
     next_user_id: AtomicU64,
 }
@@ -139,6 +143,8 @@ impl ServerState {
             identities: Mutex::new(HashMap::new()),
             signaling: Mutex::new(HashMap::new()),
             rooms: Mutex::new(RoomTable::new(1)),
+            mods: None,
+            seat_secret: None,
             next_conn_id: AtomicU64::new(1),
             next_user_id: AtomicU64::new(first_user_id),
         }

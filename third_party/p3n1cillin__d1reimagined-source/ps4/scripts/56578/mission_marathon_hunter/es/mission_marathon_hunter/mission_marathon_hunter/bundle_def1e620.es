@@ -191,6 +191,125 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_marathon_hunter: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_6.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending() or cw_17.pending() or cw_18.pending():
+            if idle_after([sq_push_gate_a01, sq_push_ledge01, sq_push_ledge02, sq_push_ledge03, sq_push_snipers01, sq_push_mid01, sq_push_ledge04, sq_push_ledge05, sq_push_gate_b_front01, sq_push_gate_b_back01, sq_push_back01, sq_push_back02, sq_push_back03, sq_push_back04, sq_push_back05, sq_push_tevis01, sq_push_tevis02], []) > 0:
+                cw_0.give_up("sq_push_gate_a01", sq_push_gate_a01, false)
+                cw_1.give_up("sq_push_ledge01", sq_push_ledge01, true)
+                cw_2.give_up("sq_push_ledge02", sq_push_ledge02, true)
+                cw_3.give_up("sq_push_ledge03", sq_push_ledge03, false)
+                cw_4.give_up("sq_push_snipers01", sq_push_snipers01, false)
+                cw_6.give_up("sq_push_mid01", sq_push_mid01, false)
+                cw_8.give_up("sq_push_ledge04", sq_push_ledge04, false)
+                cw_9.give_up("sq_push_ledge05", sq_push_ledge05, false)
+                cw_10.give_up("sq_push_gate_b_front01", sq_push_gate_b_front01, true)
+                cw_11.give_up("sq_push_gate_b_back01", sq_push_gate_b_back01, true)
+                cw_12.give_up("sq_push_back01", sq_push_back01, true)
+                cw_13.give_up("sq_push_back02", sq_push_back02, true)
+                cw_14.give_up("sq_push_back03", sq_push_back03, true)
+                cw_15.give_up("sq_push_back04", sq_push_back04, true)
+                cw_16.give_up("sq_push_back05", sq_push_back05, true)
+                cw_17.give_up("sq_push_tevis01", sq_push_tevis01, true)
+                cw_18.give_up("sq_push_tevis02", sq_push_tevis02, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_push_ledge01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_push_ledge02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_push_gate_b_front01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_push_gate_b_back01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_push_back01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_push_back02:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_push_back03:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_push_back04:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_push_back05:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_push_tevis01:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_push_gate_a01:
+        return cw_0.still_for()
+    if sq == sq_push_ledge01:
+        return cw_1.still_for()
+    if sq == sq_push_ledge02:
+        return cw_2.still_for()
+    if sq == sq_push_ledge03:
+        return cw_3.still_for()
+    if sq == sq_push_snipers01:
+        return cw_4.still_for()
+    if sq == sq_push_mid01:
+        return cw_6.still_for()
+    if sq == sq_push_ledge04:
+        return cw_8.still_for()
+    if sq == sq_push_ledge05:
+        return cw_9.still_for()
+    if sq == sq_push_gate_b_front01:
+        return cw_10.still_for()
+    if sq == sq_push_gate_b_back01:
+        return cw_11.still_for()
+    if sq == sq_push_back01:
+        return cw_12.still_for()
+    if sq == sq_push_back02:
+        return cw_13.still_for()
+    if sq == sq_push_back03:
+        return cw_14.still_for()
+    if sq == sq_push_back04:
+        return cw_15.still_for()
+    if sq == sq_push_back05:
+        return cw_16.still_for()
+    if sq == sq_push_tevis01:
+        return cw_17.still_for()
+    if sq == sq_push_tevis02:
+        return cw_18.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:

@@ -13,6 +13,7 @@
 player_objective po_open
 player_objective po_clues_collect
 encounter_handle bundle_6387377f
+encounter_handle bundle_7af7ed6c
 trigger_volume tv_near_crate
 player_trigger pt_near_crate bind(tv_near_crate)
 
@@ -35,5 +36,6 @@ script main():
     done(po_open)
     show(po_clues_collect)
     bundle_6387377f.begin_clues()
-    sleep_until(bundle_6387377f.clues_cleared())
+    # or once every player has been in a later area: these scripts stop when no player is left in theirs, so the wait would never end (ours)
+    sleep_until(bundle_6387377f.clues_cleared() or bundle_7af7ed6c.passed())
     done(po_clues_collect)

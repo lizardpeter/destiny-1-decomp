@@ -9,17 +9,21 @@
 # Their rows carry no phase prefix, so they belong to no phase by name: placing them in this first
 # phase is ours. What completes the first is not observed. Inferred: the vault's gate trigger (in
 # the vault's bundle) finishes the objective; reaching the baby ruins also does, so the phase is
-# not stuck if that trigger is never reported. The vault's gate is not opened by the script: it is
-# a device row with no object row, and nothing is sent for one. The second is done when the party
-# enters the baby ruins (the phase's trigger baby_ruins_trigger, bound to the phase's location
-# baby_ruins; that run shows the objective active until slice 128, so ending it here is also
-# ours).
+# not stuck if that trigger is never reported. The vault's gate (warp_ruins_gate_device, a device
+# row, sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1, like every device row here) is opened as the
+# phase starts: one run of the live capture shows it open a few seconds after a squad report at
+# the vault (capture); where the gate trigger lies is not known, so it is not waited for
+# (inferred). The second is done when the party enters the baby ruins (the phase's trigger
+# baby_ruins_trigger, bound to the phase's location baby_ruins; that run shows the objective
+# active until slice 128, so ending it here is also ours).
 
 location baby_ruins
 player_trigger baby_ruins_trigger
 mission_paradox_objective open_vault_objective
+nav_point gate_nav_point
 mission_paradox_objective explore_vault_objective
 encounter_handle bundle_795379bc
+encounter_handle bundle_f93d2241
 
 script init(): pass
 
@@ -32,10 +36,14 @@ script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
     open_vault_objective.announce()
+    open_vault_objective._player_objective.nav_point_activate(gate_nav_point)  # waypoint: the live capture's
+    bundle_795379bc.open_gate()
     bundle_795379bc.arm_gate()
     baby_ruins_trigger.reset()
-    sleep_until(bundle_795379bc.gate_reached() or baby_ruins_trigger.is_triggered())  # ours: inferred from the row names
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(bundle_795379bc.gate_reached() or baby_ruins_trigger.is_triggered() or bundle_f93d2241.entered())  # ours: inferred from the row names
+    open_vault_objective._player_objective.nav_point_clear()  # waypoint: the live capture's
     open_vault_objective.finish()
     explore_vault_objective.announce()
-    sleep_until(baby_ruins_trigger.is_triggered())
+    sleep_until(baby_ruins_trigger.is_triggered() or bundle_f93d2241.entered())
     explore_vault_objective.finish()

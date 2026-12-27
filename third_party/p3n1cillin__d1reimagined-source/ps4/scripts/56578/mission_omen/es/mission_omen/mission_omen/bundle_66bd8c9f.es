@@ -144,6 +144,108 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_omen: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_14.pending():
+            if idle_after([sq_cabal_initial_center, sq_cabal_initial_center_deep, sq_cabal_initial_left, sq_cabal_initial_right, sq_hive_initial_center_left, sq_hive_initial_center_right, sq_hive_initial_left, sq_hive_initial_right, sq_hive_initial_rear_anchor, sq_hive_thrall_left, sq_hive_thrall_center, sq_hive_thrall_right, sq_cabal_drop_troops, sq_hive_center_reinforcements], []) > 0:
+                cw_0.give_up("sq_cabal_initial_center", sq_cabal_initial_center, false)
+                cw_1.give_up("sq_cabal_initial_center_deep", sq_cabal_initial_center_deep, true)
+                cw_2.give_up("sq_cabal_initial_left", sq_cabal_initial_left, false)
+                cw_3.give_up("sq_cabal_initial_right", sq_cabal_initial_right, false)
+                cw_4.give_up("sq_hive_initial_center_left", sq_hive_initial_center_left, true)
+                cw_5.give_up("sq_hive_initial_center_right", sq_hive_initial_center_right, false)
+                cw_6.give_up("sq_hive_initial_left", sq_hive_initial_left, false)
+                cw_7.give_up("sq_hive_initial_right", sq_hive_initial_right, false)
+                cw_8.give_up("sq_hive_initial_rear_anchor", sq_hive_initial_rear_anchor, false)
+                cw_9.give_up("sq_hive_thrall_left", sq_hive_thrall_left, true)
+                cw_10.give_up("sq_hive_thrall_center", sq_hive_thrall_center, true)
+                cw_11.give_up("sq_hive_thrall_right", sq_hive_thrall_right, true)
+                cw_12.give_up("sq_cabal_drop_troops", sq_cabal_drop_troops, true)
+                cw_14.give_up("sq_hive_center_reinforcements", sq_hive_center_reinforcements, false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_cabal_initial_center_deep:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_initial_center_left:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_thrall_left:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_thrall_center:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_hive_thrall_right:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_cabal_drop_troops:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_cabal_initial_center:
+        return cw_0.still_for()
+    if sq == sq_cabal_initial_center_deep:
+        return cw_1.still_for()
+    if sq == sq_cabal_initial_left:
+        return cw_2.still_for()
+    if sq == sq_cabal_initial_right:
+        return cw_3.still_for()
+    if sq == sq_hive_initial_center_left:
+        return cw_4.still_for()
+    if sq == sq_hive_initial_center_right:
+        return cw_5.still_for()
+    if sq == sq_hive_initial_left:
+        return cw_6.still_for()
+    if sq == sq_hive_initial_right:
+        return cw_7.still_for()
+    if sq == sq_hive_initial_rear_anchor:
+        return cw_8.still_for()
+    if sq == sq_hive_thrall_left:
+        return cw_9.still_for()
+    if sq == sq_hive_thrall_center:
+        return cw_10.still_for()
+    if sq == sq_hive_thrall_right:
+        return cw_11.still_for()
+    if sq == sq_cabal_drop_troops:
+        return cw_12.still_for()
+    if sq == sq_hive_center_reinforcements:
+        return cw_14.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -215,6 +317,7 @@ script sc_fight():
     place_squads([sq_hive_center_reinforcements], [])
     sleep_until(squads_dead([sq_cabal_initial_center, sq_cabal_initial_center_deep, sq_cabal_initial_left, sq_cabal_initial_right, sq_hive_initial_center_left, sq_hive_initial_center_right, sq_hive_initial_left, sq_hive_initial_right, sq_hive_initial_rear_anchor, sq_hive_thrall_left, sq_hive_thrall_center, sq_hive_thrall_right, sq_cabal_drop_troops, sq_cabal_dropship, sq_hive_center_reinforcements], []))
     fight_done = true
+
 
 def fight_cleared():
     return fight_done

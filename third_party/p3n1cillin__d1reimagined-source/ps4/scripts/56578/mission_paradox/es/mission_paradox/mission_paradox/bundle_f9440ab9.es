@@ -7,12 +7,12 @@
 # run of the live capture shows change, in that order: the sniper and boss squads with the first
 # wave's forward and rear squads; the second wave's assault and sniper squads, then its rear
 # squads; the third wave's forward squads, then its rear squads; the fourth wave's hobgoblin and
-# minotaur squads; and the chase trigger it crosses (wave_4_chase_trigger), declared. Not written:
-# the boss squads and spawn squads of waves 2 to 4 (wave_N_boss_squad_spawn), the shield
-# generators, the detain applicator, the Taken fx object, the door, the hop-ons and filter of the
-# shield, the blight spawners, the boss performance, look trigger and teleport and chase points,
-# the AI objective and its advance row: one run of the live capture does not show them change and
-# what places them is not in the rows.
+# minotaur squads; the chase trigger it crosses (wave_4_chase_trigger), declared; and the pit's
+# door (door_a_device). Not written: the boss squads and spawn squads of waves 2 to 4
+# (wave_N_boss_squad_spawn), the shield generators, the detain applicator, the Taken fx object,
+# the hop-ons and filter of the shield, the blight spawners, the boss performance, look trigger
+# and teleport and chase points, the AI objective and its advance row: one run of the live capture
+# does not show them change and what places them is not in the rows.
 
 @activity_bundle(0xf9440ab9)
 bool waves_done = false
@@ -29,6 +29,7 @@ static_array<squad, 2> wave_3_forward_squads
 static_array<squad, 2> wave_3_rear_squads
 static_array<squad, 2> wave_4_hobgoblin_squads
 static_array<squad, 2> wave_4_minotaur_squads
+device door_a_device
 objective ai_objective
 mission_paradox_squadwait cw_0
 mission_paradox_squadwait cw_1
@@ -160,6 +161,133 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("mission_paradox: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending() or cw_4.pending() or cw_5.pending() or cw_6.pending() or cw_7.pending() or cw_8.pending() or cw_9.pending() or cw_10.pending() or cw_11.pending() or cw_12.pending() or cw_13.pending() or cw_14.pending() or cw_15.pending() or cw_16.pending():
+            if idle_after([sniper_squad, wave_1_forward_squads[0], wave_1_forward_squads[1], wave_1_rear_squads[0], wave_1_rear_squads[1], wave_2_forward_assault_squad, wave_2_forward_sniper_squad, wave_2_rear_squads[0], wave_2_rear_squads[1], wave_3_forward_squads[0], wave_3_forward_squads[1], wave_3_rear_squads[0], wave_3_rear_squads[1], wave_4_hobgoblin_squads[0], wave_4_hobgoblin_squads[1], wave_4_minotaur_squads[0], wave_4_minotaur_squads[1], boss_squad], []) > 0:
+                cw_0.give_up("sniper_squad", sniper_squad, false)
+                cw_1.give_up("wave_1_forward_squads[0]", wave_1_forward_squads[0], true)
+                cw_2.give_up("wave_1_forward_squads[1]", wave_1_forward_squads[1], true)
+                cw_3.give_up("wave_1_rear_squads[0]", wave_1_rear_squads[0], true)
+                cw_4.give_up("wave_1_rear_squads[1]", wave_1_rear_squads[1], true)
+                cw_5.give_up("wave_2_forward_assault_squad", wave_2_forward_assault_squad, false)
+                cw_6.give_up("wave_2_forward_sniper_squad", wave_2_forward_sniper_squad, true)
+                cw_7.give_up("wave_2_rear_squads[0]", wave_2_rear_squads[0], true)
+                cw_8.give_up("wave_2_rear_squads[1]", wave_2_rear_squads[1], true)
+                cw_9.give_up("wave_3_forward_squads[0]", wave_3_forward_squads[0], false)
+                cw_10.give_up("wave_3_forward_squads[1]", wave_3_forward_squads[1], true)
+                cw_11.give_up("wave_3_rear_squads[0]", wave_3_rear_squads[0], true)
+                cw_12.give_up("wave_3_rear_squads[1]", wave_3_rear_squads[1], true)
+                cw_13.give_up("wave_4_hobgoblin_squads[0]", wave_4_hobgoblin_squads[0], true)
+                cw_14.give_up("wave_4_hobgoblin_squads[1]", wave_4_hobgoblin_squads[1], true)
+                cw_15.give_up("wave_4_minotaur_squads[0]", wave_4_minotaur_squads[0], false)
+                cw_16.give_up("wave_4_minotaur_squads[1]", wave_4_minotaur_squads[1], false)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == wave_1_forward_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_1_forward_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_1_rear_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_1_rear_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_2_forward_sniper_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_2_rear_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_2_rear_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_3_forward_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_3_rear_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_3_rear_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_4_hobgoblin_squads[0]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == wave_4_hobgoblin_squads[1]:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == boss_squad:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sniper_squad:
+        return cw_0.still_for()
+    if sq == wave_1_forward_squads[0]:
+        return cw_1.still_for()
+    if sq == wave_1_forward_squads[1]:
+        return cw_2.still_for()
+    if sq == wave_1_rear_squads[0]:
+        return cw_3.still_for()
+    if sq == wave_1_rear_squads[1]:
+        return cw_4.still_for()
+    if sq == wave_2_forward_assault_squad:
+        return cw_5.still_for()
+    if sq == wave_2_forward_sniper_squad:
+        return cw_6.still_for()
+    if sq == wave_2_rear_squads[0]:
+        return cw_7.still_for()
+    if sq == wave_2_rear_squads[1]:
+        return cw_8.still_for()
+    if sq == wave_3_forward_squads[0]:
+        return cw_9.still_for()
+    if sq == wave_3_forward_squads[1]:
+        return cw_10.still_for()
+    if sq == wave_3_rear_squads[0]:
+        return cw_11.still_for()
+    if sq == wave_3_rear_squads[1]:
+        return cw_12.still_for()
+    if sq == wave_4_hobgoblin_squads[0]:
+        return cw_13.still_for()
+    if sq == wave_4_hobgoblin_squads[1]:
+        return cw_14.still_for()
+    if sq == wave_4_minotaur_squads[0]:
+        return cw_15.still_for()
+    if sq == wave_4_minotaur_squads[1]:
+        return cw_16.still_for()
+    if sq == boss_squad:
+        return cw_17.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -209,6 +337,12 @@ def wait_fall(boss):
     sleep_until_timeout(boss.is_alive(), 30)  # open value: ours
     sleep_until(not boss.is_alive())
 
+def close_door():
+    door_a_device.set_device_position(0)
+
+def open_door():
+    door_a_device.set_device_position(1)
+
 def begin_waves():
     sc_waves.wake()
 
@@ -231,16 +365,18 @@ script sc_waves():
     wave_2_forward_assault_squad.place()
     carry_mark(wave_2_forward_sniper_squad)
     wave_2_forward_sniper_squad.place()
-    sleep_until(squads_dead([wave_2_forward_assault_squad, wave_2_forward_sniper_squad], []))
+    sleep_until_timeout(group_dead([wave_2_forward_assault_squad, wave_2_forward_sniper_squad]), 60)  # read from recordings of the original, one observation
     carry_mark(wave_2_rear_squads[0])
     wave_2_rear_squads[0].place()
+    sleep_until(squads_dead([wave_2_forward_assault_squad, wave_2_forward_sniper_squad], []))
     carry_mark(wave_2_rear_squads[1])
     wave_2_rear_squads[1].place()
-    sleep_until(squads_dead([wave_2_rear_squads[0], wave_2_rear_squads[1]], []))
+    sleep_until_timeout(squads_dead([], [wave_2_rear_squads]), 15)  # read from recordings of the original, one observation
     carry_mark(wave_3_forward_squads[0])
     wave_3_forward_squads[0].place()
     carry_mark(wave_3_forward_squads[1])
     wave_3_forward_squads[1].place()
+    sleep_until(squads_dead([wave_2_rear_squads[0], wave_2_rear_squads[1]], []))
     sleep_until(squads_dead([wave_3_forward_squads[0], wave_3_forward_squads[1]], []))
     carry_mark(wave_3_rear_squads[0])
     wave_3_rear_squads[0].place()
@@ -265,3 +401,11 @@ def waves_cleared():
 
 def boss_dead():
     return squads_dead([boss_squad], [])
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sniper_squad.area_entered()
+
+# Every player of the party has been here (with one player: it has been here).
+def passed():
+    return sniper_squad.area_passed()

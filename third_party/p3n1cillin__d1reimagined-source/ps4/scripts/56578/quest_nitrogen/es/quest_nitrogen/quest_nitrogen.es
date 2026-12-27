@@ -38,8 +38,15 @@
 
 quest_nitrogen_mission1 nitrogen_lower_garden_goto_phase
 quest_nitrogen_mission2 nitrogen_lower_garden_main_phase
+object o_door_lowergarden
 
 @startup()
 script ss_quest_nitrogen():
+    open_recorded()
     print("script startup")
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.pregame)
+
+# recorded opening orders: the rows and that the original opens them are recorded; the moment (this start) is ours
+def open_recorded():
+    o_door_lowergarden.create()
+    o_door_lowergarden.set_device_position(1)

@@ -27,6 +27,12 @@ CI's `script-host` job builds BullShcript from the public tiger repository at a 
 runs `node --test`. It does not check out Fukugen Daihon, so the tests that need the 56578 scripts
 skip there.
 
+## The live view's state file (`D1_SCRIPTS_STATE=<folder>`; off when unset, and unset in every profile)
+
+The sidecar writes `<folder>/<activity>.<process id>.json` (step, waits, placed and alive groups, objects, triggers, monitors,
+objectives; no names, ids or keys of players) at most twice a second and only when it changed, for the
+[mission sandbox](../../docs/SANDBOX.md)'s **Live** view.
+
 ## Default task for placed squads (`D1_SCRIPTS_DEFAULT_TASK=1`; off when unset, and off in both profiles until a lab run shows squads moving)
 
 The 56578 client moves a squad to firing areas only when its squad row carries the objective reference and a top-level task index with that
@@ -58,14 +64,17 @@ placed, those whose task came from the script, from each rule, none, and those w
 `ps4/fixtures/56578/scripts/known-orders.tsv` holds, from 56578 reference notes (one source), the objective and task a squad is placed with,
 as row indices; `-1` is "placed with none". It is the first rule after the script's own `set_objective` / `set_task`, needs no other knob,
 and a squad placed with none gets no order from any later rule. A script that names another objective than the table's falls to the rules
-of the other sections. Only placement orders are listed, not later changes. Offline: nothing here says a squad moves.
+of the other sections, except that a squad placed with none never gets a task from the nearest-area table. Only placement orders are listed, not later changes.
+Some rows are not from the notes: they are the first order one or more live captures of the original (build 51539) show for a squad, taken where every
+capture of it agrees and the order's influencer is that of the same task index in 56578. Offline: nothing here says a squad moves.
 
-## Nearest-area orders (`D1_SCRIPTS_NEAREST_ORDERS=1` or a table path; off when unset)
+## Nearest-area orders (`D1_SCRIPTS_NEAREST_ORDERS=1` or a table path; off when unset, on in the full-game profile and on our servers)
 
 A precomputed table fills only squads that the rules above and below leave without a task: `ps4/fixtures/56578/scripts/nearest-orders.tsv`, written by
 `tools/nearest-orders.mjs <packages>` (`D1_TIGER` names the tiger checkout). It gives a squad the task whose firing areas are nearest its
 spawn, on the objective the script or the name rules chose, else on the nearest objective. Row indices only. **Ours, a stand-in**; a
-script's own `set_objective` / `set_task` always wins. The rule is in the tool's header. Offline: nothing here says a squad moves.
+script's own `set_objective` / `set_task` always wins. The rule is in the tool's header. Seen in the lab (run 20261223-195505-sword178n, build 56578, emulator 481e51c2 with local changes): four groups of
+The Sword of Crota's Gatehouse, which stood still before, walked to the table's areas and attacked. The other rows are offline only.
 
 ## Default objective for placed squads (`D1_SCRIPTS_DEFAULT_OBJECTIVE=1` or `base`; off when unset, and off in both profiles until a lab run shows squads moving)
 
@@ -106,6 +115,13 @@ firing area; in the original the task index 0 matched 1 call in 34). Offline, fr
 The client reports a trigger volume on entry, armed or not, and BullShcript forgets a report older than 10 s when the script arms the
 trigger: a player who ran ahead had to walk back. With the knob, a trigger's first arm keeps an earlier report of any age; later arms, and
 triggers crossed before a hard wipe, ask for a new entry. Offline only so far.
+
+## Recorded temperaments (`D1_SCRIPTS_RECORDED_TEMPERS=1`; off when unset, in no profile)
+
+Some behaviour of an enemy is read only while one of its squad's temperaments is on. `src/recorded_temperaments.tsv` lists, per world
+and squad, those the original switched on as it placed the squad and no script of ours does; with the knob they go out with the squad.
+A temperament is in it only when more than half of the squads that have it in the recordings get it on the placing row and keep
+it. Most rows rest on one recording (`m` = 1), and most temperaments have no known name or effect. Offline only so far.
 
 ## Kills derived from enemy status (`D1_SCRIPTS_KILLS_FROM_ALIVE=1`; on in ps4/profiles/full-game.env, off when unset)
 
@@ -218,6 +234,20 @@ line, so the host logs it as `sidecar: script-host: trace: ...`. It is never a p
 value is passed only when it differs from the last one passed for that subject: no line per tick, and at most 4000 lines a session.
 `src/call_trace.mjs`, tests in `test/call_trace.test.mjs`.
 
+## Mission sandbox
+
+A world's mission scripts against a simulated player, with a page to watch, take apart and change them:
+`node tools/sandbox.mjs` (from this folder). The guide is [docs/SANDBOX.md](../../docs/SANDBOX.md). The sidecar's script
+settings are those of `ps4/profiles/full-game.env`.
+
+The simulated client's own values: 7 m/s; a squad stands 0.3 s after its placement and, with fight on, loses a member
+every 1.5 s (divided by the party size) while the player is within 40 m; a film lasts 2 s; a console takes 3 s within
+4 m; a raid runs with six players. Its walk map has no jumps or drops, so it allows drops and jumps of 3 m up and 6 m
+across, and teleports (counted) where there is still no way.
+
+The lists and buttons follow the activity panel and mission graph of Sunrise (stanuwu); no code
+of theirs is used.
+
 ## Layout
 
 | Path | What it does |
@@ -230,6 +260,9 @@ value is passed only when it differs from the last one passed for that subject: 
 | `src/natives56578.mjs` | the 56578 native stubs (each one logs when called) and the missing-native checks |
 | `src/incidents.mjs` | incident id ↔ name hash, from Codex's catalogue (`ps4/fixtures/56578/incidents-56578.tsv`) |
 | `src/bullshcript.mjs` | finds and loads the BullShcript checkout |
+| `src/sandbox_client.mjs` | the mission sandbox's simulated client, auto player and findings |
+| `src/sandbox_mission.mjs` | the sandbox's drafts: take apart, compile, warnings, mod export |
+| `tools/sandbox.mjs`, `sandbox/` | the mission sandbox: command line, page server and page (three.js in `sandbox/vendor/`) |
 | `tools/coverage.mjs` | the coverage report |
 | `tools/strike-gen/` | the generator behind `ps4/scripts/56578/strike_{tracker,oath,starfish,turtle_dlc03}` (below) |
 | `tools/strike-gen/ttk-a/gen.mjs` | regenerates the script folders of `strike_pandora`, `strike_reliquary`, `strike_overlord` and `strike_kingpin` from the content export (`D1_BUNDLES_DIR` or `--bundles`) |
@@ -260,6 +293,18 @@ lists that mention nav points predate this. `test/objective_nav.test.mjs` replay
 member counts in it are literals copied from the export and the test output when the specs were written. After
 a change to a spec or the export, rerun `gen.mjs`, run `node --test test/strikes_ttk_b.test.mjs` (it prints
 each world's phase times, assists and member count) and update the literals in `readme.mjs` by hand.
+
+## Objects standing from the area load
+
+A row the recordings make at a device position other than 0 (the Vex confluxes at 1, unseen without it) gets
+`snap_device_position()` before each `create()` that no position order follows: `CREATE_POSITIONS` and, where the recordings disagree, only for the
+worlds whose own recording gives it, `CREATE_POSITIONS_IN` in `recorded_area.mjs`, written by
+`applyPositions()` after the other passes. A class member created inside its prefab class is not covered.
+
+`tools/strike-gen/recorded_area.mjs` lists, per world, the loose scenery a recording of the original has from the
+moment its area loads; `recorded.mjs` writes it as each bundle's `make_area()`, run at the start and again after a
+hard wipe. 35 more script worlds have rows of the same scenery families and are left out, as a world is listed only on its
+own recordings: 14 have no recording, and in the recordings of the other 21 those rows are never made.
 
 ## The Lua BullShcript emits (bs-to-lua)
 

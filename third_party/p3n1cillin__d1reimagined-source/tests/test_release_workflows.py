@@ -10,6 +10,7 @@ What these protect (audit findings H2, H4, M1, M7 --locked, M17):
 
 The checks read the workflow text, so they need no PyYAML and cannot skip on CI. When PyYAML is importable the files are
 also parsed. The ci-gate script is run under bash with a stub `gh` (skipped only where bash is missing, never on Linux CI)."""
+import json
 import os
 import re
 import shutil
@@ -33,15 +34,15 @@ def job_block(text: str, job: str) -> str:
     return m.group(1)
 
 
-def step_script(block: str, step_name: str) -> str:
+def step_script(block: str, step_name: str, indent: int = 10) -> str:
     """The `run: |` script of the step with that name, dedented."""
     i = block.index(f"- name: {step_name}")
     j = block.index("run: |\n", i)
     lines = []
     for line in block[j + len("run: |\n"):].split("\n"):
-        if line.strip() and not line.startswith("          "):
+        if line.strip() and not line.startswith(" " * indent):
             break
-        lines.append(line[10:])
+        lines.append(line[indent:])
     return "\n".join(lines) + "\n"
 
 
@@ -116,7 +117,7 @@ class RollingGate(unittest.TestCase):
         self.assertIn("!(github.event_name == 'workflow_dispatch' && inputs.dry_run)", job_block(self.text, "publish"))
         build = job_block(self.text, "build")
         for needle in ("New-TesterRelease.ps1", "-Version $env:VERSION", "SHA256SUMS.txt does not match the zip",
-                       "d1-latest moved", "PowerShell-7.7.0-win-x64.zip", "python-3.14.11-embed-amd64.zip",
+                       "emulator-latest moved", "PowerShell-7.7.0-win-x64.zip", "python-3.14.11-embed-amd64.zip",
                        "-PwshZip ci-pwsh.zip -PythonZip ci-python.zip"):
             self.assertIn(needle, build)
         self.assertIn("sha256sum -c SHA256SUMS.txt", job_block(self.text, "publish"))
@@ -124,13 +125,45 @@ class RollingGate(unittest.TestCase):
     def test_native_bundle_is_built_pinned_and_passed(self):
         # The launcher's "Run without the emulator" needs bin/native in the zip (0.1.34 shipped without it).
         build = job_block(self.text, "build")
-        for needle in ("-NativeExe ci-d1native.exe -SdlZip ci-sdl3.zip", "native/build-win.ps1", "SDL3-3.4.8-win32-x64.zip",
+        for needle in ("-NativeExe ci-d1native.exe -SdlZip ci-sdl3.zip", "native/build-win.ps1", "SDL3-3.4.22-win32-x64.zip",
                        "bin/native/SDL3.dll", "bin/native/shadPS4.exe"):
             self.assertIn(needle, build)
         # downloads that are built from are pinned: the MinGW zip by SHA-256, the headers by commit
         self.assertRegex(build, r"\$mingwSha = '[0-9a-f]{64}'")
         self.assertRegex(build, r"\$vkCommit = '[0-9a-f]{40}'")
         self.assertIn("is not the pinned", build)
+
+    def test_the_linux_zip_gets_a_ready_built_d1native(self):
+        # SteamOS and Bazzite have no C headers: without it "Run without the emulator" cannot start there.
+        job = job_block(TEXT["linux-release"], "linux-zip")
+        for needle in ("make -C native", '--native native/d1native --native-commit "$(git rev-parse HEAD)"', 'test -x "$d/native/d1native"',
+                       "GLIBC_2.35"):
+            self.assertIn(needle, job)
+
+    @unittest.skipUnless(find_bash(), "needs bash")
+    def test_the_linux_job_still_builds_a_tag_from_before_the_ready_built_d1native(self):
+        job = job_block(TEXT["linux-release"], "linux-zip")
+        build = step_script(job, "Build the native game (d1native), so that players need no compiler")
+        assemble = step_script(job, "Assemble")
+        stubs = 'curl() { echo CURL; return 1; }\nmake() { echo MAKE; return 1; }\ngit() { echo abc; }\nsha256sum() { :; }\n'
+        for new in (False, True):
+            with self.subTest(new=new), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "linux").mkdir()
+                (Path(tmp) / "linux" / "make-linux-release.sh").write_text(
+                    'printf "%s\\n" "$@" > args\n' + ("# --native-commit)\n" if new else ""), newline="\n")
+                def run(script):
+                    return subprocess.run([find_bash(), "-e", "-c", stubs + script], cwd=tmp, capture_output=True, text=True, timeout=30,
+                                          stdin=subprocess.DEVNULL)
+                r = run(build)
+                if new:
+                    self.assertIn("CURL", r.stdout)
+                else:
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertNotIn("CURL", r.stdout)
+                r = run(assemble)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                args = (Path(tmp) / "args").read_text().split("\n")
+                self.assertEqual("--native" in args, new, args)
 
     def test_rolling_build_never_takes_githubs_latest(self):
         # The site publishes a rolling build after its checks and marks it Latest then; before that, GitHub's Latest
@@ -157,7 +190,7 @@ class RollingGate(unittest.TestCase):
         self.assertIn("shadps4-d1-macos.zip", publish)
         self.assertIn('if [ "$mac" = start ]; then start macos-release.yml; fi', publish)
         self.assertIn("macOS: not built", publish)
-        self.assertIn('mactag="d1-${EMULATOR_COMMIT:0:7}"', publish)
+        self.assertIn('mactag="emulator-${EMULATOR_COMMIT:0:7}"', publish)
 
     def test_half_published_release_is_flagged(self):
         publish = job_block(self.text, "publish")
@@ -297,7 +330,7 @@ class TesterReleaseOnly(unittest.TestCase):
         gate = job_block(text, "gate")
         self.assertIn(r"^v[0-9]+\.[0-9]+\.[0-9]+$", gate)
         self.assertIn("shadps4-d1-macos.zip", gate)
-        self.assertIn('"d1-${commit:0:7}"', gate)   # d1-<commit> first, d1-latest after, as the zip job does
+        self.assertIn('"emulator-${commit:0:7}"', gate)   # emulator-<commit> first, -latest after, as the zip job does
         self.assertIn("::notice::Skipped", gate)
         first = job_block(text, "macos-servers-build")
         self.assertIn("needs: gate", first)
@@ -313,7 +346,7 @@ class TesterReleaseOnly(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools" / "release"))
         try:
             import rolling_plan as rp
-            tag = "v" + rp.next_version(["v0.1.18", "v0.1.19", "deps-tiger-trim-82c57cb"])
+            tag = "v" + rp.next_version(["v0.1.18", "v0.1.19", "deps-tiger-trim-82c57cb", "emulator-latest", "emulator-82c57cb"])
             plan_tag = rp.TAG_RE
         finally:
             sys.path.pop(0)
@@ -321,8 +354,197 @@ class TesterReleaseOnly(unittest.TestCase):
         pattern = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
         self.assertEqual(plan_tag.pattern, r"^v(\d+)\.(\d+)\.(\d+)$")
         self.assertRegex(tag, pattern)
-        for other in ("deps-tiger-trim-82c57cb", "weekly-2026-12-13", "rolling-pending", "v0.1", "v0.1.19-rc1"):
+        for other in ("deps-tiger-trim-82c57cb", "emulator-latest", "emulator-82c57cb", "weekly-2026-12-13", "rolling-pending", "v0.1", "v0.1.19-rc1"):
             self.assertNotRegex(other, pattern)
+
+
+class EmulatorSource(unittest.TestCase):
+    """The emulator comes from this repository's emulator-* releases, and nowhere else."""
+    EMU = (WF / "emulator.yml").read_text(encoding="utf-8")
+    OTHER = "was not built from this repository's emulator/"
+
+    def test_every_workflow_takes_this_repository_s_emulator_releases(self):
+        for name, text in TEXT.items():
+            self.assertNotRegex(text, r"EMULATOR_REPO|emulator_repo|EMULATOR_TAG_PREFIX|\bd1-latest\b|\"d1-\$", name)
+            self.assertIn("emulator-latest", text, name)
+
+    def test_no_workflow_script_or_tool_names_the_old_repository(self):
+        # test sources keep the old wording of published releases' notes
+        r = subprocess.run(["git", "ls-files", "-z", ".github", "linux", "macos", "native", "tools"], cwd=ROOT,
+                           capture_output=True, check=True, stdin=subprocess.DEVNULL)
+        names = [n for n in r.stdout.decode().split("\0") if n and "/tests/" not in n]
+        self.assertIn("tools/release/New-TesterRelease.ps1", names)
+        old = re.compile(rb"(project-tiger|d1reimagined)-shadps4")
+        self.assertEqual([n for n in names if (ROOT / n).is_file() and old.search((ROOT / n).read_bytes())], [])
+
+    def gate(self, label, want, commit_release):
+        script = step_script(job_block(TEXT["macos-release"], "gate"), "Only tester releases with a macOS emulator build get a macOS zip")
+        stub = ('gh() { case "$*" in\n'
+                f'  *"--json body"*) echo "Emulator commit ({label}): abc1234def" ;;\n'
+                f'  "release view {want} "*"--json assets"*) echo shadps4-d1-macos.zip ;;\n'
+                f'  "release view emulator-abc1234 "*) return {0 if commit_release else 1} ;;\n'
+                '  *) return 1 ;;\n'
+                'esac; }\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, RELEASE_TAG="v0.1.40", EMULATOR_TAG="", GITHUB_REPOSITORY="o/r", GITHUB_OUTPUT="out")
+            r = subprocess.run([find_bash(), "-e", "-c", stub + script], cwd=tmp, env=env, capture_output=True, text=True,
+                               timeout=30, stdin=subprocess.DEVNULL)
+            out = Path(tmp) / "out"
+            return r, out.read_text().strip() if out.exists() else ""
+
+    @unittest.skipUnless(find_bash(), "needs bash")
+    def test_the_macos_gate_asks_for_the_release_of_the_commit_or_latest(self):
+        for commit_release, want in ((True, "emulator-abc1234"), (False, "emulator-latest")):
+            with self.subTest(want=want):
+                r, out = self.gate("project-tiger-source, emulator/", want, commit_release)
+                self.assertEqual((r.returncode, out), (0, "run=true"), r.stdout + r.stderr)
+
+    @unittest.skipUnless(find_bash(), "needs bash")
+    def test_a_release_of_another_emulator_repository_is_not_rebuilt(self):
+        r, out = self.gate("another-fork, branch x", "emulator-latest", False)
+        self.assertEqual((r.returncode, out), (1, ""), r.stdout + r.stderr)
+        self.assertIn(self.OTHER, r.stdout)
+        for name, job in (("linux-release", "linux-zip"), ("macos-release", "macos-zip")):
+            script = step_script(job_block(TEXT[name], job), "Fetch the Windows base zip; read its version and emulator commit")
+            for label, code in (("another-fork, branch x", 1), ("project-tiger-source, emulator/", 0)):
+                stub = ('gh() { :; }\n'
+                        'unzip() { case "$1" in -Z1) echo RELEASE.txt ;; *) printf '
+                        f'"Project Tiger tester release 1.2.3\\nEmulator commit ({label}): abc1234def\\n" ;; esac; }}\n')
+                with self.subTest(name=name, label=label), tempfile.TemporaryDirectory() as tmp:
+                    r = subprocess.run([find_bash(), "-e", "-c", stub + script], cwd=tmp, capture_output=True, text=True,
+                                       timeout=30, stdin=subprocess.DEVNULL,
+                                       env=dict(os.environ, RELEASE_TAG="v1.2.3", GITHUB_REPOSITORY="o/r", GITHUB_OUTPUT="out"))
+                    self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                    self.assertEqual(self.OTHER in r.stdout, bool(code))
+
+    def test_emulator_builds_are_never_latest_or_a_player_release(self):
+        publish = job_block(self.EMU, "publish")
+        creates = [line for line in publish.split("\n") if "gh release create" in line]
+        self.assertEqual(len(creates), 2)
+        for line in creates:
+            self.assertRegex(line, r'create "?emulator-')
+            self.assertIn('--target "$GITHUB_SHA" --prerelease --latest=false', line)
+        for asset in ("win64", "linux-appimage", "macos"):
+            self.assertIn(f"shadps4-d1-{asset}.zip", publish)
+        self.assertIn("github.ref == 'refs/heads/main'", publish)
+        self.assertEqual(self.EMU.count("contents: write"), 1)
+
+    @unittest.skipUnless(find_bash(), "needs bash")
+    def test_pruning_keeps_the_newest_five_and_what_a_player_release_names(self):
+        script = step_script(job_block(self.EMU, "publish"), "Prune old emulator-<sha7> releases", indent=8)
+        rows = "".join(f"2026-12-{i:02d}T00:00:00Z emulator-000000{i}\\n" for i in range(1, 9))
+        stub = ('set -e -o pipefail\n'
+                'gh() { case "$*" in\n'
+                '  api*"^v[0-9]"*) echo "Emulator commit (x): 0000002abc" ;;\n'
+                f'  api*) printf "{rows}" ;;\n'
+                '  "release delete "*) echo "$3" >> deleted ;;\n'
+                'esac; }\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run([find_bash(), "-c", stub + script], cwd=tmp, capture_output=True, text=True, timeout=30,
+                               stdin=subprocess.DEVNULL, env=dict(os.environ, GH_REPO="o/r"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((Path(tmp) / "deleted").read_text().split(), ["emulator-0000003", "emulator-0000001"])
+
+
+def github_script(path: Path) -> str:
+    """The first actions/github-script body of a workflow, dedented."""
+    text = path.read_text(encoding="utf-8")
+    lines = []
+    for line in text[text.index("          script: |\n"):].split("\n")[1:]:
+        if line.strip() and not line.startswith(" " * 12):
+            break
+        lines.append(line[12:])
+    return "\n".join(lines)
+
+
+class EmulatorNeverStale(unittest.TestCase):
+    """An auto-merge starts no push run: nothing may ship, or stay unbuilt, because of that."""
+    EMU = EmulatorSource.EMU
+
+    def run_bash(self, script, stubs, env):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = subprocess.run([find_bash(), "-e", "-c", stubs + script], cwd=tmp, capture_output=True, text=True, timeout=30,
+                               stdin=subprocess.DEVNULL, env=dict(os.environ, GITHUB_OUTPUT="out", GITHUB_STEP_SUMMARY="sum",
+                                                                  GITHUB_REPOSITORY="o/r", **env))
+            out = Path(tmp) / "out"
+            return r, out.read_text() if out.exists() else ""
+
+    @unittest.skipUnless(find_bash(), "needs bash")
+    def test_a_release_refuses_an_emulator_older_than_its_emulator_folder(self):
+        script = step_script(job_block(TEXT["rolling-release"], "plan"), "Decide")
+        for differs in (True, False):
+            stubs = (f'gh() {{ case "$*" in *targetCommitish*) echo {"a" * 40} ;; *) echo "{{}}" ;; esac; }}\n'
+                     f'git() {{ return {int(differs)}; }}\n'
+                     'python3() { echo build=false; }\njq() { echo x; }\n')
+            with self.subTest(differs=differs):
+                r, _ = self.run_bash(script, stubs, dict(DRY_RUN="false"))
+                self.assertEqual(r.returncode, int(differs), r.stdout + r.stderr)
+                self.assertEqual("run emulator.yml on main" in r.stdout, differs)
+
+    def test_a_hand_merge_of_an_emulator_change_builds_it(self):
+        push = self.EMU[self.EMU.index("  push:\n"):self.EMU.index("  pull_request:\n")]
+        self.assertIn("branches: [main]", push)
+        self.assertIn("paths: ['emulator/**', '.gitmodules', '.github/workflows/emulator.yml']", push)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_auto_merge_is_never_on_for_an_emulator_change(self):
+        script = github_script(WF / "triage.yml")
+        harness = """
+          const [files, auto] = JSON.parse(process.argv[1]);
+          const calls = [];
+          const pr = { number: 1, node_id: 'n', state: 'open', draft: false, base: { ref: 'main' }, additions: 1, deletions: 0,
+            labels: [{ name: 'size/XS' }], auto_merge: auto ? {} : null, user: { login: 'o' } };
+          const github = { rest: { pulls: { get: async () => ({ data: pr }), listFiles: 'files' }, issues: {} },
+            paginate: async () => files.map((filename) => ({ filename })),
+            graphql: async (q) => calls.push(q.includes('disable') ? 'off' : 'on') };
+          const context = { repo: { owner: 'o', repo: 'r' }, payload: { action: 'synchronize', pull_request: pr } };
+          (async () => {
+          SCRIPT
+          })().then(() => console.log(JSON.stringify(calls)));
+        """.replace("SCRIPT", script)
+        for files, auto, calls in ((["docs/a.md"], False, '["on"]'), (["emulator/src/a.cpp"], False, "[]"),
+                                   ([".gitmodules"], False, "[]"), ([".github/workflows/emulator.yml"], False, "[]"),
+                                   (["docs/a.md", "emulator/x"], True, '["off"]')):
+            with self.subTest(files=files, auto=auto):
+                r = subprocess.run(["node", "-e", harness, "--", f"[{files!r}, {str(auto).lower()}]".replace("'", '"')],
+                                   capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.strip(), calls)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_sweep_leaves_an_approved_emulator_change_for_a_hand_merge(self):
+        harness = """
+          const files = JSON.parse(process.argv[1]);
+          const calls = [];
+          const pr = { number: 1, node_id: 'n', title: 't', draft: false, auto_merge: null, labels: [], user: { login: 'c' },
+            head: { sha: 's', label: 'c:b' } };
+          const lists = { pulls: [pr], reviews: [{ user: { login: 'o' }, state: 'APPROVED', commit_id: 's' }], files, none: [] };
+          const github = {
+            request: async () => ({ data: [] }),
+            paginate: async (name) => lists[name],
+            graphql: async () => calls.push('auto'),
+            rest: {
+              pulls: { list: 'pulls', listReviews: 'reviews', listFiles: 'files', get: async () => ({ data: { mergeable_state: 'clean' } }),
+                merge: async () => calls.push('merge') },
+              issues: { listComments: 'none', addLabels: async (a) => calls.push(...a.labels), removeLabel: async () => {} },
+              checks: { listForRef: 'none' },
+              actions: { listWorkflowRunsForRepo: async () => ({ data: { total_count: 0, workflow_runs: [] } }) },
+            },
+          };
+          const context = { repo: { owner: 'o', repo: 'r' } };
+          const core = { info() {}, warning: (m) => calls.push(m) };
+          (async () => {
+          SCRIPT
+          })().then(() => console.log(JSON.stringify(calls)));
+        """.replace("SCRIPT", github_script(WF / "sweep.yml"))
+        held, merged = '["approved","maintainer merge"]', '["approved","merge"]'
+        for files, calls in (([{"filename": "docs/a.md"}], merged), ([{"filename": "emulator/a.cpp"}], held),
+                             ([{"filename": "docs/a.cpp", "previous_filename": "emulator/a.cpp"}], held)):
+            with self.subTest(files=files):
+                r = subprocess.run(["node", "-e", harness, "--", json.dumps(files)], capture_output=True, text=True, timeout=30,
+                                   stdin=subprocess.DEVNULL)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.strip(), calls)
 
 
 class Locked(unittest.TestCase):

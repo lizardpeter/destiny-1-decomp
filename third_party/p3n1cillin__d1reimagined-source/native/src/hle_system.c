@@ -8,9 +8,15 @@
 #include <time.h>
 
 #include "d1.h"
+#include "d1mods.h"
+#include "d1rules.h"
+#include "guest_time.h"
+#ifdef _WIN32
+#include "guest_fmt.h"
+#endif
 
 // ==========================================================================================
-// libSceLibcInternal: same x86-64 SysV ABI and struct tm layout as glibc, so forward directly
+// libSceLibcInternal: same x86-64 SysV ABI as glibc, so forward directly (struct tm: guest_time.h)
 // The Guardian name the game signs in as. Project Tiger's servers key the account (and its progress, unlocks
 // and what the Director lets you launch) on it, so it must be the same name the launcher gives the emulator:
 // D1_USER_NAME (set by d1native-emu.sh from D1_PLAYER_NAME or the emulator's users.json), else D1Guardian,
@@ -36,56 +42,71 @@ HLE(libSceLibcInternal, malloc)
 void* li_malloc(size_t n) { return malloc(n); }
 HLE(libSceLibcInternal, free)
 void li_free(void* p) { free(p); }
-// shortcut: on Windows the game's SysV va_list / varargs cannot be read by the C runtime, so these
-// copy the format string and nothing else (the game's own libc.prx has real printf for its own use).
-// When it matters, walk the format and fetch the arguments with __builtin_sysv_va_list.
-HLE(libSceLibcInternal, vsnprintf)
-int li_vsnprintf(char* b, size_t n, const char* f, va_list ap) {
+// The guest's va_list and variadic arguments are System V's. The C runtime on Linux reads them as they are; the Windows
+// one cannot, so guest_fmt.h walks them there.
 #ifdef _WIN32
-    return snprintf(b, n, "%s", f);
+typedef __builtin_sysv_va_list GuestVaList;
+#else
+typedef va_list GuestVaList;
+#endif
+HLE(libSceLibcInternal, vsnprintf)
+int li_vsnprintf(char* b, size_t n, const char* f, GuestVaList ap) {
+#ifdef _WIN32
+    return d1_guest_vsnprintf(b, n, f, ap);
 #else
     return vsnprintf(b, n, f, ap);
 #endif
 }
 HLE(libSceLibcInternal, vprintf)
-int li_vprintf(const char* f, va_list ap) {
+int li_vprintf(const char* f, GuestVaList ap) {
+#ifndef _WIN32
+    if (d1_mods_on()) { // the game's state names go to the mods too
+        char seen[1024];
+        va_list copy;
+        va_copy(copy, ap);
+        int n = vsnprintf(seen, sizeof seen, f, copy);
+        va_end(copy);
+        if (n > 0) d1_mods_game_log(seen, n < (int)sizeof seen ? (size_t)n : sizeof seen - 1);
+    }
+#endif
 #ifdef _WIN32
-    return fprintf(stderr, "%s", f);
+    char line[4096];  // shortcut: a longer message is cut here, when one matters size it from the return value
+    int r = d1_guest_vsnprintf(line, sizeof line, f, ap);
+    fputs(line, stderr);
+    d1_mods_game_log(line, strlen(line));
+    return r;
 #else
     return vfprintf(stderr, f, ap);
 #endif
 }
 HLE(libSceLibcInternal, printf)
 int li_printf(const char* f, ...) {
+    GuestVaList ap;
 #ifdef _WIN32
-    return fprintf(stderr, "%s", f);
+    __builtin_sysv_va_start(ap, f);
 #else
-    va_list ap;
     va_start(ap, f);
-    int r = vfprintf(stderr, f, ap);
-    va_end(ap);
-    return r;
 #endif
+    int r = li_vprintf(f, ap);
+#ifdef _WIN32
+    __builtin_sysv_va_end(ap);
+#else
+    va_end(ap);
+#endif
+    return r;
 }
 HLE(libSceLibcInternal, fflush)
 int li_fflush(void* f) { (void)f; fflush(stderr); return 0; }
 HLE(libSceLibcInternal, time)
 s64 li_time(s64* t) { s64 v = time(NULL); if (t) *t = v; return v; }
 HLE(libSceLibcInternal, gmtime)
-struct tm* li_gmtime(const s64* t) { time_t v = *t; return gmtime(&v); }
+GTm* li_gmtime(const s64* t) { static __thread GTm g; struct tm b; time_t v = *t; return guest_tm(&g, gmtime_r(&v, &b), v); }
 HLE(libSceLibcInternal, localtime)
-struct tm* li_localtime(const s64* t) { time_t v = *t; return localtime(&v); }
+GTm* li_localtime(const s64* t) { static __thread GTm g; struct tm b; time_t v = *t; return guest_tm(&g, localtime_r(&v, &b), v); }
 HLE(libSceLibcInternal, gmtime_s)
-struct tm* li_gmtime_s(const s64* t, struct tm* out) {
-    time_t v = *t;
-#ifdef _WIN32
-    return gmtime_s(out, &v) ? NULL : out;   // shortcut: struct tm has no tm_gmtoff/tm_zone here, unlike the PS4's
-#else
-    return gmtime_r(&v, out);
-#endif
-}
+GTm* li_gmtime_s(const s64* t, GTm* out) { struct tm b; time_t v = *t; return guest_tm(out, gmtime_r(&v, &b), v); }
 HLE(libSceLibcInternal, mktime)
-s64 li_mktime(struct tm* tm) { return mktime(tm); }
+s64 li_mktime(GTm* g) { s64 v = mktime(&g->t); if (v != -1) guest_tm(g, &g->t, v); return v; }
 HLE(libSceLibcInternal, __cxa_finalize)
 void li_cxa_finalize(void* d) { (void)d; }
 
@@ -114,12 +135,6 @@ s32 sceUserServiceGetUserName(s32 id, char* buf, size_t size) {
 
 // ==========================================================================================
 // system service
-HLE(libSceSystemService)
-s32 sceSystemServiceGetStatus(u8* st) {
-    memset(st, 0, 12);
-    st[6] = 1; // is_cpu_mode7_cpu_normal
-    return 0;
-}
 // System service events (SceSystemServiceEvent: s32 type, then 8192 bytes of parameters): the fireteam
 // invitation the player accepted (SESSION_INVITATION, from hle_net.c) is the only one we raise.
 typedef struct SysEvent { struct SysEvent* next; u32 type; u32 n; u8 param[256]; } SysEvent;
@@ -134,6 +149,18 @@ void d1_sysevent_push(u32 type, const void* param, size_t n) {
     if (sysev_tail) sysev_tail->next = e; else sysev_head = e;
     sysev_tail = e;
     pthread_mutex_unlock(&sysev_lock);
+}
+HLE(libSceSystemService)
+s32 sceSystemServiceGetStatus(u8* st) {
+    memset(st, 0, 12);
+    // s32 event_num: the game asks for events only while this says that some wait
+    s32 n = 0;
+    pthread_mutex_lock(&sysev_lock);
+    for (SysEvent* e = sysev_head; e; e = e->next) n++;
+    pthread_mutex_unlock(&sysev_lock);
+    memcpy(st, &n, 4);
+    st[6] = 1; // is_cpu_mode7_cpu_normal
+    return 0;
 }
 HLE(libSceSystemService)
 s32 sceSystemServiceReceiveEvent(u8* ev) {
@@ -159,7 +186,7 @@ HLE(libSceSystemService)
 s32 sceSystemServiceParamGetInt(int id, int* value) {
     TRACE();
     switch (id) {
-    case 1: *value = 1; break;  // language: English (US)
+    case 1: *value = d1_language(getenv("D1_LAUNCHER_LANGUAGE")); break;  // language (Settings; US English when unset)
     case 2: *value = 0; break;  // date format
     case 3: *value = 0; break;  // time format
     case 1000: *value = 1; break; // enter button: cross
@@ -221,7 +248,11 @@ s32 scePadGetControllerInformation(s32 h, u8* info) {
 HLE(libScePad)
 s32 scePadSetLightBar(s32 h, const void* p) { return 0; }
 HLE(libScePad)
-s32 scePadSetVibration(s32 h, const void* p) { return 0; }
+s32 scePadSetVibration(s32 h, const void* p) {
+    const u8* motors = p;  // large, then small
+    if (motors) d1_input_rumble(motors[0], motors[1]);
+    return 0;
+}
 
 // ==========================================================================================
 // reader/writer locks (libkernel)

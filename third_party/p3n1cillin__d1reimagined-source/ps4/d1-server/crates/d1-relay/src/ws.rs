@@ -144,6 +144,9 @@ pub struct Hello {
     /// only one the server offers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<u16>,
+    /// This client takes STATUS frames. Absent from the JSON when false; an older server ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub status: bool,
 }
 
 /// Server reply to the handshake.

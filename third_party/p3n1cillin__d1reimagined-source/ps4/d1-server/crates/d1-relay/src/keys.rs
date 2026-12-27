@@ -231,6 +231,11 @@ impl KeyStore {
         })
     }
 
+    /// What every key in the file resolves to.
+    pub fn hits(&self) -> Vec<KeyHit> {
+        self.cur.lock().unwrap().entries.iter().map(|(_, h)| h.clone()).collect()
+    }
+
     /// Consecutive reload checks that found the keys file missing or unparseable (0 = healthy).
     pub fn failures(&self) -> u64 {
         self.cur.lock().unwrap().failures

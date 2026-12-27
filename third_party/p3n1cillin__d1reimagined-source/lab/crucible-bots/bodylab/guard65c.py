@@ -8,8 +8,7 @@ their work without touching it). Only the block at 0x65BDD2 (`mov eax,[r15+0x4D8
 r14 = the third argument) dereferences it; with r14 null that path now takes the function's own early return
 (0x65C19D) and is counted, every other path runs as the game wrote it.
     guard65c.py install | status | remove"""
-import os, sys, struct, ctypes, json
-from ctypes import wintypes as wt
+import os, sys, struct, json
 HERE = os.path.dirname(os.path.abspath(__file__)); MOD = os.path.dirname(HERE)
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(MOD, 'lab'))
 import lab
@@ -39,12 +38,9 @@ def install(g, say=print):
     if any(pad):
         say(f'guard 0x65BDDC: not installed, padding 0x18D4600 is not free ({pad.hex()})')
         return None
-    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    k32.VirtualAllocEx.restype = ctypes.c_void_p
-    k32.VirtualAllocEx.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.c_size_t, wt.DWORD, wt.DWORD]
-    cave = k32.VirtualAllocEx(p.h, None, 0x1000, 0x3000, 0x40)
+    cave = p.alloc(0x1000, code=True)
     if not cave:
-        say('guard 0x65BDDC: VirtualAllocEx failed'); return None
+        say('guard 0x65BDDC: no memory in the game'); return None
     c = bytearray(CAVE)
     i = c.index(b'\x11' * 8); c[i:i + 8] = struct.pack('<Q', base + CONT)
     i = c.index(b'\x22' * 8); c[i:i + 8] = struct.pack('<Q', base + BAIL)

@@ -3,7 +3,7 @@
 # Resolution (first match wins): environment variable (D1_ROOT, D1_TOOLS, ...), then for a
 # packaged tester release (RELEASE.txt beside Destiny.exe) the release's own bundled bin\shadPS4
 # and bin\servers, then the same name lowercase without D1_ ("root", "tools", ...) in
-# %APPDATA%\d1reimagined\paths.json (Windows) or ${XDG_CONFIG_HOME:-~/.config}/d1reimagined/paths.json
+# %APPDATA%\ProjectTiger\paths.json (Windows) or ${XDG_CONFIG_HOME:-~/.config}/ProjectTiger/paths.json
 # (D1_PATHS_CONFIG overrides), then the default below. Nothing is resolved until asked, so a script
 # whose parameters are all given never needs D1_ROOT.
 #
@@ -46,6 +46,25 @@ $script:D1PathLocations = [ordered]@{
     Elf         = @{ Key = 'eboot';       Parent = 'Manifest';  Below = 'later-56578-eboot.elf'; Sibling = $true }
 }
 $script:D1RepoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+# The limits of a start, in seconds, that the boot and the scripts waiting for it share: an outer wait is the sum of the inner ones
+# plus a margin. d1-linux.sh and d1-mac.sh repeat both numbers (tests/test_agr_run_wait.py holds them to these).
+$D1RelayReadySeconds = 300     # d1-relay's `ready` for a cold hosted set
+$D1EmulatorLineSeconds = 540   # the emulator's network line at the latest (it reads every saved shader first, from a cold disk)
+
+# The per-user folder below $Base: ProjectTiger if it is there, else d1reimagined if that is, else ProjectTiger (the launcher moves it;
+# as d1paths.py user_folder).
+function Get-D1UserFolder([string]$Base) {
+    $new = Join-Path $Base 'ProjectTiger'
+    $old = Join-Path $Base 'd1reimagined'
+    try { $null = [IO.Directory]::GetFileSystemEntries($new); return $new } catch {}   # a folder that can be listed
+    # Anything at the old name counts, also a junction whose drive is away (Test-Path says True or False for those by its own rules).
+    try { $null = [IO.File]::GetAttributes($old) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $new }
+    catch { return $old }
+    # Unless it is our own link, whose folder is gone: then there is no old name.
+    $to = "$(@((Get-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue).Target)[0])" -replace '^(\\\\\?\\|\\\?\?\\)', ''
+    if ($to -eq $new) { $new } else { $old }
+}
 
 function Get-D1PathConfigFile {
     if ($env:D1_PATHS_CONFIG) { return $env:D1_PATHS_CONFIG }
@@ -53,9 +72,9 @@ function Get-D1PathConfigFile {
     if ($isWin) {
         $base = if ($env:APPDATA) { $env:APPDATA } else { Join-Path $HOME 'AppData\Roaming' }
     } else {
-        $base = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
+        $base = if ("$env:XDG_CONFIG_HOME".StartsWith('/')) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
     }
-    Join-Path (Join-Path $base 'd1reimagined') 'paths.json'
+    Join-Path (Get-D1UserFolder $base) 'paths.json'
 }
 
 function Get-D1ConfigDir { Split-Path ([IO.Path]::GetFullPath((Get-D1PathConfigFile))) -Parent }
@@ -186,6 +205,24 @@ function Get-D1AsciiPath([string]$Path) {
     $null
 }
 
+# Wine or Proton on Linux: Wine's ntdll.dll exports wine_get_version, and Windows' own ntdll.dll does not. A Software\Wine
+# registry key alone is not proof: a real Windows PC can have one, left by another program (a tester on Windows 11 was refused
+# This PC because of it, 11 Dec 2026). If the export can't be checked, Wine's own environment variables decide. Asked once per run.
+function Test-D1Wine {
+    if ($null -ne $script:D1IsWine) { return $script:D1IsWine }
+    $script:D1IsWine = [bool]($env:WINEPREFIX -or $env:WINELOADER)
+    try {
+        if (-not ('D1Probe.Wine' -as [type])) {
+            Add-Type -Namespace D1Probe -Name Wine -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Ansi)] public static extern IntPtr GetModuleHandleA(string name);
+[DllImport("kernel32.dll", CharSet = CharSet.Ansi)] public static extern IntPtr GetProcAddress(IntPtr module, string name);
+'@
+        }
+        $ntdll = [D1Probe.Wine]::GetModuleHandleA('ntdll.dll')
+        if ($ntdll -ne [IntPtr]::Zero) { $script:D1IsWine = [D1Probe.Wine]::GetProcAddress($ntdll, 'wine_get_version') -ne [IntPtr]::Zero }
+    } catch { }
+    $script:D1IsWine
+}
 # Does the emulator exe support the contained network (the emulator's D1_NET_CONTAINED)? True when the ASCII string
 # D1_NET_CONTAINED (or the name given as $Needle, e.g. D1_NET_LOW_PORT_OFFSET) is in the exe's bytes. The exe is about 100 MB:
 # it is streamed in 4 MB blocks (each decoded as Latin-1, one char per byte, and searched natively); the last name-length - 1

@@ -9,12 +9,16 @@
 # never fires. The warp ruins' enter and exit volumes and dialogue are not written.
 
 quest_safari_goto_nav trough_trigger_volume_objective
+encounter_handle bundle_f300fb1f
+encounter_handle bundle_726e51de
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    bundle_726e51de.open_recorded_2()
     trough_trigger_volume_objective.announce()
-    sleep_until(trough_trigger_volume_objective.reached())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(trough_trigger_volume_objective.reached() or bundle_f300fb1f.entered())
     trough_trigger_volume_objective.finish()

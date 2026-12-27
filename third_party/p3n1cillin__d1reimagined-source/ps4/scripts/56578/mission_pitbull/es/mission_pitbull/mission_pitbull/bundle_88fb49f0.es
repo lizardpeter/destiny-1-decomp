@@ -113,3 +113,7 @@ def console_used():
 
 def disarm_console():
     pitbull_penthouse_terminal_placement.disarm()
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return breadcrumbs_inf01_squad.area_entered()

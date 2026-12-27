@@ -138,6 +138,8 @@ def thinned(sq, size, n):
 def begin_base():
     for sq in [init_psion_squad01, init_psion_squad02, init_psion_squad03, init_psion_squad04, taken_knight_squad, door_phalanx_squad, hall_cabal_squad, hall_psion_squad, cabal_playfight_squad, hall_phalanx_squad01, hall_phalanx_squad02, hall_phalanx_squad03, hall_anchor_squad01, hall_anchor_squad02, hall_anchor_phalanx_squad01]:
         sq.set_objective(mission_darksnow_base_objective)
+    # the original makes this door at 1 and moves it to 0 at the reveal; ordered to 0 alone it stood shut (hosted runs, 27 December 2026)
+    taken_door_device.set_device_position(1)
     taken_portal_squad01__centurion.place()
 
 # the reveal: the door opens, 10 s later the psion squads and the knight come, and the psions fall back in turn
@@ -230,3 +232,7 @@ script lane_hall_a():
     hall_anchor_phalanx_squad01.set_task("hall_psion_back")
     hall_anchor_phalanx_squad01.place()
     placed_hall_anchor_phalanx_squad01 = true
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return init_psion_squad01.area_entered()

@@ -14,9 +14,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "d1.h"
+#include "d1mod.h"
+#include "d1mods.h"
 #include "settings.h"
+#include "ui.h"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -43,8 +47,13 @@ static void save_changes(void) {
     if (g_dirty) d1_settings_save();
     g_dirty = 0;
 }
+static int g_wait_mod = -1;       // a mod's key setting waiting for a key
+static int g_type_mod = -1;       // a mod's text setting being typed
+static char g_typed[800];
+int d1_ui_typing(void) { return __atomic_load_n(&g_type_mod, __ATOMIC_RELAXED) >= 0; }
 static void close_panel(void) {
     g_open = 0;
+    g_wait_mod = g_type_mod = -1;
     g_active = 0;
     memset(g_down, 0, sizeof g_down);
     memset(g_pressed, 0, sizeof g_pressed);
@@ -52,11 +61,21 @@ static void close_panel(void) {
 }
 
 int d1_ui_open(void) { return __atomic_load_n(&g_open, __ATOMIC_RELAXED); }
+int d1_ui_capturing_hotkey(void) { return d1_ui_open() && __atomic_load_n(&g_wait_bind, __ATOMIC_RELAXED) >= D1_KEY_TELEPORT * 2; }
+// "Fullscreen (F11)": the player's key for a shortcut, after what it does (the name alone when it has none)
+static const char* with_key(const char* what, int act) {
+    static char b[96];
+    u16 code = g_set.keys[act][0] ? g_set.keys[act][0] : g_set.keys[act][1];
+    if (code) snprintf(b, sizeof b, "%s (%s)", what, d1_key_name(code));
+    else snprintf(b, sizeof b, "%s", what);
+    return b;
+}
 void d1_ui_toggle(void) {
     pthread_mutex_lock(&g_um);
     if (g_open) close_panel();
     else g_open = 1;
     g_wait_bind = -1;
+    g_wait_mod = g_type_mod = -1;
     g_exit_armed = 0;
     pthread_mutex_unlock(&g_um);
 }
@@ -65,36 +84,105 @@ void d1_ui_mouse_move(float x, float y) {
     g_mx = x; g_my = y;
     pthread_mutex_unlock(&g_um);
 }
-void d1_ui_mouse_button(int b, int down) {  // 0 left, 1 right, 2 middle
-    if (b < 0 || b > 2) return;
+// Called with g_um held when a key, mouse button, or scroll wheel completes a Controls rebind.
+static void commit_bind(u16 code) {
+    int a = g_wait_bind / 2, slot = g_wait_bind % 2;
+    d1_keys_bind(a, slot, code);
+    d1_settings_bump_keys_gen();
+    g_dirty = 1;
+    save_changes();
+    g_wait_bind = -1;
+}
+void d1_ui_mouse_button(int b, int down) {  // 0 left, 1 right, 2 middle, 3 mouse 4, 4 mouse 5
+    if (b < 0 || b > 4) return;
     pthread_mutex_lock(&g_um);
-    if (down && !g_down[b]) g_pressed[b] = 1;
-    g_down[b] = down;
-    if (!b && !down && g_active) {
-        g_active = 0;
-        save_changes();
+    if (g_wait_bind >= 0) {
+        if (down) {
+            static const u16 mb_codes[5] = {
+                D1_BIND_LMB, D1_BIND_RMB, D1_BIND_MMB, D1_BIND_MB4, D1_BIND_MB5,
+            };
+            commit_bind(mb_codes[b]);
+        } else if (b <= 2) {
+            g_down[b] = 0;
+        }
+        pthread_mutex_unlock(&g_um);
+        return;
+    }
+    if (b <= 2) {
+        if (down && !g_down[b]) g_pressed[b] = 1;
+        g_down[b] = down;
+        if (!b && !down && g_active) {
+            g_active = 0;
+            save_changes();
+        }
     }
     pthread_mutex_unlock(&g_um);
 }
 void d1_ui_wheel(float dy) {
     pthread_mutex_lock(&g_um);
+    if (g_wait_bind >= 0 && dy != 0.0f) {
+        commit_bind(dy > 0.0f ? D1_BIND_MWU : D1_BIND_MWD);
+        pthread_mutex_unlock(&g_um);
+        return;
+    }
     g_wheel += dy;
     pthread_mutex_unlock(&g_um);
 }
+// The Mods page: which mod is unfolded, its settings, and what a key or a typed line was for.
+static char g_mod_open[33];
+static D1ModSetting g_mod_set[32];
+static int g_mod_sets;
+static int g_mod_unsaved; // the last change could not be written
+static void json_text(const char* s, char* out, size_t cap) {
+    size_t n = 0;
+    out[n++] = '"';
+    for (; *s && n + 8 < cap; s++) {
+        if (*s == '"' || *s == '\\') out[n++] = '\\';
+        if ((u8)*s >= 32) out[n++] = *s;
+    }
+    out[n++] = '"';
+    out[n] = 0;
+}
+static void set_text(int i, const char* value) {
+    char json[1700];
+    json_text(value, json, sizeof json);
+    if (i >= 0 && i < g_mod_sets) g_mod_unsaved = !d1mod_set_setting(g_mod_open, g_mod_set[i].key, json);
+}
+void d1_ui_text(const char* utf8) {
+    pthread_mutex_lock(&g_um);
+    size_t n = strlen(g_typed), add = utf8 ? strlen(utf8) : 0;
+    if (g_type_mod >= 0 && n + add < 256) memcpy(g_typed + n, utf8, add + 1);
+    pthread_mutex_unlock(&g_um);
+}
+// a key for a mod's setting; 1 when one was waiting. Called with g_um held.
+static int mod_setting_key(u16 sc) {
+    if (g_wait_mod >= 0) {
+        if (sc != 41) set_text(g_wait_mod, d1_cvar_key_token(sc));
+        g_wait_mod = -1;
+        return 1;
+    }
+    if (g_type_mod < 0) return 0;
+    if (sc == 42) { // backspace: the last character, whole
+        size_t n = strlen(g_typed);
+        while (n && ((u8)g_typed[n - 1] & 0xC0) == 0x80) n--;
+        if (n) n--;
+        g_typed[n] = 0;
+    } else if (sc == 40 || sc == 88) {
+        set_text(g_type_mod, g_typed);
+        g_type_mod = -1;
+    } else if (sc == 41) g_type_mod = -1;
+    return 1;
+}
+
 // a key while the panel is open: a rebind takes it; Esc closes (or cancels a rebind)
 void d1_ui_key(u16 sc) {
     pthread_mutex_lock(&g_um);
-    if (g_wait_bind >= 0) {
-        if (sc != 41 && sc != 67 && sc != 68 && sc != 69) {  // not Esc, F10, F11, F12
-            int a = g_wait_bind / 2, slot = g_wait_bind % 2;
-            for (int i = 0; i < D1_NACT; i++)  // a key already on another action moves here
-                for (int k = 0; k < 2; k++)
-                    if (g_set.keys[i][k] == sc) g_set.keys[i][k] = 0;
-            g_set.keys[a][slot] = sc;
-            g_dirty = 1;
-            save_changes();
-        }
-        g_wait_bind = -1;
+    if (mod_setting_key(sc)) {
+    } else if (g_wait_bind >= 0) {
+        if (sc != 41)  // not Esc (a shortcut's key only arrives here while a shortcut is being rebound)
+            commit_bind(sc);
+        else
+            g_wait_bind = -1;
     } else if (sc == 41) {
         close_panel();
     }
@@ -210,6 +298,182 @@ static void font_bake(int px) {
     g_line = (int)(px * 1.25f);
 }
 
+// ---- what the mods draw: a list filled by the runtime's callbacks, painted with their alpha ----
+typedef struct { float x, y, w, h, r; u32 rgba; int text; float cx0, cy0, cx1, cy1; } ModCmd;  // text < 0: a rectangle
+static ModCmd g_cmd[4096];
+static char g_cmd_text[1 << 16];
+static int g_ncmd, g_ntext;
+static float g_clip[4] = {0, 0, 1e9f, 1e9f};
+static stbtt_fontinfo g_info;
+static int g_info_ok;
+static pthread_once_t g_info_once = PTHREAD_ONCE_INIT;
+static void info_load(void) {
+    font_ready();
+    g_info_ok = g_ttf && stbtt_InitFont(&g_info, g_ttf, 0);
+}
+static int info_ready(void) {
+    pthread_once(&g_info_once, info_load);
+    return g_info_ok;
+}
+// the next code point of valid UTF-8 (the runtime passes nothing else)
+static u32 utf8_next(const char** s) {
+    const u8* p = (const u8*)*s;
+    u32 c = *p++;
+    if (c >= 0xC0) {
+        c &= c >= 0xF0 ? 7u : c >= 0xE0 ? 15u : 31u;
+        while ((*p & 0xC0) == 0x80) c = c << 6 | (*p++ & 0x3F);
+    }
+    *s = (const char*)p;
+    return c;
+}
+static float mod_size(float size) { return size < 4 ? 4 : size > 200 ? 200 : size; }
+// the advance of one character; glyph 0: the font doesn't have it, and a box stands in
+static float advance(u32 cp, float size, int* glyph) {
+    *glyph = info_ready() ? stbtt_FindGlyphIndex(&g_info, (int)cp) : 0;
+    if (!*glyph) return size * (cp == ' ' ? 0.3f : 0.55f);
+    int adv, lsb;
+    stbtt_GetGlyphHMetrics(&g_info, *glyph, &adv, &lsb);
+    return adv * stbtt_ScaleForPixelHeight(&g_info, size);
+}
+float d1_ui_mod_text_width(float size, const char* s) {
+    float w = 0;
+    int g;
+    size = mod_size(size);
+    while (*s) w += advance(utf8_next(&s), size, &g);
+    return w;
+}
+void d1_ui_mod_begin(void) {
+    g_ncmd = g_ntext = 0;
+    d1_ui_mod_clip(0, 0, 0, 0);
+}
+void d1_ui_mod_clip(float x, float y, float w, float h) {
+    g_clip[0] = w > 0 ? x : 0;
+    g_clip[1] = w > 0 ? y : 0;
+    g_clip[2] = w > 0 ? x + w : 1e9f;
+    g_clip[3] = w > 0 ? y + h : 1e9f;
+}
+static void mod_add(float x, float y, float w, float h, float r, u32 rgba, int text_at) {
+    if (g_ncmd == (int)(sizeof g_cmd / sizeof *g_cmd) || !(rgba & 255)) return;
+    g_cmd[g_ncmd++] = (ModCmd){x, y, w, h, r, rgba, text_at, g_clip[0], g_clip[1], g_clip[2], g_clip[3]};
+}
+void d1_ui_mod_rect(float x, float y, float w, float h, u32 rgba, float radius) {
+    if (w > 0 && h > 0) mod_add(x, y, w, h, radius, rgba, -1);
+}
+void d1_ui_mod_text(float x, float y, float size, u32 rgba, const char* s) {
+    size_t n = strlen(s) + 1;
+    if ((size_t)g_ntext + n > sizeof g_cmd_text) return;
+    memcpy(g_cmd_text + g_ntext, s, n);
+    size = mod_size(size);
+    int before = g_ncmd;
+    mod_add(x, y, d1_ui_mod_text_width(size, s), size, 0, rgba, g_ntext);
+    if (g_ncmd != before) g_ntext += (int)n;
+}
+int d1_ui_mod_bounds(int win_w, int win_h, UiRect* box) {
+    float x0 = 1e9f, y0 = 1e9f, x1 = 0, y1 = 0;
+    for (int i = 0; i < g_ncmd; i++) {
+        const ModCmd* c = &g_cmd[i];
+        // glyphs reach a little past their advance and below their line
+        float pad = c->text < 0 ? 0 : c->h * 0.35f;
+        float a = fmaxf(c->x - pad, c->cx0), b = fmaxf(c->y - pad, c->cy0);
+        float d = fminf(c->x + c->w + pad, c->cx1), e = fminf(c->y + c->h + pad, c->cy1);
+        if (d <= a || e <= b) continue;
+        x0 = fminf(x0, a);
+        y0 = fminf(y0, b);
+        x1 = fmaxf(x1, d);
+        y1 = fmaxf(y1, e);
+    }
+    x0 = fmaxf(floorf(x0), 0);
+    y0 = fmaxf(floorf(y0), 0);
+    x1 = fminf(ceilf(x1), (float)win_w);
+    y1 = fminf(ceilf(y1), (float)win_h);
+    if (x1 <= x0 || y1 <= y0) return 0;
+    *box = (UiRect){(int)x0, (int)y0, (int)(x1 - x0), (int)(y1 - y0), 0};
+    return 1;
+}
+// colour over pixel: both premultiplied, bytes R G B A; cover 0..255 is how much of the pixel
+static inline void over_pixel(u32* dst, u32 rgba, u32 cover) {
+    u32 a = (rgba & 255) * cover / 255;
+    if (!a) return;
+    u32 d = *dst, keep = 255 - a;
+    u32 r = ((rgba >> 24) * a + (d & 255) * keep + 127) / 255;
+    u32 g = ((rgba >> 16 & 255) * a + (d >> 8 & 255) * keep + 127) / 255;
+    u32 b = ((rgba >> 8 & 255) * a + (d >> 16 & 255) * keep + 127) / 255;
+    u32 o = a + ((d >> 24) * keep + 127) / 255;
+    *dst = r | g << 8 | b << 16 | o << 24;
+}
+// rasterised characters, kept: the same ones are drawn every frame (drawing thread only)
+typedef struct { u32 key; int w, h, x, y; u8* bits; } Glyph;
+static Glyph g_glyph[1024];
+static const Glyph* glyph_of(int glyph, float size) {
+    u32 px = (u32)(size * 4 + 0.5f), key = (u32)glyph << 10 | px;  // quarter pixels, up to 255
+    Glyph* g = &g_glyph[(key * 2654435761u) >> 22];
+    if (g->key != key || !g->bits) {
+        free(g->bits);
+        float k = stbtt_ScaleForPixelHeight(&g_info, (float)px / 4);
+        int x1, y1;
+        stbtt_GetGlyphBitmapBox(&g_info, glyph, k, k, &g->x, &g->y, &x1, &y1);
+        g->w = x1 - g->x;
+        g->h = y1 - g->y;
+        g->key = key;
+        g->bits = g->w > 0 && g->h > 0 ? calloc((size_t)g->w, (size_t)g->h) : NULL;
+        if (g->bits) stbtt_MakeGlyphBitmap(&g_info, g->bits, g->w, g->h, g->w, k, k, glyph);
+    }
+    return g;
+}
+void d1_ui_mod_paint(u32* px, const UiRect* box) {
+    memset(px, 0, (size_t)box->w * box->h * 4);
+    for (int i = 0; i < g_ncmd; i++) {
+        const ModCmd* c = &g_cmd[i];
+        int l = (int)fmaxf(c->cx0, (float)box->x), t = (int)fmaxf(c->cy0, (float)box->y);
+        int r = (int)fminf(c->cx1, (float)(box->x + box->w)), b = (int)fminf(c->cy1, (float)(box->y + box->h));
+        if (c->text < 0) {
+            float rad = fminf(c->r, fminf(c->w, c->h) / 2);
+            int x0 = (int)fmaxf(c->x, (float)l), x1 = (int)fminf(c->x + c->w + 0.5f, (float)r);
+            int y0 = (int)fmaxf(c->y, (float)t), y1 = (int)fminf(c->y + c->h + 0.5f, (float)b);
+            for (int y = y0; y < y1; y++) {
+                u32* row = px + (size_t)(y - box->y) * box->w - box->x;
+                float dy = fmaxf(0, fmaxf(c->y + rad - (y + 0.5f), y + 0.5f - (c->y + c->h - rad)));
+                for (int x = x0; x < x1; x++) {
+                    float cover = 1;
+                    if (rad > 0 && dy > 0) {
+                        float dx = fmaxf(0, fmaxf(c->x + rad - (x + 0.5f), x + 0.5f - (c->x + c->w - rad)));
+                        if (dx > 0) cover = fminf(1, fmaxf(0, rad + 0.5f - sqrtf(dx * dx + dy * dy)));
+                    }
+                    over_pixel(&row[x], c->rgba, (u32)(cover * 255 + 0.5f));
+                }
+            }
+            continue;
+        }
+        const char* s = g_cmd_text + c->text;
+        float pen = c->x;
+        int base = (int)(c->y + c->h * 0.8f + 0.5f);
+        while (*s) {
+            u32 cp = utf8_next(&s);
+            int glyph;
+            float adv = advance(cp, c->h, &glyph);
+            if (glyph) {
+                const Glyph* g = glyph_of(glyph, c->h);
+                for (int j = 0; g->bits && j < g->h; j++) {
+                    int y = base + g->y + j;
+                    if (y < t || y >= b) continue;
+                    for (int k = 0; k < g->w; k++) {
+                        int x = (int)(pen + 0.5f) + g->x + k;
+                        if (x >= l && x < r && g->bits[j * g->w + k])
+                            over_pixel(&px[(size_t)(y - box->y) * box->w + x - box->x], c->rgba, g->bits[j * g->w + k]);
+                    }
+                }
+            } else if (cp != ' ') { // a box rather than nothing
+                int x0 = (int)(pen + 1.5f), x1 = (int)(pen + adv - 0.5f), y0 = (int)(base - c->h * 0.55f), y1 = base;
+                for (int y = y0; y < y1; y++)
+                    for (int x = x0; x < x1; x++)
+                        if (x >= l && x < r && y >= t && y < b && (x == x0 || x == x1 - 1 || y == y0 || y == y1 - 1))
+                            over_pixel(&px[(size_t)(y - box->y) * box->w + x - box->x], c->rgba, 255);
+            }
+            pen += adv;
+        }
+    }
+}
+
 // ---- drawing into the canvas (0xAARRGGBB colours, opaque output) ----
 static u32* C;
 static int CW, CH, Cbgra;
@@ -237,12 +501,24 @@ static inline u32 blend(u32 dst, u32 src_argb, int a) {
     u32 g = ((dst & 0xFF00) * (255 - a) + (s & 0xFF00) * a) >> 8 & 0xFF00;
     return 0xFF000000u | rb | g;
 }
+// The next character as the font has it (ASCII): dashes and quotes as their plain forms, any other
+// letter outside it as one '?'.
+static int next_char(const char** s) {
+    const u8* p = (const u8*)*s;
+    int c = *p++;
+    if (c >= 0xC0) {
+        int e2 = c == 0xE2 && p[0] == 0x80 ? p[1] : 0;
+        while ((*p & 0xC0) == 0x80) p++;
+        c = e2 >= 0x90 && e2 <= 0x95 ? '-' : e2 == 0x98 || e2 == 0x99 ? '\'' : e2 == 0x9C || e2 == 0x9D ? '"' : '?';
+    } else if (c < 32 || c >= 127) c = '?';
+    *s = (const char*)p;
+    return c;
+}
 static int text_w(const char* s) {
     if (!g_font_ok) return (int)strlen(s) * g_px / 2;
     float x = 0, y = 0;
-    for (; *s; s++) {
-        int c = (u8)*s;
-        if (c < 32 || c >= 128) c = '?';
+    while (*s) {
+        int c = next_char(&s);
         stbtt_aligned_quad q;
         stbtt_GetBakedQuad(g_chars, g_aw, g_ah, c - 32, &x, &y, &q, 1);
     }
@@ -252,9 +528,8 @@ static int text_w(const char* s) {
 static void text(int x, int y, const char* s, u32 argb) {
     if (!g_font_ok) return;
     float fx = (float)x, fy = (float)y + g_px * 0.8f;
-    for (; *s; s++) {
-        int c = (u8)*s;
-        if (c < 32 || c >= 128) c = '?';
+    while (*s) {
+        int c = next_char(&s);
         stbtt_aligned_quad q;
         stbtt_GetBakedQuad(g_chars, g_aw, g_ah, c - 32, &fx, &fy, &q, 1);
         int x0 = (int)q.x0, y0 = (int)q.y0, w = (int)(q.x1 - q.x0), h = (int)(q.y1 - q.y0);
@@ -385,12 +660,24 @@ static void tab_video(void) {
         label(b, COL_DIM);
     } else {
         if (idx < 0 && cur) { char b[64]; snprintf(b, sizeof b, "Now %d (lowered by the guard)", cur); label(b, COL_DIM); }
-        checkbox("Lower the frame rate when the game can't keep real time", &g_set.fps_guard);
+        float ticks, speed;
+        d1_rate_stats(&ticks, &speed);  // guard rule 2 keeps the limit and steps once a drawn frame
+        if (g_set.fps_guard == 2 && ticks > 1 && ticks < 0.97f * cur) { char b[64]; snprintf(b, sizeof b, "Now %.0f", ticks); label(b, COL_DIM); }
+        static const char* const rules[] = {"Do nothing", "Lower the rate", "Follow the picture"};
+        options("When the game can't keep real time", rules, 3, &g_set.fps_guard);
     }
     checkbox("Interpolated rendering: the game simulates at 30 Hz, the picture runs faster", &g_set.interp);
     if (g_set.interp != d1_interp_enabled())
         label(g_set.interp ? "Starts with the next launch (if it still says so then, the log says why)." : "Stops with the next launch.", COL_DIM);
     label("72 is half of a 144 Hz screen: frame generation at 2x fills it evenly.", COL_DIM);
+    static const char* const paces[] = {"Off", "Early", "Deadline", "Adaptive"};
+    static int pace0 = -1, refresh0;  // as the game started
+    if (pace0 < 0) { pace0 = g_set.pace; refresh0 = g_set.mouse_refresh; }
+    if (d1_interp_enabled()) {  // both belong to the interpolated renderer
+        options("Even frame pacing under a frame rate limit", paces, 4, &g_set.pace);
+        checkbox("Read the mouse again just before drawing (under a limit)", &g_set.mouse_refresh);
+    }
+    if (g_set.pace != pace0 || g_set.mouse_refresh != refresh0) label("Starts with the next launch.", COL_DIM);
     heading("Picture");
     int fixed, res = d1_settings_resolution(&fixed);
     if (fixed) {
@@ -406,7 +693,7 @@ static void tab_video(void) {
     checkbox("FSR 1 upscaling (when the window is larger than the picture)", &g_set.fsr);
     if (g_set.fsr) slider("Sharpening (0 = sharpest)", &g_set.fsr_sharp, 0.0f, 2.0f, "%.2f");
     int fs = g_fullscreen;
-    if (checkbox("Fullscreen (F11)", &fs)) { g_set.fullscreen = fs; g_fs_request = 1; }
+    if (checkbox(with_key("Fullscreen", D1_KEY_FULLSCREEN), &fs)) { g_set.fullscreen = fs; g_fs_request = 1; }
     heading("Field of view");
     if (!d1_fov_available()) { label("Not available in this build of the game", COL_DIM); return; }
     int custom = g_set.fov > 0;
@@ -437,26 +724,50 @@ static void tab_controls(int area_h) {
         if (options("Buttons in the game's prompts", names, 3, &g_set.prompts)) d1_settings_prompts_chosen();
     }
     heading("Keys");
-    label("Click a key and press the new one (Esc cancels). Right-click clears.", COL_DIM);
+    label("Click a slot, then press a key, mouse button or wheel (Esc cancels). Right-click clears.", COL_DIM);
     int top = cy, rowh = g_line + U(8);
     int list_h = (area_h - g_line - U(36)) - top - (g_line + U(6)) - U(24);
     if (list_h < rowh) list_h = rowh;
-    int content = D1_NACT * rowh;
+    int content = (D1_NACT + 3) * rowh; // +3 for the "Vehicles / Sparrow", "Swords / Relics" and "Shortcuts" subheadings
     if (over(cx, top, cw, list_h) && g_wheel != 0) g_scroll -= g_wheel * rowh;
     float maxs = (float)(content - list_h);
     if (g_scroll > maxs) g_scroll = maxs;
     if (g_scroll < 0) g_scroll = 0;
     int kw = U(150);
     for (int a = 0; a < D1_NACT; a++) {
-        int y = top + a * rowh - (int)g_scroll;
+        if (a == D1_KEY_VEH_FIRE) {
+            int hy = top + a * rowh - (int)g_scroll;
+            if (hy >= top - U(2) && hy + rowh <= top + list_h) {
+                text(cx, hy + U(6), "Vehicles / Sparrow (double-tap A/D to side-dodge)", COL_ACC);
+                fill(cx, hy + rowh - U(3), cw, 1, COL_LINE);
+            }
+        } else if (a == D1_KEY_SWORD_LIGHT) {
+            int hy = top + (a + 1) * rowh - (int)g_scroll;
+            if (hy >= top - U(2) && hy + rowh <= top + list_h) {
+                text(cx, hy + U(6), "Swords / Relics", COL_ACC);
+                fill(cx, hy + rowh - U(3), cw, 1, COL_LINE);
+            }
+        } else if (a == D1_KEY_TELEPORT) {
+            int hy = top + (a + 2) * rowh - (int)g_scroll;
+            if (hy >= top - U(2) && hy + rowh <= top + list_h) {
+                text(cx, hy + U(6), "Shortcuts (the key does only this; keys and mouse 4 / 5)", COL_ACC);
+                fill(cx, hy + rowh - U(3), cw, 1, COL_LINE);
+            }
+        }
+        int row = a + (a >= D1_KEY_VEH_FIRE) + (a >= D1_KEY_SWORD_LIGHT) + (a >= D1_KEY_TELEPORT);
+        int y = top + row * rowh - (int)g_scroll;
         if (y < top - U(2) || y + rowh > top + list_h) continue;
         text(cx, y + U(3), d1_actions[a].name, COL_TXT);
         for (int k = 0; k < 2; k++) {
             int x = cx + cw - (2 - k) * (kw + U(6)) + U(6);
             int waiting = g_wait_bind == a * 2 + k;
-            const char* nm = waiting ? "press a key" : g_set.keys[a][k] ? d1_key_name(g_set.keys[a][k]) : "unbound";
+            const char* nm = waiting ? "press input..." : g_set.keys[a][k] ? d1_key_name(g_set.keys[a][k]) : "unbound";
             if (button_at(x, y, kw, rowh - U(6), nm, waiting)) g_wait_bind = a * 2 + k;
-            if (over(x, y, kw, rowh - U(6)) && press1 && g_set.keys[a][k]) { g_set.keys[a][k] = 0; g_dirty = 1; }
+            if (over(x, y, kw, rowh - U(6)) && press1 && g_set.keys[a][k]) {
+                d1_keys_bind(a, k, 0);
+                d1_settings_bump_keys_gen();
+                g_dirty = 1;
+            }
         }
     }
     if (content > list_h) {  // a scroll bar, and a hint
@@ -465,7 +776,11 @@ static void tab_controls(int area_h) {
         fill(cx + cw + U(10), by, U(4), bh, COL_ACC);
     }
     cy = top + list_h + U(8);
-    if (button_at(cx, cy, U(220), g_line + U(6), "Restore default keys", 0)) { d1_settings_default_keys(); g_dirty = 1; }
+    if (button_at(cx, cy, U(220), g_line + U(6), "Restore default keys", 0)) {
+        d1_settings_default_keys();
+        d1_settings_bump_keys_gen();
+        g_dirty = 1;
+    }
     if (content > list_h) text(cx + U(236), cy + U(4), "Scroll the list with the mouse wheel.", COL_DIM);
     cy += g_line + U(12);
 }
@@ -476,14 +791,93 @@ static void tab_overlay(void) {
     label("Shown in the top-right corner, also while this panel is closed. Full adds a graph of the frame times.", COL_DIM);
 }
 
+// ---- Mods (../../mods): each with its switch; one unfolded to what it says and its settings ----
+static void mod_settings(void) {
+    for (int i = 0; i < g_mod_sets; i++) {
+        D1ModSetting* s = &g_mod_set[i];
+        if (s->type == D1MOD_BOOL) {
+            int v = !strcmp(s->value, "true");
+            if (checkbox(s->label, &v)) g_mod_unsaved = !d1mod_set_setting(g_mod_open, s->key, v ? "true" : "false");
+        } else if (s->type == D1MOD_NUMBER) {
+            float v = (float)atof(s->value);
+            if (slider(s->label, &v, s->min, s->max, "%g")) {
+                v = s->min + roundf((v - s->min) / s->step) * s->step;
+                char json[32];
+                snprintf(json, sizeof json, "%g", v > s->max ? s->max : v);
+                if (strcmp(json, s->value)) g_mod_unsaved = !d1mod_set_setting(g_mod_open, s->key, json);
+            }
+        } else if (s->type == D1MOD_CHOICE) {
+            const char* names[8];
+            int at = -1;
+            for (int j = 0; j < s->options; j++) {
+                names[j] = s->option[j];
+                if (!strcmp(s->value, s->option[j])) at = j;
+            }
+            if (s->options && options(s->label, names, s->options, &at) && at >= 0) set_text(i, s->option[at]);
+        } else {
+            text(cx, cy + U(4), s->label, COL_TXT);
+            int key = s->type == D1MOD_KEY, waiting = key ? g_wait_mod == i : g_type_mod == i;
+            u16 code = key ? d1_cvar_parse_key(s->value) : 0;
+            const char* shown = waiting ? (key ? "press a key..." : g_typed) : key ? (code ? d1_key_name(code) : s->value) : s->value;
+            if (button_at(cx + cw - U(280), cy, U(280), g_line + U(6), shown, waiting)) {
+                g_wait_mod = key ? i : -1;
+                g_type_mod = key ? -1 : i;
+                if (!key) snprintf(g_typed, sizeof g_typed, "%s", s->value);
+            }
+            cy += g_line + U(14);
+        }
+    }
+}
+static void tab_mods(void) {
+    static D1ModInfo list[64];
+    if (!d1_mods_on()) {
+        label_wrap("No mods: the game found no mods folder beside it.", COL_DIM);
+        return;
+    }
+    int n = d1mod_list(list, 64);
+    label("A mod is extra: each is off until you switch it on. Changes apply at once.", COL_DIM);
+    label("These came with the game. Player-made mods come later.", COL_DIM);
+    if (g_mod_unsaved) label_wrap("Not saved: this change may be gone when you start the game again (mods.json could not be written).", COL_ACC);
+    if (!n) { label("No mods found.", COL_DIM); return; }
+    cy += U(4);
+    for (int i = 0; i < n && i < 64; i++) {
+        D1ModInfo* m = &list[i];
+        int open = !strcmp(g_mod_open, m->id), h = g_line + U(6);
+        char line[220];
+        snprintf(line, sizeof line, "%s %s%s%s", m->name, m->version, m->author[0] ? "  by " : "", m->author);
+        if (button_at(cx, cy, cw - U(90), h, line, open)) {
+            snprintf(g_mod_open, sizeof g_mod_open, "%s", open ? "" : m->id);
+            g_wait_mod = g_type_mod = -1;
+        }
+        if (button_at(cx + cw - U(80), cy, U(80), h, m->on ? "On" : "Off", m->on)) g_mod_unsaved = !d1mod_set_on(m->id, !m->on);
+        cy += h + U(6);
+        if (m->problem[0]) label_wrap(m->problem, COL_ACC);
+        if (strcmp(g_mod_open, m->id)) continue;
+        if (m->description[0]) label_wrap(m->description, COL_DIM);
+        g_mod_sets = d1mod_settings(m->id, g_mod_set, 32);
+        if (g_mod_sets > 32) g_mod_sets = 32;
+        mod_settings();
+        cy += U(8);
+    }
+}
+
 // ---- Tester: position, teleport, item manager ----
 int d1_player_pos(float pos[3]);
 void d1_teleport(float metres, char* status, int n);
+int d1_teleport_on(void);
 static char g_tele_status[160], g_items_status[256];
 static char g_url_request[256];
 float d1_ui_teleport_distance(void) { return g_set.teleport_distance; }
-void d1_ui_teleport_status(const char* s) { snprintf(g_tele_status, sizeof g_tele_status, "%s", s); }
-void d1_ui_items_status(const char* s) { snprintf(g_items_status, sizeof g_items_status, "%s", s); }
+void d1_ui_teleport_status(const char* s) {
+    pthread_mutex_lock(&g_um);
+    snprintf(g_tele_status, sizeof g_tele_status, "%s", s);
+    pthread_mutex_unlock(&g_um);
+}
+void d1_ui_items_status(const char* s) {
+    pthread_mutex_lock(&g_um);
+    snprintf(g_items_status, sizeof g_items_status, "%s", s);
+    pthread_mutex_unlock(&g_um);
+}
 // the address the main thread should open in the browser (empty: none)
 int d1_ui_take_url(char* out, int n) {
     pthread_mutex_lock(&g_um);
@@ -502,12 +896,17 @@ static void tab_tester(void) {
     if (d1_player_pos(p)) snprintf(b, sizeof b, "x %.2f   y %.2f   z %.2f", p[0], p[1], p[2]);
     else snprintf(b, sizeof b, "Not available right now (loading, or not in a world)");
     label(b, COL_TXT);
-    heading("Teleport (testing)");
-    slider("Distance forward", &g_set.teleport_distance, 1, 30, "%.0f m");
-    if (button_at(cx, cy, U(240), g_line + U(6), "Teleport forward", 0)) d1_teleport(g_set.teleport_distance, g_tele_status, sizeof g_tele_status);
-    text(cx + U(256), cy + U(4), "Hotkey: F1", COL_DIM);
-    cy += g_line + U(14);
-    if (g_tele_status[0]) label_wrap(g_tele_status, COL_DIM);
+    if (d1_teleport_on()) {
+        heading("Teleport (testing)");
+        slider("Distance forward", &g_set.teleport_distance, 1, 30, "%.0f m");
+        if (button_at(cx, cy, U(240), g_line + U(6), "Teleport forward", 0)) d1_teleport(g_set.teleport_distance, g_tele_status, sizeof g_tele_status);
+        u16 code = g_set.keys[D1_KEY_TELEPORT][0] ? g_set.keys[D1_KEY_TELEPORT][0] : g_set.keys[D1_KEY_TELEPORT][1];
+        snprintf(b, sizeof b, "Hotkey: %s", code ? d1_key_name(code) : "none");
+        text(cx + U(256), cy + U(4), b, COL_DIM);
+        cy += g_line + U(14);
+        d1_tele_status(g_tele_status, sizeof g_tele_status);
+        if (g_tele_status[0]) label_wrap(g_tele_status, COL_DIM);
+    }
     heading("Item manager");
     if (button_at(cx, cy, U(240), g_line + U(6), "Open item manager", 0)) {
         snprintf(g_url_request, sizeof g_url_request, "items");
@@ -541,11 +940,11 @@ static int notice_current(D1Invite* out) {
         g_notice_since = now;
         g_hold_y = 0;
     }
-    if (now - g_notice_since > NOTICE_MS) return 0; // shown for a minute; still in F10 > Tester
+    if (now - g_notice_since > NOTICE_MS) return 0; // shown for a minute; still in the panel's Tester tab
     *out = *last;
     return 1;
 }
-// Y (held) joins, N ignores, while a notice shows; 1 when the key was the notice's
+// Y (held) joins, N ignores (or the player's keys for them), while a notice shows; 1 when the key was the notice's
 int d1_ui_invite_key(int key, int down) {
     D1Invite inv;
     if (d1_ui_open() || !notice_current(&inv)) { g_hold_y = 0; return 0; }
@@ -565,10 +964,92 @@ void d1_ui_invite_poll(void) {
         d1_invite_accept(inv.invitation);
     }
 }
+// ---- the server maintenance notice: D1_NOTICE_FILE, which the launcher keeps current ----
+// Three lines: "v1", the start in unix seconds (0: no time), the message (at most 200 bytes).
+static pthread_mutex_t g_maint_m = PTHREAD_MUTEX_INITIALIZER;
+static char g_maint[201];
+static long long g_maint_start;
+int d1_maint_parse(const char* s, long long* start, char msg[201]) {
+    long long at;
+    int used = 0;
+    if (sscanf(s, "v1%*[\r\n]%18lld%*[\r\n]%n", &at, &used) != 1 || !used || at < 0) return 0;
+    size_t n = strcspn(s + used, "\r\n");
+    if (!n || n > 200 || strspn(s + used + n, "\r\n") != strlen(s + used + n)) return 0;
+    memcpy(msg, s + used, n);
+    msg[n] = 0;
+    *start = at;
+    return 1;
+}
+// the text beside "Server maintenance"; 0 when the notice is over (5 minutes after its start)
+int d1_maint_when(long long start, long long now, char* out, int n) {
+    long long left = start - now, m = left / 60;
+    out[0] = 0;
+    if (start <= 0) return 1;
+    if (left <= -300) return 0;
+    if (left <= 0) snprintf(out, n, "now");
+    else if (left < 60) snprintf(out, n, "in %lld s", left);
+    else if (m < 60) snprintf(out, n, "in %lld min", m);
+    else snprintf(out, n, "in %lld h %lld min", m / 60, m % 60);
+    return 1;
+}
+static void* maint_thread(void* path) {
+    for (int misses = 0;; sleep(1)) {
+        char buf[512], msg[201] = "";
+        long long start = 0;
+#ifdef _WIN32
+        FILE* f = _wfopen(path, L"rb");      // the path holds the Windows user's name
+#else
+        FILE* f = fopen(path, "rb");
+#endif
+        buf[f ? fread(buf, 1, sizeof buf - 1, f) : 0] = 0;
+        if (f) fclose(f);
+        // the launcher replaces the file by renaming: one failed read may be that moment
+        if (!d1_maint_parse(buf, &start, msg) && ++misses < 2) continue;
+        if (msg[0]) misses = 0;
+        pthread_mutex_lock(&g_maint_m);
+        memcpy(g_maint, msg, sizeof g_maint);
+        g_maint_start = start;
+        pthread_mutex_unlock(&g_maint_m);
+    }
+    return NULL;
+}
+// what to show now; 0: nothing
+static int maint_current(char msg[201], char* when, int n) {
+    static int started;
+#ifdef _WIN32
+    wchar_t* path = _wgetenv(L"D1_NOTICE_FILE");
+#else
+    char* path = getenv("D1_NOTICE_FILE");
+#endif
+    if (!path || !path[0]) return 0;
+    if (!started) {
+        pthread_t t;
+        started = 1;
+        if (!pthread_create(&t, NULL, maint_thread, path)) pthread_detach(t);
+    }
+    pthread_mutex_lock(&g_maint_m);
+    memcpy(msg, g_maint, sizeof g_maint);
+    long long start = g_maint_start;
+    pthread_mutex_unlock(&g_maint_m);
+    return msg[0] && d1_maint_when(start, (long long)time(NULL), when, n);
+}
+static int draw_maint(int w, int h, const char* msg, const char* when) {
+    fill(0, 0, w, h, COL_BG);
+    fill(0, 0, w, U(3), COL_ACC);
+    cx = U(14); cw = w - U(28); cy = U(10);
+    text(cx, cy, "Server maintenance", COL_ACC);
+    text(cx + text_w("Server maintenance") + U(10), cy, when, COL_TXT);
+    cy += g_line;
+    label_wrap(msg, COL_TXT);
+    return cy + U(8) < h ? cy + U(8) : h;
+}
 static int draw_notice(int w, const D1Invite* inv) {
     char a[96], b[96];
     snprintf(a, sizeof a, "%s invited you to their fireteam", inv->from[0] ? inv->from : "A Guardian");
-    snprintf(b, sizeof b, "Hold Y to join  -  N to ignore");
+    u16 y = g_set.keys[D1_KEY_INVITE_JOIN][0] ? g_set.keys[D1_KEY_INVITE_JOIN][0] : g_set.keys[D1_KEY_INVITE_JOIN][1];
+    u16 no = g_set.keys[D1_KEY_INVITE_IGNORE][0] ? g_set.keys[D1_KEY_INVITE_IGNORE][0] : g_set.keys[D1_KEY_INVITE_IGNORE][1];
+    int len = y ? snprintf(b, sizeof b, "Hold %s to join", d1_key_name(y)) : snprintf(b, sizeof b, "Join in the panel's Tester tab");
+    if (no) snprintf(b + len, sizeof b - (size_t)len, "  -  %s to ignore", d1_key_name(no));
     int h = 2 * g_line + U(18);
     fill(0, 0, w, h, COL_BG);
     fill(0, 0, U(3), h, COL_ACC);
@@ -650,13 +1131,48 @@ static int draw_stats(int w) {
 }
 
 #include "ui.h"
+// Whether there is anything to draw: the panel, the stats box, an invitation or the maintenance notice.
+int d1_ui_showing(void) {
+    D1Invite inv;
+    char msg[201], when[32];
+    return d1_ui_open() || g_set.stats || notice_current(&inv) || maint_current(msg, when, sizeof when);
+}
+// A tab drawn into its own strip of the panel, height pixels from the layout cursor on: what does not fit is
+// reached with the wheel, and nothing is drawn or clicked outside the strip.
+// scroll[1]: how far it could go when last drawn, so that a turn of the wheel never draws the tab past its end.
+static void scrolled(void (*tab)(void), float scroll[2], int height) {
+    u32* canvas = C;
+    int canvas_h = CH, mouse_y = my, top = cy;
+    if (height < g_line) return;
+    if (over(0, top, CW, height)) *scroll -= g_wheel * (g_line + U(8)) * 2;
+    if (*scroll > scroll[1]) *scroll = scroll[1];
+    if (*scroll < 0) *scroll = 0;
+    my = my >= top && my < top + height ? my - top : -10000;
+    C += (size_t)top * CW;
+    CH = height;
+    cy = -(int)*scroll;
+    tab();
+    int content = cy + (int)*scroll, most = content > height ? content - height : 0;
+    if (most) {
+        int bh = height * height / content, at = (int)*scroll > most ? most : (int)*scroll;  // more than most: a row has just gone
+        fill(cx + cw + U(10), 0, U(4), height, COL_W);
+        fill(cx + cw + U(10), (int)((float)at / most * (height - bh)), U(4), bh, COL_DIM);
+    }
+    scroll[1] = (float)most;
+    C = canvas;
+    CH = canvas_h;
+    my = mouse_y;
+}
+
 // Draws what is showing into buf (at most cap bytes), in the window's pixel format; returns the
 // number of rectangles to copy to the window image.
 int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, int max) {
     int open = d1_ui_open();
     D1Invite inv;
     int notice = !open && notice_current(&inv);
-    if ((!open && !g_set.stats && !notice) || win_w < 320 || win_h < 240 || max < 3) return 0;
+    char mmsg[201], mwhen[32];
+    int maint = maint_current(mmsg, mwhen, sizeof mwhen);
+    if ((!open && !g_set.stats && !notice && !maint) || win_w < 320 || win_h < 240 || max < 4) return 0;
     S = win_h / 1080.0f;
     if (S < 0.7f) S = 0.7f;
     font_bake((int)(19 * S + 0.5f));
@@ -683,6 +1199,21 @@ int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, in
             off += ((u64)nw * h * 4 + 255) & ~255ull;
         }
     }
+    if (maint && !open) {
+        int mw = U(520), mh = 7 * g_line + U(18);
+        if (mw > win_w - 20) mw = win_w - 20;
+        if (off + (u64)mw * mh * 4 <= cap) {
+            C = (u32*)(buf + off); CW = mw; CH = mh;
+            memset(C, 0, (size_t)mw * mh * 4);
+            int h = draw_maint(mw, mh, mmsg, mwhen);
+            int x = (win_w - mw) / 2, y = U(16);
+            for (int i = 0; i < nr; i++)      // below the invitation or the stats box in a small window
+                if (x < out[i].x + out[i].w && out[i].x < x + mw && y < out[i].y + out[i].h) y = out[i].y + out[i].h + U(8);
+            if (y + h > win_h) h = win_h - y;
+            if (h > 0) out[nr++] = (UiRect){x, y, mw, h, off};
+            off += ((u64)mw * h * 4 + 255) & ~255ull;
+        }
+    }
     if (!open) return nr;
     int pw = U(720), ph = U(640);
     if (pw > win_w - 20) pw = win_w - 20;
@@ -706,28 +1237,26 @@ int d1_ui_draw(u8* buf, u64 cap, int win_w, int win_h, int bgra, UiRect* out, in
     text(U(18), U(12), "d1native", COL_TXT);
     text(U(18) + text_w("d1native") + U(12), U(12), "settings", COL_DIM);
     // tabs
-    static const char* const tabs[] = {"Video", "Mouse", "Audio", "Controls", "Overlay", "Tester"};
-    int ty = g_line + U(28), tw = (pw - U(36) - U(6) * 5) / 6;
-    for (int i = 0; i < 6; i++)
-        if (button_at(U(18) + i * (tw + U(6)), ty, tw, g_line + U(8), tabs[i], g_tab == i)) { g_tab = i; g_wait_bind = -1; }
+    static const char* const tabs[] = {"Video", "Mouse", "Audio", "Controls", "Overlay", "Mods", "Tester"};
+    int ty = g_line + U(28), tw = (pw - U(36) - U(6) * 6) / 7;
+    for (int i = 0; i < 7; i++)
+        if (button_at(U(18) + i * (tw + U(6)), ty, tw, g_line + U(8), tabs[i], g_tab == i)) {
+            g_tab = i;
+            g_wait_bind = g_wait_mod = g_type_mod = -1;
+        }
     cx = U(24); cw = pw - U(48); cy = ty + g_line + U(20);
-    switch (g_tab) {
-    case 0: tab_video(); break;
-    case 1: tab_mouse(); break;
-    case 2: tab_audio(); break;
-    case 3: tab_controls(ph); break;
-    case 4: tab_overlay(); break;
-    default: tab_tester(); break;
-    }
+    int by = ph - g_line - U(24), bh = g_line + U(8);  // the bottom row
+    static void (*const draw[])(void) = {tab_video, tab_mouse, tab_audio, NULL, tab_overlay, tab_mods, tab_tester};
+    static float scroll[7][2];
+    if (draw[g_tab]) scrolled(draw[g_tab], scroll[g_tab], by - U(16) - cy);
+    else tab_controls(ph);  // scrolls its list under its own fixed rows
     g_wheel = 0;
-    // bottom row
-    int by = ph - g_line - U(24), bh = g_line + U(8);
     fill(0, by - U(12), pw, 1, COL_LINE);
     if (button_at(U(18), by, U(170), bh, g_exit_armed ? "Click to confirm" : "Exit game", g_exit_armed)) {
         if (g_exit_armed) g_exit_request = 1;  // the main thread exits
         g_exit_armed = 1;
     }
-    if (button_at(pw - U(18) - U(150), by, U(150), bh, "Close (F10)", 0)) close_panel();
+    if (button_at(pw - U(18) - U(150), by, U(150), bh, with_key("Close", D1_KEY_PANEL), 0)) close_panel();
     text(U(200), by + (bh - g_px) / 2 - U(2), "Changes apply and save at once.", COL_DIM);
     frame_rect(0, 0, pw, ph, 1, COL_LINE);
     PX = saved_px; PY = saved_py;

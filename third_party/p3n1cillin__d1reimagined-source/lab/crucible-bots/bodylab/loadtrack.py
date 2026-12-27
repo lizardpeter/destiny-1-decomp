@@ -1,47 +1,34 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Load times: time every load state and show what the PC is doing during it. Read-only.
 Follows the emulator log and stamps each "Entering state '...'" line as it appears (the log has no clock), and once a
-second records the emulator's CPU time and disk reads (Win32 GetProcessTimes / GetProcessIoCounters on shadPS4) and
+second records the emulator's CPU time and disk reads (guest.usage) and
 the fork's 'D1 threads' report. At the end: seconds spent in each state, and for each state the CPU (cores busy),
 disk read MB/s, package opens and the busiest emulator threads. Run it BEFORE launching a load:
     loadtrack.py [secs=600] [tag=WORD] [until=activity:in_world]
 Writes loadtrack.txt (summary) and loadtrack-<time>.json (per-second series)."""
-import ctypes, ctypes.wintypes as wt, json, os, re, subprocess, sys, time
+import json, os, re, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); MOD = os.path.dirname(HERE)
 APP = os.path.normpath(os.path.join(MOD, json.load(open(os.path.join(MOD, 'mod.json')))['d1reimagined_app']))
-SHADLOG = os.environ.get('D1_SHAD_LOG') or os.path.join(APP, 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt')   # the emulator log
+sys.path.insert(0, HERE)
+import guest  # noqa: E402
+SHADLOG = guest.log_path(guest.find(), os.path.join(APP, 'bin', 'shadPS4', 'user', 'log', 'shad_log.txt'))   # the emulator log
 O = dict(a.split('=', 1) for a in sys.argv[1:] if '=' in a)
 SECS, TAG, UNTIL = float(O.get('secs', 600)), O.get('tag', ''), O.get('until', 'activity:in_world')
 OUT = open(os.path.join(HERE, 'loadtrack.txt'), 'a')
 def say(m):
     line = f'{time.strftime("%H:%M:%S")} {m}'; print(line, flush=True); OUT.write(line + '\n'); OUT.flush()
-k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-class IO(ctypes.Structure):
-    _fields_ = [(n, ctypes.c_ulonglong) for n in ('ReadOps', 'WriteOps', 'OtherOps', 'ReadBytes', 'WriteBytes', 'OtherBytes')]
-def emu_pid():
-    r = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq shadPS4.exe', '/FO', 'CSV', '/NH'], capture_output=True, text=True)
-    m = re.search(r'"shadPS4\.exe","(\d+)"', r.stdout)
-    return int(m.group(1)) if m else None
-def sample(h):
-    io = IO(); c, e, k, u = wt.FILETIME(), wt.FILETIME(), wt.FILETIME(), wt.FILETIME()
-    if not k32.GetProcessIoCounters(h, ctypes.byref(io)) or not k32.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(k), ctypes.byref(u)):
-        return None
-    ft = lambda f: ((f.dwHighDateTime << 32) | f.dwLowDateTime) / 1e7
-    return io.ReadBytes, ft(k) + ft(u)
 pos = os.path.getsize(SHADLOG) if os.path.exists(SHADLOG) else 0
 head0 = None
-t0 = time.time(); states = [(0.0, 'start')]; series = []; h = None; pid = None; last = None
+t0 = time.time(); states = [(0.0, 'start')]; series = []; pid = None; last = None
 say(f'loadtrack {TAG}: watching for up to {SECS:.0f} s, until {UNTIL}')
 while time.time() - t0 < SECS:
     now = time.time() - t0
-    if h is not None:
-        code = wt.DWORD()
-        if not k32.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != 259:   # 259 = STILL_ACTIVE
-            say(f'emulator {pid} exited at +{now:.1f} s'); k32.CloseHandle(h); h = None; last = None
-    if h is None:
-        pid = emu_pid()
-        if pid:
-            h = k32.OpenProcess(0x1000 | 0x0400, False, pid)   # QUERY_LIMITED_INFORMATION | QUERY_INFORMATION
+    if pid is not None and guest.usage(pid) is None:
+        say(f'emulator {pid} exited at +{now:.1f} s'); pid = last = None
+    if pid is None:
+        game = guest.find()
+        if game:
+            pid = game.pid
             say(f'emulator pid {pid} at +{now:.1f} s')
     try:
         n = os.path.getsize(SHADLOG)
@@ -63,7 +50,7 @@ while time.time() - t0 < SECS:
             rec['pkg'] += 1
         if 'D1 threads' in l:
             rec['threads'] = re.findall(r'([A-Za-z:#/ 0-9]+?)/\d+ (\d+)%', l)[:5]
-    s = sample(h) if h else None
+    s = guest.usage(pid) if pid else None
     if s and last:
         rec['read_mbs'] = round((s[0] - last[0]) / 1e6, 1); rec['cores'] = round(s[1] - last[1], 2)
     last = s or last

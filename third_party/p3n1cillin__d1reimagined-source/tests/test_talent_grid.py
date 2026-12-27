@@ -2,6 +2,8 @@ import importlib.util
 import os
 from pathlib import Path
 import struct
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -95,6 +97,23 @@ class TalentGridTests(unittest.TestCase):
             jump = tg.abilities(1, [0, 2])["slots"]
             self.assertEqual(jump[1], empty[1])
             self.assertEqual(jump[3], {"slot": 3, "row": 7, "options": ["0x00001003"]})
+
+    def test_a_table_cached_from_the_wrong_folder_is_read_again(self):
+        good = struct.pack("<QQQQ", 0, 2, 0, 0) + bytes(2 * 0x18)
+        junk = struct.pack("<QQQ", 356, 2166136261, 1) + bytes(332)
+
+        def oracle(command, **_):
+            Path(command[-1]).write_bytes(good)
+            return subprocess.CompletedProcess(command, 0, "", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            cached = Path(tmp) / "content-cache" / f"{self.tg.GRID_TABLE:08x}.bin"
+            cached.parent.mkdir()
+            cached.write_bytes(junk)
+            with patch.object(self.tg.d1paths, "staging", lambda: Path(tmp)), patch.object(self.tg.subprocess, "run", oracle), \
+                    patch.dict(os.environ, {"D1_ORACLE": "oracle"}):
+                self.assertEqual(self.tg.entry(self.tg.GRID_TABLE), good)
+                cached.write_bytes(good[:-1] + b"\x01")  # a whole one stays
+                self.assertEqual(self.tg.entry(self.tg.GRID_TABLE)[-1], 1)
 
     @unittest.skipUnless(
         os.environ.get("D1_EBOOT") and Path(os.environ["D1_EBOOT"]).is_file(),

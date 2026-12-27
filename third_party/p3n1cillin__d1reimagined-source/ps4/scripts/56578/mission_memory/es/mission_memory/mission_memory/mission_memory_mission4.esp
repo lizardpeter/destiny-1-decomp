@@ -16,6 +16,7 @@ mission_memory_objective pobj_combatbreach
 mission_memory_objective pobj_stashbreach
 object o_fallen_stash
 encounter_handle bundle_d04b35d2
+encounter_handle bundle_3d46de1e
 trigger_volume tv_breach_treasure
 player_trigger pt_breach_treasure bind(tv_breach_treasure)
 
@@ -31,5 +32,6 @@ script main():
     pobj_stashbreach.announce()
     o_fallen_stash.create()
     pt_breach_treasure.reset()
-    sleep_until(pt_breach_treasure.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(pt_breach_treasure.is_triggered() or bundle_3d46de1e.entered())
     pobj_stashbreach.finish()

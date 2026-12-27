@@ -10,7 +10,8 @@
 # forward squads A, B and C (the grouping is ours); the objective is done once the phase's
 # strength trigger (strength_trigger, bound to the phase's location strength: inferred from the
 # names) has fired. The phase's boss-room and exit triggers (with their volumes) are declared;
-# what they gate is not observed.
+# what they gate is not observed. The locks of the first and second doors (the strength bundle)
+# are created at 0.1 as the objective goes active (capture, both runs).
 
 location strength
 player_trigger strength_trigger
@@ -19,7 +20,14 @@ player_trigger boss_room_trigger bind(boss_room_volume)
 trigger_volume exit_volume
 player_trigger exit_trigger bind(exit_volume)
 mission_deja_objective escape_objective
+device strength_door_a_device
+device strength_door_b_device
+device strength_door_c_device
+device strength_door_d_device
+device strength_door_e_device
 encounter_handle bundle_72133705
+encounter_handle bundle_63e75cfa
+encounter_handle bundle_f3b33635
 
 script init(): pass
 
@@ -30,7 +38,14 @@ def user_import():
 
 script main():
     escape_objective.announce()
+    strength_door_a_device.set_device_position(1)
+    strength_door_b_device.set_device_position(1)
+    strength_door_c_device.set_device_position(1)
+    strength_door_d_device.set_device_position(1)
+    strength_door_e_device.set_device_position(1)
+    bundle_63e75cfa.lock_doors()
     bundle_72133705.begin_escape()
     strength_trigger.reset()
-    sleep_until(strength_trigger.is_triggered())
+    # or a later area: its bundle is active only for a client in it, so a spot on the way that was passed by holds nothing (ours)
+    sleep_until(strength_trigger.is_triggered() or bundle_f3b33635.entered())
     escape_objective.finish()

@@ -3,12 +3,71 @@
 #
 # es\raid_epiphany\raid_epiphany_ogre_pool.esu
 #
-# One of Golgoroth's light pools: the poison pool and the sack that makes it
-# (rows boss_pool.* and hardmode_pool[n].*). Our name for it.
+# One of the sacks above Golgoroth and the pool it lets down (rows boss_pool.* and
+# hardmode_pool[n].*). A sack swells: the timer over it runs for one of its two seconds and
+# stands. Shot, it is gone, and its pool lies there for some twenty seconds; what the pool
+# does to whoever stands in it is the object's own. A sack nobody shot swells up to the end
+# and goes. The seconds are those of one run of the original. Our name for the class.
 
 object o_ultra_ogre_poison
 object o_poison_sack
+objective_timer _swell bind(o_poison_sack)
+bool _hangs = false
+bool _shot = false
+bool _pours = false
 
-def raise():
+# pours: shot, it lets its pool down. (The first sack, which wakes him, did not.)
+def hang(pours):
+    _pours = pours
+    sc_go.kill()
+    sc_hang.restart()
+
+def hangs():
+    return _hangs
+
+def is_shot():
+    return _shot
+
+# As if shot.
+def burst():
+    if _hangs:
+        sc_hang.kill()
+        o_poison_sack.delete_object()
+        _hangs = false
+        _shot = true
+        sc_pool.restart()
+
+# What hangs swells up and goes. A pool that lies there already stays its time.
+def go():
+    if _hangs:
+        sc_hang.kill()
+        sc_go.restart()
+
+script sc_hang():
+    _shot = false
     o_poison_sack.create()
+    _swell.activate(2)
+    _swell.start()
+    _hangs = true
+    sleep(1)
+    _swell.stop()
+    sleep_until(not o_poison_sack.is_alive(), 0.1)
+    _hangs = false
+    _shot = true
+    o_poison_sack.delete_object()
+    if _pours:
+        sc_pool.restart()
+
+script sc_go():
+    _swell.start()
+    sleep(3.3)
+    o_poison_sack.delete_object()
+    _hangs = false
+
+script sc_pool():
+    o_ultra_ogre_poison.snap_device_position(1)
     o_ultra_ogre_poison.create()
+    sleep(20)
+    o_ultra_ogre_poison.set_device_position(0)
+    sleep(3)
+    o_ultra_ogre_poison.delete_object()

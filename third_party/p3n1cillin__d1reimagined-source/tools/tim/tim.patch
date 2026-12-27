@@ -1,0 +1,730 @@
+diff --git a/config/feature-flags.ts b/config/feature-flags.ts
+index ac7bed2..5b2cd0f 100644
+--- a/config/feature-flags.ts
++++ b/config/feature-flags.ts
+@@ -19,7 +19,7 @@ export function makeFeatureFlags(env: {
+     debugSW: !env.release,
+     // Send exception reports to Sentry.io on beta/prod only
+-    sentry: !env.dev && !env.pr,
++    sentry: false,
+     // Community-curated wish lists
+-    wishLists: true,
++    wishLists: false,
+     // Show a banner for supporting a charitable cause
+     issueBanner: false,
+@@ -31,9 +31,9 @@ export function makeFeatureFlags(env: {
+     itemFeed: true,
+     // Clarity perk descriptions
+-    clarityDescriptions: true,
++    clarityDescriptions: false,
+     // Elgato Stream Deck integration
+-    elgatoStreamDeck: true,
++    elgatoStreamDeck: false,
+     // Warn when DIM Sync is off and you save some DIM-specific data
+-    warnNoSync: true,
++    warnNoSync: false,
+     // Expose the "Automatically add stat mods" Loadout Optimizer toggle
+     loAutoStatMods: true,
+@@ -55,5 +55,5 @@ export function makeFeatureFlags(env: {
+     editInGameLoadoutIdentifiers: false,
+     // Whether to sync DIM API data instead of loading everything
+-    dimApiSync: true,
++    dimApiSync: false,
+   };
+ }
+diff --git a/src/Index.tsx b/src/Index.tsx
+index d9de038..fdec455 100644
+--- a/src/Index.tsx
++++ b/src/Index.tsx
+@@ -22,7 +22,5 @@ import { StorageBroken, storageTest } from './StorageTest';
+ import Root from './app/Root';
+ import setupRateLimiter from './app/bungie-api/rate-limit-config';
+-import { initGoogleAnalytics } from './app/google';
+ import { createLanguageObserver, initi18n } from './app/i18n';
+-import registerServiceWorker from './app/register-service-worker';
+ import { safariTouchFix } from './app/safari-touch-fix';
+ import { createWishlistObserver } from './app/wishlists/observers';
+@@ -33,10 +31,6 @@ infoLog(
+ );
+ 
+-initGoogleAnalytics();
+ safariTouchFix();
+ 
+-if ($DIM_FLAVOR !== 'dev') {
+-  registerServiceWorker();
+-}
+ 
+ setupRateLimiter();
+diff --git a/src/app/App.tsx b/src/app/App.tsx
+index 22b02ee..2e83edc 100644
+--- a/src/app/App.tsx
++++ b/src/app/App.tsx
+@@ -146,4 +146,15 @@ export default function App() {
+         <AutoRefresh />
+         <HotkeysCheatSheet />
++        <footer style={{ textAlign: 'center', fontSize: 12, opacity: 0.7, padding: 8 }}>
++          TIM, the Tiger Item Manager. Unofficial, based on{' '}
++          <a href="https://github.com/DestinyItemManager/DIM" target="_blank" rel="noreferrer">
++            Destiny Item Manager (DIM)
++          </a>{' '}
++          (
++          <a href="/tim/LICENSE.txt" target="_blank" rel="noreferrer">
++            MIT licence
++          </a>
++          ). <a href="/">Back to the item manager</a>
++        </footer>
+       </ClickOutsideRoot>
+     </div>
+diff --git a/src/app/accounts/platforms.ts b/src/app/accounts/platforms.ts
+index 445690b..ad1ba28 100644
+--- a/src/app/accounts/platforms.ts
++++ b/src/app/accounts/platforms.ts
+@@ -25,28 +25,17 @@ const loadAccountsFromIndexedDBAction: ThunkResult = dedupePromise(async (dispat
+  * Load data about available accounts.
+  */
+-export const getPlatforms: ThunkResult = dedupePromise(async (dispatch, getState) => {
+-  let realAccountsPromise: Promise<readonly DestinyAccount[]> | null = null;
+-  if (!getState().accounts.loaded) {
+-    // Kick off a load from bungie.net in the background
+-    realAccountsPromise = dispatch(loadAccountsFromBungieNet());
+-  }
+-
+-  if (!getState().accounts.loadedFromIDB) {
+-    try {
+-      await dispatch(loadAccountsFromIndexedDBAction);
+-    } catch (e) {
+-      errorLog('accounts', 'Unable to load accounts from IDB', e);
+-    }
+-  }
+-
+-  if (!accountsLoadedSelector(getState()) && realAccountsPromise) {
+-    // Fall back to Bungie.net
+-    try {
+-      await realAccountsPromise;
+-    } catch (e) {
+-      dispatch(actions.error(convertToError(e)));
+-      errorLog('accounts', 'Unable to load accounts from Bungie.net', e);
+-    }
+-  }
++// Item manager: no sign-in. The one account is the Guardian this page belongs to.
++export const getPlatforms: ThunkResult = dedupePromise(async (dispatch) => {
++  const account: DestinyAccount = {
++    displayName: 'Guardian',
++    originalPlatformType: 2,
++    membershipId: '1',
++    platformLabel: 'PlayStation',
++    destinyVersion: 1,
++    platforms: [2],
++    lastPlayed: new Date(0),
++  };
++  dispatch(actions.accountsLoaded([account]));
++  dispatch(actions.setCurrentAccount(account));
+ });
+ 
+@@ -107,5 +96,5 @@ function loadPlatforms(membershipId: string): ThunkResult<readonly DestinyAccoun
+ 
+ export function logOut(): ThunkResult {
+-  return async (dispatch) => {
++  return async () => {
+     removeToken();
+     deleteDimApiToken();
+@@ -114,5 +103,5 @@ export function logOut(): ThunkResult {
+     del('accounts'); // remove saved accounts from IDB
+ 
+-    dispatch(actions.loggedOut());
++    window.location.assign('/'); // item manager: there is nothing to sign out of
+   };
+ }
+diff --git a/src/app/accounts/reducer.ts b/src/app/accounts/reducer.ts
+index 79cbc02..55004ea 100644
+--- a/src/app/accounts/reducer.ts
++++ b/src/app/accounts/reducer.ts
+@@ -53,5 +53,5 @@ const initialState: AccountsState = {
+   loaded: false,
+   loadedFromIDB: false,
+-  needsLogin: !hasValidAuthTokens(),
++  needsLogin: false,
+   needsDeveloper:
+     !DIM_API_KEY ||
+diff --git a/src/app/armory/Links.tsx b/src/app/armory/Links.tsx
+index e166821..e6f68a3 100644
+--- a/src/app/armory/Links.tsx
++++ b/src/app/armory/Links.tsx
+@@ -22,5 +22,5 @@ export default function Links({ item }: { item: DimItem }) {
+   const links = compact([
+     {
+-      name: 'DIM',
++      name: 'TIM',
+       icon: logo,
+       link: `/armory/${item.hash}?perks=${buildSocketParam(item)}`,
+diff --git a/src/app/bungie-api/bungie-api-utils.ts b/src/app/bungie-api/bungie-api-utils.ts
+index e564201..d922db6 100644
+--- a/src/app/bungie-api/bungie-api-utils.ts
++++ b/src/app/bungie-api/bungie-api-utils.ts
+@@ -6,5 +6,5 @@ export function bungieApiUpdate(path: string, data?: Record<string, any>): HttpC
+   return {
+     method: 'POST',
+-    url: `https://www.bungie.net${path}`,
++    url: path,
+     body: data,
+   };
+@@ -14,5 +14,5 @@ export function bungieApiQuery(path: string, params?: HttpQueryParams): HttpClie
+   return {
+     method: 'GET',
+-    url: `https://www.bungie.net${path}`,
++    url: path,
+     params,
+   };
+diff --git a/src/app/bungie-api/bungie-core-api.ts b/src/app/bungie-api/bungie-core-api.ts
+index 70bc0e2..1e2f2ca 100644
+--- a/src/app/bungie-api/bungie-core-api.ts
++++ b/src/app/bungie-api/bungie-core-api.ts
+@@ -5,5 +5,4 @@ import {
+   GlobalAlert,
+ } from 'bungie-api-ts/core';
+-import { unauthenticatedHttpClient } from './bungie-service-helper';
+ 
+ /**
+@@ -11,5 +10,5 @@ import { unauthenticatedHttpClient } from './bungie-service-helper';
+  */
+ export async function getGlobalAlerts(): Promise<GlobalAlert[]> {
+-  const response = await getGlobalAlertsApi(unauthenticatedHttpClient, {});
++  const response = { Response: [] as never[] };
+   return response.Response;
+ }
+@@ -19,5 +18,5 @@ export async function getGlobalAlerts(): Promise<GlobalAlert[]> {
+  */
+ export async function getBungieNetSettings(): Promise<CoreSettingsConfiguration> {
+-  const response = await getCommonSettings(unauthenticatedHttpClient);
++  const response = { Response: undefined as never };
+   return response.Response;
+ }
+diff --git a/src/app/bungie-api/bungie-service-helper.ts b/src/app/bungie-api/bungie-service-helper.ts
+index 1c01a60..23459ae 100644
+--- a/src/app/bungie-api/bungie-service-helper.ts
++++ b/src/app/bungie-api/bungie-service-helper.ts
+@@ -7,5 +7,5 @@ import { HttpClient, HttpClientConfig } from 'bungie-api-ts/http';
+ import { throttle } from 'es-toolkit';
+ import { DimItem } from '../inventory/item-types';
+-import { FatalTokenError, fetchWithBungieOAuth } from './authenticated-fetch';
++import { FatalTokenError } from './authenticated-fetch';
+ import { API_KEY } from './bungie-api-utils';
+ import {
+@@ -53,5 +53,5 @@ export const authenticatedHttpClient = dimErrorHandledHttpClient(
+     createHttpClient(
+       rateLimitedFetch(
+-        createFetchWithNonStoppingTimeout(fetchWithBungieOAuth, TIMEOUT, notifyTimeout),
++        createFetchWithNonStoppingTimeout(fetch, TIMEOUT, notifyTimeout),
+       ),
+       API_KEY,
+diff --git a/src/app/dim-api/actions.ts b/src/app/dim-api/actions.ts
+index 28e0782..420e806 100644
+--- a/src/app/dim-api/actions.ts
++++ b/src/app/dim-api/actions.ts
+@@ -133,5 +133,5 @@ function loadGlobalSettings(): ThunkResult {
+   return async (dispatch, getState) => {
+     // TODO: better to use a state machine (UNLOADED => LOADING => LOADED)
+-    if (!getState().dimApi.globalSettingsLoaded) {
++    if (!getState().dimApi.globalSettingsLoaded && $featureFlags.dimApiSync) {
+       try {
+         const globalSettings = await getGlobalSettings();
+diff --git a/src/app/dim-ui/BungieImage.tsx b/src/app/dim-ui/BungieImage.tsx
+index c5f9baf..c880d95 100644
+--- a/src/app/dim-ui/BungieImage.tsx
++++ b/src/app/dim-ui/BungieImage.tsx
+@@ -70,4 +70,5 @@ export function bungieNetPath(src: BungieImagePath): string {
+     return src.substr(1);
+   }
+-  return `https://www.bungie.net${src}`;
++  // Item manager: game icons come from its own /icon/ route; bundled files stay as they are.
++  return src.startsWith('/common/') || src.startsWith('/img/') ? `/icon/${src.split('/').pop()}` : src;
+ }
+diff --git a/src/app/dim-ui/destiny-symbols/SymbolsPicker.tsx b/src/app/dim-ui/destiny-symbols/SymbolsPicker.tsx
+index c45c707..af1374b 100644
+--- a/src/app/dim-ui/destiny-symbols/SymbolsPicker.tsx
++++ b/src/app/dim-ui/destiny-symbols/SymbolsPicker.tsx
+@@ -36,5 +36,6 @@ export function WithSymbolsPicker<T extends HTMLTextAreaElement | HTMLInputEleme
+         {children}
+         <div className={styles.buttonDiv}>
+-          <SymbolsPickerButton input={input} setValue={setValue} />
++          {/* no picker: its signs are in a font this page is built without */}
++          {false && <SymbolsPickerButton input={input} setValue={setValue} />}
+         </div>
+       </>
+diff --git a/src/app/inventory/store/d1-store-factory.ts b/src/app/inventory/store/d1-store-factory.ts
+index b2f7400..bcbb7d9 100644
+--- a/src/app/inventory/store/d1-store-factory.ts
++++ b/src/app/inventory/store/d1-store-factory.ts
+@@ -6,4 +6,5 @@ import {
+   D1VaultInventory,
+ } from 'app/destiny1/d1-manifest-types';
++import { bungieNetPath } from 'app/dim-ui/BungieImage';
+ import { t } from 'app/i18next-t';
+ import { infoLog } from 'app/utils/log';
+@@ -85,8 +86,8 @@ function makeCharacter(
+       className,
+     }),
+-    icon: `https://www.bungie.net/${character.emblemPath}`,
++    icon: bungieNetPath(character.emblemPath),
+     current: mostRecentLastPlayed.getTime() === lastPlayed.getTime(),
+     lastPlayed,
+-    background: `https://www.bungie.net/${character.backgroundPath}`,
++    background: bungieNetPath(character.backgroundPath),
+     level: character.characterLevel,
+     powerLevel: character.characterBase.powerLevel,
+diff --git a/src/app/settings/SettingsPage.tsx b/src/app/settings/SettingsPage.tsx
+index 0c8f8bf..4b81147 100644
+--- a/src/app/settings/SettingsPage.tsx
++++ b/src/app/settings/SettingsPage.tsx
+@@ -52,6 +52,6 @@ export const horizontalClass = styles.horizontal;
+ const themeOptions = mapToOptions({
+   default: 'Default (Beyond Light)',
+-  classic: 'DIM Classic',
+-  dimdark: 'DIM Dark Mode',
++  classic: 'TIM Classic',
++  dimdark: 'TIM Dark Mode',
+   europa: 'Europa',
+   neomuna: 'Neomuna',
+diff --git a/src/app/shell/About.tsx b/src/app/shell/About.tsx
+index a048ea0..73a4c9c 100644
+--- a/src/app/shell/About.tsx
++++ b/src/app/shell/About.tsx
+@@ -1,226 +1,35 @@
+-import { getToken } from 'app/bungie-api/oauth-tokens';
+-import { clarityDiscordLinkDirect, clarityLinkDirect } from 'app/clarity/about';
+ import StaticPage from 'app/dim-ui/StaticPage';
+-import TranslatedText from 'app/dim-ui/TranslatedText';
+ import { t } from 'app/i18next-t';
+-import { isAppStoreVersion } from 'app/utils/browsers';
+ import { usePageTitle } from 'app/utils/hooks';
+-import { systemInfo } from 'app/utils/system-info';
+ import logo from 'images/dimlogo.svg';
+-import { useEffect } from 'react';
+-import { Link } from 'react-router';
+ import ExternalLink from '../dim-ui/ExternalLink';
+ import * as styles from './About.m.scss';
+-import { AppIcon, faDiscord, faGithub, faTshirt, heartIcon, helpIcon } from './icons';
+-import { discordLink, userGuideLink } from './links';
+-
+-const githubLinkDirect = 'https://github.com/DestinyItemManager/DIM/';
+-const crowdinLinkDirect =
+-  'https://crowdin.com/project/destiny-item-manager/invite?h=117dfaeab15a7795e24259903e677f8a2807461';
+-const bungieLinkDirect = 'https://www.bungie.net';
+-const openCollectiveLinkDirect = 'https://opencollective.com/dim';
+-const storeLinkDirect = 'https://www.designbyhumans.com/shop/DestinyItemManager/';
+-
+-const githubLink = <ExternalLink href={githubLinkDirect}>GitHub</ExternalLink>;
+-const crowdinLink = <ExternalLink href={crowdinLinkDirect}>Crowdin</ExternalLink>;
+-const bungieLink = <ExternalLink href={bungieLinkDirect}>Bungie.net</ExternalLink>;
+-const openCollectiveLink = (
+-  <ExternalLink href={openCollectiveLinkDirect}>OpenCollective</ExternalLink>
+-);
+-const storeLink = <ExternalLink href={storeLinkDirect}>DesignByHumans</ExternalLink>;
+-const clarityLink = <ExternalLink href={clarityLinkDirect}>Clarity</ExternalLink>;
+-const clarityDiscordLink = (
+-  <ExternalLink href={clarityDiscordLinkDirect}>Clarity Discord Server</ExternalLink>
+-);
+ 
+ export default function About() {
+   usePageTitle(t('Header.About'));
+-  // The App Store version can't show donation links I guess?
+-  const iOSApp = isAppStoreVersion();
+-
+-  useEffect(() => {
+-    if (iOSApp) {
+-      return;
+-    }
+-    const script = document.createElement('script');
+-
+-    script.src =
+-      'https://opencollective.com/dim/banner.js?style={"a":{"display":"none"}, "h2":{"color":"white"}}';
+-    script.async = true;
+-
+-    document.getElementById('opencollective')!.appendChild(script);
+-
+-    return () => {
+-      delete window.OC;
+-    };
+-  }, [iOSApp]);
+-
+-  const token = getToken();
+   return (
+     <StaticPage className={styles.about}>
+       <div className={styles.header}>
+-        <img src={logo} className={styles.logo} alt="DIM Logo" height="48" width="48" />
+-        <h1>
+-          <span>{t('Views.About.Header')}</span>
+-        </h1>
+-        <Link to="/whats-new">
+-          <span>
+-            {t('Views.About.Version', {
+-              version: $DIM_VERSION,
+-              flavor: $DIM_FLAVOR,
+-              date: new Date($DIM_BUILD_DATE).toLocaleString(),
+-            })}
+-          </span>
+-        </Link>
+-        <br />
+-        <span>{systemInfo}</span> <Link to="/debug">Debug</Link>
+-      </div>
+-      <p>{t('Views.About.HowItsMade')}</p>
+-      {$DIM_FLAVOR === 'release' && <p>{t(`Views.About.Schedule.release`)}</p>}
+-      {$DIM_FLAVOR === 'beta' && <p>{t(`Views.About.Schedule.beta`)}</p>}
+-      {$DIM_FLAVOR === 'pr' && (
+-        <p>
+-          <a href={`https://github.com/DestinyItemManager/DIM/pull${$PUBLIC_PATH}`}>
+-            Pull Request #{$PUBLIC_PATH.replaceAll('/', '')}
+-          </a>
+-        </p>
+-      )}
+-      <ul>
+-        <li>{t('Views.About.BungieCopyright')}</li>
+-        <li>
+-          <Link to="/privacy">DIM Privacy Policy</Link>
+-        </li>
+-        {token && (
+-          <li>
+-            <ExternalLink
+-              href={`https://www.bungie.net/en/Profile/ApplicationHistory/254/${token.bungieMembershipId}`}
+-            >
+-              {t('Views.About.APIHistory')}
+-            </ExternalLink>
+-          </li>
+-        )}
+-        <li>
+-          <TranslatedText
+-            text={t('Views.About.CommunityInsight')}
+-            values={{ clarityLink, clarityDiscordLink }}
+-          />
+-        </li>
+-      </ul>
+-      <div className={styles.social}>
+-        {!iOSApp && (
+-          <div>
+-            <h2>
+-              <ExternalLink href={openCollectiveLinkDirect}>
+-                <AppIcon icon={heartIcon} />
+-                {t('Views.Support.Support')}
+-              </ExternalLink>
+-            </h2>
+-            <div>
+-              <TranslatedText
+-                text={t('Views.Support.OpenCollective')}
+-                values={{ link: openCollectiveLink }}
+-              />
+-            </div>
+-          </div>
+-        )}
+-        <div>
+-          <h2>
+-            <ExternalLink href={userGuideLink}>
+-              <AppIcon icon={helpIcon} />
+-              {t('Views.About.Wiki')}
+-            </ExternalLink>
+-          </h2>
+-          {t('Views.About.WikiHelp')} <br />
+-        </div>
+-        {!iOSApp && (
+-          <div>
+-            <h2>
+-              <ExternalLink href={storeLinkDirect}>
+-                <AppIcon icon={faTshirt} />
+-                {t('Header.Shop')}
+-              </ExternalLink>
+-            </h2>
+-            <div>
+-              <TranslatedText text={t('Views.Support.Store')} values={{ link: storeLink }} />
+-            </div>
+-          </div>
+-        )}
+-        <div>
+-          <h2>
+-            <ExternalLink href={discordLink}>
+-              <AppIcon icon={faDiscord} />
+-              {t('Views.About.Discord')}
+-            </ExternalLink>
+-          </h2>
+-          {t('Views.About.DiscordHelp')}
+-        </div>
+-        <div>
+-          <h2>
+-            <ExternalLink href={githubLinkDirect}>
+-              <AppIcon icon={faGithub} />
+-              {t('Views.About.GitHub')}
+-            </ExternalLink>
+-          </h2>
+-          <div>
+-            <TranslatedText text={t('Views.About.GitHubHelp')} values={{ link: githubLink }} />
+-          </div>
+-        </div>
+-        <div>
+-          <h2>
+-            <ExternalLink href={crowdinLinkDirect}>{t('Views.About.Translation')}</ExternalLink>
+-          </h2>
+-          <div>
+-            <TranslatedText
+-              text={t('Views.About.TranslationText')}
+-              values={{ link: crowdinLink }}
+-            />
+-          </div>
+-        </div>
++        <img src={logo} className={styles.logo} alt="" height="48" width="48" />
++        <h1>TIM, the Tiger Item Manager</h1>
+       </div>
+-
+-      <h2>{t('Views.About.FAQ')}</h2>
+-      <dl>
+-        <dt>{t('Views.About.FAQMobile')}</dt>
+-        <dd>{t('Views.About.FAQMobileAnswer')}</dd>
+-        <dt>{t('Views.About.FAQLogout')}</dt>
+-        <dd>{t('Views.About.FAQLogoutAnswer')}</dd>
+-        <dt>{t('Views.About.FAQKeyboard')}</dt>
+-        <dd>{t('Views.About.FAQKeyboardAnswer')}</dd>
+-        <dt>{t('Views.About.FAQLostItem')}</dt>
+-        <dd>
+-          <div>
+-            <TranslatedText
+-              text={t('Views.About.FAQLostItemAnswer')}
+-              values={{ link: bungieLink }}
+-            />
+-          </div>
+-          {token && (
+-            <p>
+-              <ExternalLink
+-                href={`https://www.bungie.net/en/Profile/ApplicationHistory/254/${token.bungieMembershipId}`}
+-              >
+-                {t('Views.About.APIHistory')}
+-              </ExternalLink>
+-            </p>
+-          )}
+-        </dd>
+-        <dt>{t('Views.About.FAQAccess')}</dt>
+-        <dd>{t('Views.About.FAQAccessAnswer')}</dd>
+-      </dl>
+-
+-      {!iOSApp && (
+-        <>
+-          <h1>{t('Views.Support.Support')}</h1>
+-          <p>{t('Views.Support.FreeToDownload')}</p>
+-          <p>
+-            <TranslatedText
+-              text={t('Views.Support.OpenCollective')}
+-              values={{ link: openCollectiveLink }}
+-            />{' '}
+-          </p>
+-          {t('Views.Support.BackersDetail')}
+-        </>
+-      )}
+-      <div id="opencollective" />
++      <p>
++        TIM shows and changes the Guardian that Project Tiger keeps on this PC. It is a patched copy of{' '}
++        <ExternalLink href="https://github.com/DestinyItemManager/DIM">
++          Destiny Item Manager (DIM)
++        </ExternalLink>{' '}
++        {$DIM_VERSION}, made by its contributors under the <a href="/tim/LICENSE.txt">MIT licence</a>.
++        The icons are from{' '}
++        <ExternalLink href="https://github.com/justrealmilk/destiny-icons">destiny-icons</ExternalLink>{' '}
++        (<a href="/tim/destiny-icons-LICENSE.txt">licence</a>).
++      </p>
++      <p>
++        The DIM team is not involved with TIM and can't help with it. Something wrong? Tell{' '}
++        <ExternalLink href="https://github.com/p3n1cillin/project-tiger-source/issues">
++          Project Tiger
++        </ExternalLink>
++        .
++      </p>
++      <p>{t('Views.About.BungieCopyright')}</p>
+     </StaticPage>
+   );
+diff --git a/src/app/shell/Header.tsx b/src/app/shell/Header.tsx
+index c5693d3..b5cb92d 100644
+--- a/src/app/shell/Header.tsx
++++ b/src/app/shell/Header.tsx
+@@ -27,5 +27,4 @@ import ClickOutside from '../dim-ui/ClickOutside';
+ import ExternalLink from '../dim-ui/ExternalLink';
+ import SearchFilter from '../search/SearchFilter';
+-import WhatsNewLink from '../whats-new/WhatsNewLink';
+ import AppInstallBanner from './AppInstallBanner';
+ import * as styles from './Header.m.scss';
+@@ -36,16 +35,7 @@ import { setSearchQuery } from './actions';
+ import { installPrompt$ } from './app-install';
+ import { AppIcon, faExternalLinkAlt, menuIcon, searchIcon, settingsIcon } from './icons';
+-import { userGuideLink } from './links';
+ import { useIsPhonePortrait } from './selectors';
+ 
+-const bugReport = 'https://github.com/DestinyItemManager/DIM/issues';
+-
+-const logoStyles = {
+-  beta: styles.beta,
+-  dev: styles.dev,
+-  pr: styles.pr,
+-  release: undefined,
+-  test: undefined,
+-} as const;
++const bugReport = 'https://github.com/p3n1cillin/project-tiger-source/issues';
+ 
+ const menuAnimateVariants: Variants = {
+@@ -157,5 +147,4 @@ export default function Header() {
+         {t('Header.About')}
+       </NavLink>
+-      <WhatsNewLink className={navLinkClassName} />
+       {bugReportLink && (
+         <ExternalLink className={styles.menuItem} href={bugReport}>
+@@ -187,8 +176,4 @@ export default function Header() {
+         text: t('Progress.Progress'),
+       },
+-      {
+-        to: `${path}/vendors`,
+-        text: t('Vendors.Vendors'),
+-      },
+       account.destinyVersion === 2 && {
+         to: `${path}/records`,
+@@ -207,12 +192,4 @@ export default function Header() {
+       account.destinyVersion === 2 &&
+         isPhonePortrait && { to: `${path}/item-feed`, text: t('ItemFeed.Description') },
+-      account.destinyVersion === 1 && {
+-        to: `${path}/record-books`,
+-        text: t('RecordBooks.RecordBooks'),
+-      },
+-      account.destinyVersion === 1 && {
+-        to: `${path}/activities`,
+-        text: t('Activities.Activities'),
+-      },
+     ]);
+   }
+@@ -330,7 +307,4 @@ export default function Header() {
+                     </a>
+                   )}
+-                  <ExternalLink className={styles.menuItem} href={userGuideLink}>
+-                    {t('General.UserGuideLink')}
+-                  </ExternalLink>
+                   {installable ? (
+                     <a className={styles.menuItem} onClick={installDim}>
+@@ -352,9 +326,9 @@ export default function Header() {
+           <Link to="/" className={clsx(styles.menuItem, styles.logoLink)}>
+             <img
+-              className={clsx(styles.logo, logoStyles[$DIM_FLAVOR])}
+-              title={`v${$DIM_VERSION} (${$DIM_FLAVOR})`}
++              className={styles.logo}
++              title={`TIM, based on DIM ${$DIM_VERSION}`}
+               src={logo}
+-              alt="DIM"
+-              aria-label="dim"
++              alt="TIM"
++              aria-label="tim"
+             />
+           </Link>
+diff --git a/src/app/shell/links.ts b/src/app/shell/links.ts
+index e6441eb..4677ee4 100644
+--- a/src/app/shell/links.ts
++++ b/src/app/shell/links.ts
+@@ -12,3 +12,3 @@ export function userGuideUrl(topic: string) {
+ }
+ 
+-export const troubleshootingLink = userGuideUrl('Troubleshooting');
++export const troubleshootingLink = 'https://github.com/p3n1cillin/project-tiger-source/issues';
+diff --git a/src/app/utils/hooks.ts b/src/app/utils/hooks.ts
+index 9a2693e..a2a1a04 100644
+--- a/src/app/utils/hooks.ts
++++ b/src/app/utils/hooks.ts
+@@ -107,7 +107,7 @@ export function usePageTitle(title: string, active?: boolean) {
+     if (active !== false) {
+       const titleElem = document.getElementsByTagName('title')[0];
+-      titleElem.textContent = `DIM - ${title}`;
++      titleElem.textContent = `TIM - ${title}`;
+       return () => {
+-        titleElem.textContent = `DIM`;
++        titleElem.textContent = `TIM`;
+       };
+     }
+diff --git a/src/images/dimlogo.svg b/src/images/dimlogo.svg
+index 3219db8..53a3854 100644
+--- a/src/images/dimlogo.svg
++++ b/src/images/dimlogo.svg
+@@ -1 +1 @@
+-<svg enable-background="new 0 0 921 921" viewBox="0 0 921 921" xmlns="http://www.w3.org/2000/svg"><g fill="#f37321"><path d="m552.6 460.5-92.1-92.1-92.1 92.1 92.1 92.1z"/><path d="m835.8 375.3-6.8-6.8-92.1-92.1-92.1-92.1-101.7-101.8-82.6-82.5-92.1 92.1 74.7 74.8 109.5 109.5 92.1 92.1 92.1 92.1-92.1 92.1-74.9 74.9-109.3 109.2-92.1-92.1-92.1-92.1-85-85-7.1-7.1 103.4-103.4 80.8-80.8-92.1-92.1-92.1 92.1-92.1 92.1-92.1 92.1 92.1 92.1 92.1 92.1 92.1 92.1 92.1 92.1 92.1 92.1 92.1-92.1 92.1-92.1 92.1-92.1 92.1-92.1 92.1-92.1-77.3-77.3z"/></g></svg>
+\ No newline at end of file
++<svg viewBox="0 0 332 332" xmlns="http://www.w3.org/2000/svg"><g fill="#f37423"><path d="m15 30 60-10 40 292-40-60z"/><path d="m115 20 60-10 40 312-40-70z"/><path d="m215 30 60-10 40 292-40-60z"/></g></svg>
+diff --git a/src/images/logo-type-right-light.svg b/src/images/logo-type-right-light.svg
+index c3ecb2e..6788b5b 100644
+--- a/src/images/logo-type-right-light.svg
++++ b/src/images/logo-type-right-light.svg
+@@ -1 +1 @@
+-<svg enable-background="new 0 0 932.2 332" viewBox="0 0 932.2 332" xmlns="http://www.w3.org/2000/svg"><g fill="#fff"><path d="m379.5 62.2v42.7h170.7v128.1h-128v-85.4h-42.7v128.1h213.4v-213.5z"/><path d="m899.3 62.3-72.3 66.7-72.9-66.7h-33.1v213.3h42.4v-151.1l63.6 58.4 62.8-58.2v150.9h42.4v-213.3z"/><path d="m635.5 62.4h42.8v213.3h-42.8z"/></g><g fill="#f37423"><path d="m138.3 143.2h45.5v45.5h-45.5z" transform="matrix(.7071 -.7071 .7071 .7071 -70.2059 162.4737)"/><path d="m161 5-32.2 32.2 128.9 128.8-96.7 96.6-96.6-96.6 64.4-64.4-32.2-32.2-96.6 96.6 161 161 161.1-161z"/></g></svg>
+\ No newline at end of file
++<svg viewBox="0 0 932 332" xmlns="http://www.w3.org/2000/svg"><g fill="#f37423"><path d="m30 30 60-10 40 292-40-60z"/><path d="m130 20 60-10 40 312-40-70z"/><path d="m230 30 60-10 40 292-40-60z"/></g><path fill="#fff" d="m400 62h190v44h-74v170h-42v-170h-74zm220 0h43v214h-43zm73 0h34l72 67 72-67h34v214h-43v-150l-63 58-63-58v150h-43z"/></svg>
+diff --git a/src/index.html b/src/index.html
+index 8ccb221..5f9443b 100644
+--- a/src/index.html
++++ b/src/index.html
+@@ -6,35 +6,10 @@
+     <meta charset="utf-8" />
+     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+-    <title>DIM</title>
+-    <meta
+-      name="description"
+-      content="Swap items, check stats, and build the loadout to Become Legend with Destiny Item Manager."
+-    />
+-    <meta property="og:type" content="website" />
+-    <meta property="og:title" content="Destiny Item Manager" />
+-    <meta property="og:image" content="https://destinyitemmanager.com/images/inventory.jpg" />
+-    <meta name="twitter:card" content="summary_large_image" />
+-
++    <title>TIM</title>
+     <meta
+       name="viewport"
+       content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+     />
+-    <link href="https://fonts.googleapis.com" rel="preconnect" crossorigin />
+-    <link href="https://fonts.gstatic.com" rel="preconnect" crossorigin />
+-    <link href="https://www.bungie.net" rel="preconnect" crossorigin />
+-    <link href="https://api.destinyitemmanager.com" rel="preconnect" crossorigin />
+-
+-    <link
+-      href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@200;400;700&display=swap"
+-      rel="stylesheet"
+-      type="text/css"
+-    />
+-
+-    <link rel="apple-touch-icon" sizes="180x180" href="<%= publicPath %>apple-touch-icon-6-2018.png" />
+-    <link rel="icon" type="image/png" href="<%= publicPath %>favicon-32x32.png" sizes="32x32" />
+-    <link rel="icon" type="image/png" href="<%= publicPath %>favicon-16x16.png" sizes="16x16" />
+-    <link rel="shortcut icon" href="<%= publicPath %>favicon.ico">
+-    <link rel="manifest" href="<%= publicPath %>manifest-webapp.json" />
+-    <link rel="mask-icon" href="<%= publicPath %>safari-pinned-tab.svg" color="#434444" />
++    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg viewBox=%220 0 332 332%22 xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cg fill=%22%23f37423%22%3E%3Cpath d=%22m15 30 60-10 40 292-40-60z%22/%3E%3Cpath d=%22m115 20 60-10 40 312-40-70z%22/%3E%3Cpath d=%22m215 30 60-10 40 292-40-60z%22/%3E%3C/g%3E%3C/svg%3E" />
+     <meta name="theme-color" content="#202034" />
+     <meta name="color-scheme" content="dark" />
+@@ -87,9 +62,5 @@
+       <div class="notloaded">
+         <p>
+-          DIM failed to load. Please follow our
+-          <a href="https://guide.dim.gg/Troubleshooting"
+-            >Troubleshooting Guide</a
+-          >
+-          to find a solution, and contact us if those steps don't work.
++          The page failed to load.
+         </p>
+         <pre id="errorreport"></pre>
+@@ -97,9 +68,5 @@
+     </div>
+     <div id="temp-container"></div>
+-    <a
+-      href="https://guide.dim.gg/Supported-Browsers"
+-      id="browser-warning"
+-    >
+-    </a>
++    <a id="browser-warning"></a>
+   </body>
+ </html>
+diff --git a/tsconfig.json b/tsconfig.json
+index 47d5dc6..111fc58 100644
+--- a/tsconfig.json
++++ b/tsconfig.json
+@@ -9,5 +9,5 @@
+     "jsx": "preserve",
+     "moduleResolution": "bundler",
+-    "noUnusedLocals": true,
++    "noUnusedLocals": false,
+     "noUnusedParameters": true,
+     "forceConsistentCasingInFileNames": true,

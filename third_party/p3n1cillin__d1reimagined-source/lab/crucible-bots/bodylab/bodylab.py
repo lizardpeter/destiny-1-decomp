@@ -688,6 +688,14 @@ def main():
                         floorspot.coming(os.environ['CB_MAP_KEY'], n_)
                     except OSError as exc_:
                         say(f'bots: bots-coming.json not written ({exc_})')
+                if os.environ.get('CB_SHARED_BOTS') == '1':   # bots every player sees: players of the fireteam's session
+                    import together
+                    try:
+                        together.play_along(game, lab.run_folder()[1], n_, say, at=spots_)
+                    except OSError as exc:
+                        say(f'bots: {exc}')
+                    say('bots: ' + phantom.line(phantom.players(game)))
+                    continue
                 for i_ in range(1, n_ + 1):
                     st_ = phantom.players(game)
                     rec_ = next((r for r in st_['players'] if r['i'] == i_), None)

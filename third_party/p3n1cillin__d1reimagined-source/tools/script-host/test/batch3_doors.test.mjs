@@ -17,6 +17,7 @@ import { loadBullshcript } from "../src/bullshcript.mjs";
 import { IncidentTable } from "../src/incidents.mjs";
 import { ScriptSet, synthesiseLifetimeBinders } from "../src/scripts.mjs";
 import { ActivitySession, bundlesPathFor, readBundlesFile } from "../src/session.mjs";
+import { recordedRows } from "./recorded_rows.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = resolve(HERE, "../../../ps4/scripts/56578");
@@ -73,6 +74,7 @@ async function replay(world, seconds) {
     phaseIndex: 0,
     scripts: synth.scripts,
   });
+  const recorded = recordedRows(world, bundles);
   const messages = [];
   const writes = []; // { key, position, t, interactable } in the order the host sends them
   const logs = []; // { t, text }
@@ -81,7 +83,7 @@ async function replay(world, seconds) {
       if (m.type === "log") logs.push({ t: t / session.tickHz, text: m.text });
       if (m.type !== "rows") continue;
       for (const c of m.changes) {
-        if (c.kind !== "object" || !c.state?.device) continue;
+        if (c.kind !== "object" || !c.state?.device || recorded.has(`${c.item.bundle >>> 0}:${c.item.typeIndex}`)) continue;
         writes.push({ key: `${c.item.bundle}:${c.item.typeIndex}`, position: c.state.device.position, t: t / session.tickHz, interactable: Boolean(c.state.interactable) });
       }
     }
@@ -112,12 +114,12 @@ describe("The Last Array's doors on the content export", { skip }, () => {
     assert.equal(logged(messages, /o_auto_door02 .*device position/).length, 1, "the auto door is written once");
     assert.equal(logged(messages, /o_hei_satellite_event_a01 .*device position/).length, 2, "satellite a01: 0, then 1");
     assert.equal(logged(messages, /o_hei_satellite_event_a02 .*device position/).length, 2, "satellite a02: 0, then 1");
-    assert.equal(logged(messages, /obj_placement_m4_o2\._object .*device position/).length, 1, "the console is written once");
+    assert.equal(logged(messages, /obj_placement_m4_o2\._object .*device position/).length, 2, "the console: 0.28, then 1");
     const pos = writes.map((w) => w.position);
     assert.ok(pos.includes(1), "a device reaches 1");
     assert.ok(pos.some((p) => Math.abs(p - 0.28) < 1e-6), "the console reaches 0.28");
     assert.ok(pos.some((p) => p === 0), "the satellites start at 0");
-    assert.equal(writes.length, 7, "gate, auto door, a01 and a02 at 0, console, a01 and a02 at 1");
+    assert.equal(writes.length, 8, "gate, auto door, a01 and a02 at 0, console, a01 and a02 at 1, console at 1");
     // the gate is open from the first phase's start, before anything else is written
     assert.equal(writes[0].position, 1);
     assert.ok(writes[0].t < 2, `the gate opens at the start (${writes[0].t})`);
@@ -143,7 +145,29 @@ describe("The Last Array's doors on the content export", { skip }, () => {
 
 describe("The Warmind's doors on the content export", { skip }, () => {
   it("the basement door goes to 1, then the console goes to 1 13.3 s after the waves", async () => {
-    const { logs, writes, messages } = await replay(WM, 900);
+    const { logs, writes: all, messages } = await replay(WM, 900);
+    // Before the dome: the two amplifiers (the dry sea bundle) go to 0.1 as they are used, and 9 s later to 1, each with its cage.
+    const dry = readBundlesFile(bundlesPathFor(WM, process.env)).bundles.find((b) => b.rows.some((r) => r.name === "o_m02_antenna1_cage"));
+    const sea = (name) => `${dry.bundle}:${dry.rows.find((r) => r.name === name).typeIndex}`;
+    const [amp1, amp2] = [0, 1].map((i) => sea(`obj_m2_o2b_placement._objects[${i}]`));
+    const [cage1, cage2] = [1, 2].map((i) => sea(`o_m02_antenna${i}_cage`));
+    const cages = all.filter((w) => w.key.startsWith(`${dry.bundle}:`));
+    assert.deepEqual(cages.map((w) => [w.key, Math.round(w.position * 10) / 10]), [[amp1, 0.1], [amp2, 0.1], [amp1, 1], [cage1, 1], [amp2, 1], [cage2, 1]]);
+    for (const [amp, use] of [[amp1, "sc_array0"], [amp2, "sc_array1"]]) {
+      const used = when(logs, new RegExp(`${use}:\\d+ obj_m2_o2b_placement\\.used_`));
+      const [scan, done] = cages.filter((w) => w.key === amp);
+      assert.ok(Math.abs(scan.t - used) < 0.5, `0.1 at the use (${scan.t - used})`);
+      assert.ok(Math.abs(done.t - used - 9) < 0.5, `1 when the scan is over, 9 s later (${done.t - used})`);
+      assert.equal(cages.find((w) => w.key === (amp === amp1 ? cage1 : cage2)).t, done.t, "its cage opens with it");
+    }
+    // The Fallen tap goes to 1 as its objective goes up.
+    const dome = readBundlesFile(bundlesPathFor(WM, process.env)).bundles.find((b) => b.rows.some((r) => r.name === "o_basement_door01"));
+    const tap = `${dome.bundle}:${dome.rows.find((r) => r.name === "obj_placement_m2_o4b._object").typeIndex}`;
+    const taps = all.filter((w) => w.key === tap);
+    assert.deepEqual(taps.map((w) => w.position), [1]);
+    assert.ok(Math.abs(taps[0].t - when(logs, /obj_m2_o4b\._player_objective .*player objective incoming/)) < 2, "with its objective");
+    // The rest of the dome: the basement door and the console, and nothing else.
+    const writes = all.filter((w) => w.key !== tap && !w.key.startsWith(`${dry.bundle}:`));
     const door = logged(messages, /o_basement_door01 .*device position/);
     const console_ = logged(messages, /obj_placement_m2_o3a\._object .*device position/);
     assert.equal(door.length, 1, "the basement door is written once");

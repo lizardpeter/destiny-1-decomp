@@ -80,6 +80,7 @@ act_mars_m03_penthouse_squadwait cw_0
 act_mars_m03_penthouse_squadwait cw_1
 act_mars_m03_penthouse_squadwait cw_2
 act_mars_m03_penthouse_squadwait cw_3
+encounter_handle bundle_c588d132  # recorded sequences
 
 # The wait on a squad (ours, see act_mars_m03_penthouse_squadwait.esu): a squad named in a squads_dead() list has a wait instance; any other squad keeps the plain count.
 def carry_mark(sq):
@@ -119,6 +120,74 @@ script carry_clock():
             if n >= 60:
                 n = 0
                 print("act_mars_m03_penthouse: no squad report from the game yet in this world: waits hold")
+        if cw_0.pending() or cw_1.pending() or cw_2.pending() or cw_3.pending():
+            if idle_after([sq_office_cabal_support3, sq_atrium_dn_cabal_support3, sq_atrium_dn_vex_support1, sq_atrium_up_cabal_anchor1], []) > 0:
+                cw_0.give_up("sq_office_cabal_support3", sq_office_cabal_support3, true)
+                cw_1.give_up("sq_atrium_dn_cabal_support3", sq_atrium_dn_cabal_support3, true)
+                cw_2.give_up("sq_atrium_dn_vex_support1", sq_atrium_dn_vex_support1, true)
+                cw_3.give_up("sq_atrium_up_cabal_anchor1", sq_atrium_up_cabal_anchor1, true)
+
+# Ours: a squad of one member, reported alive and still up, is never released by idle time
+def lone(sq):
+    if sq == sq_office_cabal_support3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_atrium_dn_cabal_support3:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_atrium_dn_vex_support1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    if sq == sq_atrium_up_cabal_anchor1:
+        return sq.was_reported_alive() and sq.alive_count() > 0
+    return false
+
+def lone_up(squads, groups):
+    for sq in squads:
+        if lone(sq):
+            return true
+    for group in groups:
+        for sq in group:
+            if lone(sq):
+                return true
+    return false
+
+# Ours: a fight that had a clock before, or the last fight of the world (never its boss), also goes on once nothing in it has changed for
+# 180 s (no loss, no new body, no new squad; 600 s with one body left) while the party was in the area with nobody down
+def squad_still(sq):
+    if sq == sq_office_cabal_support3:
+        return cw_0.still_for()
+    if sq == sq_atrium_dn_cabal_support3:
+        return cw_1.still_for()
+    if sq == sq_atrium_dn_vex_support1:
+        return cw_2.still_for()
+    if sq == sq_atrium_up_cabal_anchor1:
+        return cw_3.still_for()
+    return -1
+
+# the seconds without a change after which this fight counts as idle, once it has had them; 0 before
+def idle_after(squads, groups):
+    least = -1
+    left = 0
+    for sq in squads:
+        v = squad_still(sq)
+        if v >= 0 and (least < 0 or v < least):
+            least = v
+        if v >= 0 and v < 180:
+            return 0
+        if v >= 0 and sq.was_reported_alive():
+            left = left + sq.alive_count()
+    for group in groups:
+        for sq in group:
+            v = squad_still(sq)
+            if v >= 0 and (least < 0 or v < least):
+                least = v
+            if v >= 0 and v < 180:
+                return 0
+            if v >= 0 and sq.was_reported_alive():
+                left = left + sq.alive_count()
+    if left != 1 and least >= 180:
+        return 180
+    if least >= 600:
+        return 600
+    return 0
 
 def place_group(squads):
     for sq in squads:
@@ -174,25 +243,19 @@ def thinned(sq, size, n):
 # 56578: that build's folder holds only its header; the task hashes are rows of this build's objectives). The doors of the lift shafts and the portal start
 # open or shut by the table below, the first two office squads are out at once, the others at their triggers.
 def begin_office():
-    for sq in [sq_office_cabal_support1, sq_office_cabal_support2, sq_office_cabal_support3, sq_office_cabal_support4, sq_office_cabal_support5, sq_office_cabal_support6]:
+    for sq in [sq_office_cabal_support1, sq_office_cabal_support2, sq_office_cabal_support3, sq_office_cabal_support5]:
         sq.set_objective(obj_atrium_m03_office)
-    o_dummy_door_low.create()
     o_dummy_door_low.set_device_position(1)
     o_dummy_up_ele_door_ne.create()
     o_dummy_up_ele_door_ne.set_device_position(0)
     o_dummy_up_ele_door_nw.create()
     o_dummy_up_ele_door_nw.set_device_position(0)
-    o_dummy_up_ele_door_se.create()
     o_dummy_up_ele_door_se.set_device_position(1)
     o_dummy_up_ele_door_sw.create()
     o_dummy_up_ele_door_sw.set_device_position(0)
-    o_dummy_dn_ele_door_sw.create()
     o_dummy_dn_ele_door_sw.set_device_position(1)
-    o_dummy_dn_ele_door_ne.create()
     o_dummy_dn_ele_door_ne.set_device_position(1)
-    o_dummy_dn_ele_door_nw.create()
     o_dummy_dn_ele_door_nw.set_device_position(1)
-    o_dummy_dn_ele_door_se.create()
     o_dummy_dn_ele_door_se.set_device_position(1)
     o_dummy_door_atrium_to_dt_portal.create()
     o_dummy_door_atrium_to_dt_portal.set_device_position(0)
@@ -244,7 +307,7 @@ script lane_office_trail():
     sq_office_cabal_support2.set_task("0xE11B49CF")
 
 def begin_atrium():
-    for sq in [sq_atrium_dn_cabal_support1, sq_atrium_dn_cabal_support2, sq_atrium_dn_cabal_support3, sq_atrium_dn_cabal_support4, sq_atrium_dn_vex_cloud1, sq_atrium_dn_vex_cloud2, sq_atrium_dn_vex_anchor1, sq_atrium_dn_vex_support1, sq_atrium_dn_vex_support2, sq_atrium_up_cabal_anchor1, sq_atrium_up_cabal_support1, sq_atrium_up_cabal_support2, sq_atrium_up_cabal_support3]:
+    for sq in [sq_atrium_dn_cabal_support1, sq_atrium_dn_cabal_support3, sq_atrium_dn_cabal_support4, sq_atrium_dn_vex_cloud1, sq_atrium_dn_vex_cloud2, sq_atrium_dn_vex_anchor1, sq_atrium_dn_vex_support1, sq_atrium_dn_vex_support2, sq_atrium_up_cabal_anchor1, sq_atrium_up_cabal_support1, sq_atrium_up_cabal_support2, sq_atrium_up_cabal_support3]:
         sq.set_objective(obj_atrium_m03_atrium)
     lane_atrium_down.wake()
     lane_atrium_up.wake()
@@ -340,3 +403,30 @@ script lane_atrium_up():
     placed_sq_atrium_up_cabal_anchor1 = true
     sleep_until(placed_sq_atrium_up_cabal_anchor1 and squads_dead([sq_atrium_up_cabal_anchor1], []))
     sq_atrium_up_cabal_anchor1.set_task("0x1AB5EF41")
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_office_cabal_support1.area_entered()
+
+# objects a recording of the original has from the moment the area loads: made when it first does
+def make_area():
+    o_dummy_dn_ele_door_ne.create()
+    o_dummy_dn_ele_door_ne.set_device_position(1)
+    o_dummy_dn_ele_door_nw.create()
+    o_dummy_dn_ele_door_nw.set_device_position(1)
+    o_dummy_dn_ele_door_se.create()
+    o_dummy_dn_ele_door_se.set_device_position(1)
+    o_dummy_dn_ele_door_sw.create()
+    o_dummy_dn_ele_door_sw.set_device_position(1)
+    o_dummy_door_low.create()
+    o_dummy_door_low.set_device_position(1)
+    o_dummy_up_ele_door_se.create()
+    o_dummy_up_ele_door_se.set_device_position(1)
+
+# recorded sequences (tools/strike-gen/sequences.tsv)
+@startup()
+script seq_cue_1():
+    sleep_until(sq_atrium_dn_cabal_support1.was_reported_alive())
+    sleep_until(sq_atrium_dn_cabal_support1.alive_count() == 0)
+    bundle_c588d132.seq_d_atrium_vex_s01.cue_start()
+# end of recorded sequences

@@ -6,9 +6,13 @@
 # Phase 1, phase_touchdown_cinematic_landing: the start (inferred: the capture starts in slice
 # 129, the landing cinematic, and the phase row holds only the cinematic and its objective row).
 # Once the party is ready the activity goes live and the cinematic plays; the phase ends when it
-# is done (a player watching or skipping it). What the cinematic shows is not written.
+# is done (a player watching or skipping it). What the cinematic shows is not written. One run of
+# the live capture creates the wall door and the breech door of the deck open at the start
+# (capture). They are device rows, sent only with D1_AH_SCRIPTS_DEVICE_ROWS=1, like every device
+# row here.
 
 mission_touchdown_cutscene pf_cinematic_bookend
+encounter_handle bundle_02a9932b
 
 script init(): pass
 
@@ -17,5 +21,6 @@ script complete(): pass
 script main():
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    bundle_02a9932b.open_deck_doors()
     pf_cinematic_bookend.play()
     sleep_until(pf_cinematic_bookend.done())

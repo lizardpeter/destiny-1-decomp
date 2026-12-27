@@ -100,3 +100,7 @@ script sc_final():
 
 def final_cleared():
     return final_done
+
+# The host makes a bundle active only for a slice set the client is in: this one answers that the party is here.
+def entered():
+    return sq_skiffs.area_entered()

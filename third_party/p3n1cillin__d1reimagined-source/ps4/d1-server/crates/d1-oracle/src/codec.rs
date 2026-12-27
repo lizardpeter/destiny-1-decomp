@@ -224,14 +224,40 @@ pub fn codec_for(sha256: &str) -> Option<&'static CodecAddrs> {
 }
 
 /// The set for the selected build's image. Errors name the image when there is no set.
+///
+/// Remembered once found: every frame of the Activity Host asks (twice), and each answer read and
+/// hashed the whole executable, which held a connection to about ten reports a second (#1998).
 pub fn selected() -> crate::error::Result<&'static CodecAddrs> {
+    static FOUND: std::sync::OnceLock<&'static CodecAddrs> = std::sync::OnceLock::new();
+    if let Some(&set) = FOUND.get() {
+        return Ok(set);
+    }
     let image = d1_eboot::image::Image::open_default()
         .map_err(|e| crate::error::OracleError::Eboot(e.to_string()))?;
-    codec_for(&image.sha256()).ok_or_else(|| {
+    let set = codec_for(&image.sha256()).ok_or_else(|| {
         crate::error::OracleError::Eboot(format!(
             "no codec address set for image sha256 {} - the codecs would be called at the wrong \
              addresses",
             image.sha256()
         ))
-    })
+    })?;
+    Ok(*FOUND.get_or_init(|| set))
+}
+
+#[cfg(test)]
+mod tests {
+    /// The Activity Host asks twice a frame: only the first answer may read the executable.
+    #[test]
+    fn the_selected_set_is_read_once() {
+        if !crate::test_inputs::selected_eboot() {
+            eprintln!("SKIP: no executable for the selected build (D1_EBOOT)");
+            return;
+        }
+        let first = super::selected().unwrap();
+        let started = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert!(std::ptr::eq(super::selected().unwrap(), first));
+        }
+        assert!(started.elapsed().as_millis() < 500, "1000 answers took {:?}", started.elapsed());
+    }
 }
