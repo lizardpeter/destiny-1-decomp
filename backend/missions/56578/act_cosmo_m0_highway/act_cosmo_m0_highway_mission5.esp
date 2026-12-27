@@ -1,12 +1,14 @@
 # A Guardian Rises, phase cosmo_m0_phase02_graveyard: across the Divide. Ours; it has the name of D1 Reimagined's
 # file for this phase, so the loader takes it instead of theirs.
 #
-# Theirs waits until all six squads are dead. The objective's marker (nav point 44/46) is the doorway on the far side,
+# Theirs waits until all six squads are dead or everybody is in the hangar. The objective's marker (nav point 44/46) is the doorway on the far side,
 # and the phase's own trigger there, pt_obj_backup_adv ("objective backup advance", row 29/39), says by its name that the
 # mission goes on when the player gets there. A player who ran past some of the Fallen stood behind that doorway
 # with no way on: seen in the game, 2026-12-27.
 act_cosmo_m0_highway_objective_nav obj_m0_m04
 encounter_handle bundle_9243dffb
+encounter_handle bundle_062dd95d
+encounter_handle bundle_3c2f5ed5
 trigger_volume tv_obj_backup_adv
 player_trigger pt_obj_backup_adv bind(tv_obj_backup_adv)
 
@@ -17,5 +19,11 @@ script complete(): pass
 script main():
     obj_m0_m04.announce()
     bundle_9243dffb.begin_graveyard()
-    sleep_until(bundle_9243dffb.graveyard_cleared() or pt_obj_backup_adv.is_triggered())
+    sleep_until(bundle_9243dffb.graveyard_cleared() or pt_obj_backup_adv.is_triggered() or bundle_062dd95d.passed())
     obj_m0_m04.finish()
+
+# the Ghost's line for the objective (the moment is D1 Reimagined's reading of a recording)
+@startup()
+script seq_cue_1():
+    sleep_until(obj_m0_m04.seq_is_done())
+    bundle_3c2f5ed5.seq_d_o5_10.cue_start()

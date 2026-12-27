@@ -3004,3 +3004,8 @@ The slots (slot, offset, functions):
 - **The text drawn as boxes** (B0366): every string whole or not at all, and only the class name right. In a frame of ours that string is the one
   pushed with pixel constant 13, the atlas's size; the later ones push their colour alone. Each push names every constant the pipeline reads now.
   To be confirmed on the Arc: software rendering never showed it.
+
+## 2026-12-27: D1 Reimagined's newer scripts (P0216)
+
+- 271 commits of theirs since our copy of 2026-12-23. Their mission scripts run here with the commands listed in mission-scripts.md; the raids stay on the older files.
+- Doors, bridges and lifts that content makes (row kind 22) are moved for the first time. Layout and stamps read in the client (`004040f0`, `005d3eb0`).

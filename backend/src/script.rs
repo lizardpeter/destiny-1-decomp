@@ -49,7 +49,7 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
     let b = s.as_bytes();
     let mut i = 0;
     let mut out = Vec::new();
-    const OPS: [&str; 19] = ["==", "!=", "<=", ">=", "<", ">", "+", "-", "*", "/", "(", ")", "[", "]", ",", ".", ":", "=", "%"];
+    const OPS: [&str; 20] = ["==", "!=", "<=", ">=", "//", "<", ">", "+", "-", "*", "/", "(", ")", "[", "]", ",", ".", ":", "=", "%"];
     while i < b.len() {
         let c = b[i] as char;
         if c.is_whitespace() {
@@ -192,7 +192,7 @@ impl P<'_> {
     fn mul(&mut self) -> Result<Expr, String> {
         let mut l = self.unary()?;
         loop {
-            let o = if self.is_op("*") { "*" } else if self.is_op("/") { "/" } else if self.is_op("%") { "%" } else { break };
+            let o = if self.is_op("*") { "*" } else if self.is_op("//") { "//" } else if self.is_op("/") { "/" } else if self.is_op("%") { "%" } else { break };
             self.i += 1;
             l = Expr::Bin(o, Box::new(l), Box::new(self.unary()?));
         }
@@ -280,6 +280,8 @@ fn parse_expr(toks: &[Tok]) -> Result<Expr, String> {
 enum Stmt {
     Expr(Expr),
     Assign(String, Expr),
+    /// `int n = 0` in a function: a variable of its own, whatever the object has by that name
+    Local(String, Expr),
     /// `phase.field = value`: a field of another script object
     AssignField(Expr, String, Expr),
     /// `list[i] = value`
@@ -459,6 +461,7 @@ fn simple(toks: &[Tok]) -> Result<Stmt, String> {
         [Tok::Name(k)] if k == "return" => Ok(Stmt::Return(None)),
         [Tok::Name(k), rest @ ..] if k == "return" => Ok(Stmt::Return(Some(parse_expr(rest)?))),
         [Tok::Name(n), Tok::Op("="), rest @ ..] => Ok(Stmt::Assign(n.clone(), parse_expr(rest)?)),
+        [Tok::Name(_), Tok::Name(n), Tok::Op("="), rest @ ..] => Ok(Stmt::Local(n.clone(), parse_expr(rest)?)),
         _ => {
             // an '=' outside brackets
             let mut depth = 0;
@@ -576,14 +579,24 @@ pub fn hash_of(s: &str) -> u32 {
 }
 
 /// D1 Reimagined's script folder for `world`, if there is one: in `D1B_SCRIPTS_DIR` if set, else
-/// data/scripts beside the executable (the packaged build), else the repository's copy.
+/// data/scripts beside the executable (the packaged build), else the repository's copy. The three raids are from an
+/// older copy: ours for Crota's End and King's Fall (backend/missions) go with those files, and theirs were written anew
+/// since. (The packaged build has them in the one folder.)
 pub fn mission_dir(world: &str) -> Option<PathBuf> {
+    // The patrols' (the beacons and their missions) are not run yet: they give missions to single players, by commands that
+    // are not here.
+    if world.starts_with("patrol_") {
+        return None;
+    }
     let beside = || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("data").join("scripts"))).filter(|p| p.is_dir());
-    let base = std::env::var_os("D1B_SCRIPTS_DIR").map(PathBuf::from).or_else(beside).unwrap_or_else(|| {
-        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../third_party/p3n1cillin__d1reimagined-source/ps4/scripts/56578"))
-    });
-    let d = base.join(world).join("es").join(world);
-    d.join(format!("{world}.es")).is_file().then_some(d)
+    let bases = match std::env::var_os("D1B_SCRIPTS_DIR").map(PathBuf::from).or_else(beside) {
+        Some(b) => vec![b],
+        None => ["p3n1cillin__d1reimagined-source__4c6d3229", "p3n1cillin__d1reimagined-source"]
+            .map(|c| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../third_party")).join(c).join("ps4/scripts/56578"))
+            .to_vec(),
+    };
+    let of = |b: &PathBuf| b.join(world).join("es").join(world);
+    bases.iter().map(of).find(|d| d.join(format!("{world}.es")).is_file())
 }
 
 /// The region (its name hash) in which `world`'s scripts begin.
@@ -929,6 +942,17 @@ pub struct World {
     /// `Obj::home`), and the scripts woken
     written: HashMap<RowKey, HashSet<usize>>,
     woken: HashSet<usize>,
+    /// the groups of the slice sets that players are in, those of every one that some player has been in, and those that
+    /// every player is in or beyond (`areas_change`)
+    pub areas_now: HashSet<u32>,
+    pub areas: HashSet<u32>,
+    pub areas_passed: HashSet<u32>,
+    /// somebody of the party is dead and not back yet
+    pub somebody_down: bool,
+    /// a script has ended the activity (`end_game`)
+    pub over: bool,
+    /// what the cues have done, each once: (sequence, verb, its mask)
+    cued: HashSet<(RowKey, String, i64)>,
     pub stop: bool,
     pub finished: bool,
 }
@@ -985,6 +1009,13 @@ impl World {
         let squad = crate::squads::Squad { counts: self.counts.get(&k).cloned(), generation: 1, own, ..Default::default() };
         let bodies = crate::squads::cells(k).filter(|_| self.placed.contains(&k)).map_or(0, |c| squad.wanted(c).iter().map(|n| *n as i64).sum());
         bodies + members.iter().filter(|(m, _)| self.standing.contains(m)).count() as i64
+    }
+
+    /// The players are in other slice sets: `now` the groups that these load, `passed` those that each player is in or
+    /// beyond (it shrinks when somebody goes back).
+    pub fn areas_change(&mut self, now: HashSet<u32>, passed: HashSet<u32>) {
+        self.areas.extend(&now);
+        (self.areas_now, self.areas_passed) = (now, passed);
     }
 
     /// What was sensed of the squad before no longer says how many are alive.
@@ -1068,6 +1099,8 @@ pub trait Stage: Send + Sync {
     fn leave(&self) {}
     /// A script asked whether this row (a trigger, a used object, ...) has happened.
     fn asked(&self, _row: RowKey) {}
+    /// A script asked whether players have been in the area of this group.
+    fn asked_for_area(&self, _group: u32) {}
     /// A script waits on something not known, for these reasons. True lets it go on as if the
     /// answer were yes: only an audit does that, to see what comes after.
     fn holds(&self, _on: &str, _why: &BTreeSet<String>) -> bool {
@@ -1237,6 +1270,15 @@ impl Run {
                 continue;
             }
             if let Some(n) = d.count {
+                let zero = match d.ty.as_str() {
+                    "bool" => Some(V::Bool(false)),
+                    "int" | "float" => Some(V::Num(0.0)),
+                    _ => None,
+                };
+                if let Some(z) = zero {
+                    self.set_field(id, d.name, V::List(vec![z; n]));
+                    continue;
+                }
                 let items = (0..n).map(|i| self.bind_one(&d.ty, &format!("{path}[{i}]"), group)).collect();
                 self.set_field(id, d.name, V::List(items));
                 continue;
@@ -1376,6 +1418,8 @@ impl Run {
                 match self.mission.encounters.get(&d.name).map(|(g, _)| *g) {
                     // one encounter, whichever phases hold it: what one phase starts another waits for
                     Some(g) => V::Obj(self.encounter(&d.name, g)),
+                    // the world's own file, which is the root
+                    None if d.name == self.mission.world => self.objs.lock().unwrap().iter().position(|o| o.file.0 == 3).map_or(V::Nil, V::Obj),
                     None => {
                         warn!("script: {path}: no encounter file {}", d.name);
                         V::Nil
@@ -1532,6 +1576,10 @@ impl Run {
                     } else {
                         locals.insert(n.clone(), v);
                     }
+                }
+                Stmt::Local(n, e) => {
+                    let v = self.eval(obj, locals, e)?;
+                    locals.insert(n.clone(), v);
                 }
                 Stmt::AssignField(o, field, e) => {
                     let V::Obj(o) = self.eval(obj, locals, o)? else { return Err(format!("{field} of something that is no script object")) };
@@ -1894,9 +1942,12 @@ impl Run {
             }
             ("lifetime_sensor", "end_game") => {
                 let after = if let Some(V::Num(s)) = a.first() { *s } else { 0.0 };
+                self.world.lock().unwrap().over = true;
                 self.command(Command::EndGame(after));
                 V::Nil
             }
+            // a script has called end_game()
+            ("lifetime_sensor", "is_over") => V::Bool(self.world.lock().unwrap().over),
             // from the first number up to the second, with it or without it
             ("mathlib", "random_int_inclusive" | "random_int_never_highest_value") => match a[..] {
                 [V::Num(from), V::Num(to)] => {
@@ -2049,6 +2100,47 @@ impl Run {
 
     fn row_method(&mut self, ty: &str, path: &str, key: Option<RowKey>, method: &str, a: &[V]) -> V {
         match (ty, method, key) {
+            // Where the players are, by the group that the row is of (D1 Reimagined's verbs, as are the next ones).
+            (_, "area_entered", Some(k)) => {
+                self.stage.asked_for_area(k.group);
+                V::Bool(self.world.lock().unwrap().areas.contains(&k.group))
+            }
+            (_, "area_passed", Some(k)) => {
+                self.stage.asked_for_area(k.group);
+                V::Bool(self.world.lock().unwrap().areas_passed.contains(&k.group))
+            }
+            // Nobody is in the squad's area. (Their scripts stand still then and see it by the pause; ours go on.)
+            ("squad", "was_away", Some(k)) => {
+                let w = self.world.lock().unwrap();
+                V::Bool(!w.areas_now.is_empty() && !w.areas_now.contains(&k.group))
+            }
+            (_, "everyone_standing", _) => V::Bool(!self.world.lock().unwrap().somebody_down),
+            // The cues of the lines and the music, each heard once however often its script runs again (after a wipe).
+            ("sequence", m @ ("cue_start" | "cue_stop" | "cue_mask"), Some(k)) => {
+                let mask = if let Some(V::Num(n)) = a.first() { *n as i64 } else { 0 };
+                let (first, stopped) = {
+                    let mut w = self.world.lock().unwrap();
+                    (w.cued.insert((k, m.to_string(), mask)), w.cued.contains(&(k, "cue_stop".to_string(), 0)))
+                };
+                // (one without an end that was stopped before its start would never end)
+                let endless = crate::sensor::sequence_length(k) == Some(Some(0.0));
+                if !first || m == "cue_start" && stopped && endless {
+                    return V::Nil;
+                }
+                let plain = match m {
+                    "cue_start" => "start",
+                    "cue_stop" => "stop",
+                    _ => "set_switch_mask",
+                };
+                self.row_method(ty, path, key, plain, a)
+            }
+            // A device with a row of its own (kind 22): content makes it, the scripts only move it.
+            ("device", "create", Some(k)) if k.kind == crate::sensor::kind::DEVICE => V::Nil,
+            ("device", "set_device_position" | "snap_device_position" | "get_device_position" | "create" | "destroy", Some(_)) => self.row_method("object", path, key, method, a),
+            ("squad_member", "was_reported_alive", Some(k)) => {
+                let w = self.world.lock().unwrap();
+                V::Bool(w.members_alive.contains_key(&k) || crate::squads::member(k).is_some_and(|(s, _)| w.seen_alive.contains(&s)))
+            }
             ("player_objective", "is_active", Some(k)) => V::Bool(self.world.lock().unwrap().objectives.get(&k).is_some_and(|o| o.stage == 2)),
             ("player_objective", m, Some(k)) if m.starts_with("nav_point_") || m.starts_with("progress_") => self.objective_part(path, k, m, a),
             ("player_objective", m, Some(k)) => {
@@ -2687,7 +2779,7 @@ fn own_members(files: Vec<&File>) -> HashSet<String> {
     fn body<'a>(b: &'a [Stmt], seen: &mut dyn FnMut(&'a Expr, &'a str)) {
         for s in b {
             match s {
-                Stmt::Expr(e) | Stmt::Assign(_, e) | Stmt::Return(Some(e)) => expr(e, seen),
+                Stmt::Expr(e) | Stmt::Assign(_, e) | Stmt::Local(_, e) | Stmt::Return(Some(e)) => expr(e, seen),
                 Stmt::AssignField(a, _, b) | Stmt::AssignItem(_, a, b) => {
                     expr(a, seen);
                     expr(b, seen);
@@ -2754,6 +2846,7 @@ fn binary(o: &str, x: &V, y: &V) -> V {
             "+" => V::Num(a + b),
             "-" => V::Num(a - b),
             "*" => V::Num(a * b),
+            "//" if *b != 0.0 => V::Num((a / b).floor()),
             "/" => V::Num(a / b),
             "%" => V::Num(a % b),
             _ => V::Unknown,
@@ -3368,6 +3461,40 @@ mod tests {
         w.stop = true;
         let phases: Vec<_> = w.commands.iter().filter_map(|c| if let Command::Phase { name: p, .. } = c { Some(p.as_str()) } else { None }).collect();
         assert_eq!(phases, ["cosmo_m0_phase00_highway_intro", "cosmo_m0_phase02_graveyard"]);
+    }
+
+    #[test]
+    fn scripts_know_where_the_players_are() {
+        // (`n` of the function is its own, not the file's; the count of a bool array; whole division)
+        let e = "@activity_bundle(0x062dd95d)\nint n = 7\nstatic_array<bool, 3> seen\nobject o\nsquad s\ndevice d\n\n@startup()\nscript go():\n    int n = 9 // 2\n    o.set_device_position(n)\n    other()\n    sleep_until(s.area_entered())\n    if not s.area_passed() and not s.was_away():\n        o.set_device_position(1)\n    sleep_until(s.area_passed())\n    d.set_device_position(1)\n    sleep_until(s.was_away() and not s.everyone_standing())\n    o.set_device_position(2)\n\ndef other():\n    o.set_device_position(n + len(seen))\n";
+        let root = "@activity_bundle(0x10)\n@phase(\"p1\", \"a\")\nm_mission1 p1\nencounter_handle e\n";
+        let dir = std::env::temp_dir().join(format!("d1b-areas-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("m")).unwrap();
+        for (f, text) in [("m.es", root), ("m/m_mission1.esp", "def main():\n    sleep(60)\n"), ("m/e.es", e)] {
+            std::fs::write(dir.join(f), text).unwrap();
+        }
+        let m = Arc::new(Mission::load("m", &dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = 0x062d_d95d;
+        let names = HashMap::from([((g, "o".to_string()), (4, 1)), ((g, "s".to_string()), (1, 2)), ((g, "d".to_string()), (22, 3))]);
+        let world: Shared = Default::default();
+        world.lock().unwrap().ready = true;
+        start(m, Arc::new(RowNames(names)), world.clone(), None);
+        let moved = || {
+            std::thread::sleep(TICK * 5);
+            std::mem::take(&mut world.lock().unwrap().commands).into_iter()
+                .filter_map(|c| if let Command::Object(k, ObjectOp::DevicePosition(p)) = c { Some((k.kind, p)) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(moved(), [(4, 4.0), (4, 10.0)]);
+        world.lock().unwrap().areas_change(HashSet::from([g]), HashSet::new());
+        assert_eq!(moved(), [(4, 1.0)]);
+        world.lock().unwrap().areas_change(HashSet::from([g]), HashSet::from([g]));
+        assert_eq!(moved(), [(22, 1.0)]);
+        world.lock().unwrap().areas_change(HashSet::from([5]), HashSet::from([g]));
+        assert_eq!(moved(), []);
+        world.lock().unwrap().somebody_down = true;
+        assert_eq!(moved(), [(4, 2.0)]);
+        world.lock().unwrap().stop = true;
     }
 
     #[test]

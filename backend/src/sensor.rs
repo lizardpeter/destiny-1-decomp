@@ -94,6 +94,8 @@ pub mod kind {
     pub const OBJECTIVE: u8 = 3;
     /// A player objective (A 0x80802A1B): crate::objectives.
     pub const PLAYER_OBJECTIVE: u8 = 32;
+    /// A device (A 0x80803217): content's own door, bridge or lift, which the scripts only move.
+    pub const DEVICE: u8 = 22;
     /// A trigger group (A 0x8080040E): a trigger volume's effect.
     pub const TRIGGER_GROUP: u8 = 30;
     /// Points by content alone: what an ability is aimed at (`action_point`) and a path's (`control_point_set`).
@@ -122,6 +124,7 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::PLAYER_MONITOR => Some("0x808006eb"),
         kind::PLAYER_OBJECTIVE => Some(crate::objectives::TYPE),
         kind::TRIGGER_GROUP => Some(TRIGGER_GROUP_TYPE),
+        kind::DEVICE => Some(DEVICE_TYPE),
         kind::SCOREBOARD => Some(crate::scoreboard::TYPE),
         kind::HARD_WIPE => Some(HARD_WIPE_TYPE),
         _ => None,
@@ -291,6 +294,20 @@ impl SequenceState {
         none_ref(&mut b, 0x18);
         invest::from_image(SEQUENCE_TYPE, &b)
     }
+}
+
+pub const DEVICE_TYPE: &str = "0x80803217";
+
+/// A device row's A value (`0x80803217`, 24 bytes): three channels {f32 value, i16 stamp, bool snap}. The client
+/// (`004040f0`) takes a channel's value when its stamp is above 0 and above the last one the object has had
+/// (`005d3eb0`): the first is the position, and the other two (`005d3d90`, `005d3e20`), an object's channels 0 and 1, are
+/// left alone with a stamp of 0.
+pub fn device_value(position: f32, stamp: i16, snap: bool) -> Value {
+    let mut b = vec![0u8; 24];
+    b[0..4].copy_from_slice(&position.to_le_bytes());
+    b[4..6].copy_from_slice(&stamp.to_le_bytes());
+    b[6] = snap.into();
+    invest::from_image(DEVICE_TYPE, &b)
 }
 
 /// A trigger group's A value (`0x8080040E`, 12 bytes): `+0` a trigger volume row, `+8` 1 on, 0 off (-1 nothing). The
@@ -1612,6 +1629,12 @@ pub(crate) mod tests {
         s.step = 0xFE;
         s.play(901);
         assert_eq!(step(&s), 1);
+    }
+
+    #[test]
+    fn a_device_goes_by_its_first_channel() {
+        let ch = |v: f32, stamp, snap| [Some(Value::Float(v)), Some(Value::Int(stamp)), Some(Value::Bool(snap))];
+        assert_eq!(device_value(0.5, 2, true), Value::Struct([ch(0.5, 2, true), ch(0.0, 0, false), ch(0.0, 0, false)].concat()));
     }
 
     #[test]

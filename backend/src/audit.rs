@@ -30,6 +30,8 @@ const DIE: u64 = 50;
 const FILM: u64 = 50;
 /// until a member has carried out its orders, a dropship flying away among them
 const CARRY_OUT: u64 = 50;
+/// The party fights before it walks on: with nothing new for so long, it goes to the areas that scripts ask about.
+const WALK_ON: u64 = 2000;
 const PATIENCE: u64 = 100;
 /// A mission in which nothing has happened for this long goes no further (the longest wait written in the
 /// scripts is far shorter).
@@ -45,6 +47,8 @@ struct LabState {
     over: bool,
     /// rows the scripts asked about since the last tick
     asked: BTreeSet<RowKey>,
+    /// groups whose area they asked about
+    areas: BTreeSet<u32>,
     /// what is unknown and waited on: the first and last tick, and why
     holds: BTreeMap<String, (u64, u64, BTreeSet<String>)>,
     notes: BTreeSet<String>,
@@ -105,6 +109,9 @@ impl Stage for Lab {
     }
     fn asked(&self, row: RowKey) {
         self.s.lock().unwrap().asked.insert(row);
+    }
+    fn asked_for_area(&self, group: u32) {
+        self.s.lock().unwrap().areas.insert(group);
     }
     fn holds(&self, on: &str, why: &BTreeSet<String>) -> bool {
         let mut s = self.s.lock().unwrap();
@@ -197,7 +204,13 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
                 due.entry(t + REACH).or_default().push(if k.kind == kind::PLAYER_MONITOR { Event::Inside(k, true) } else { Event::Reach(k) });
             }
         }
+        let to = if t > news + WALK_ON { std::mem::take(&mut s.areas) } else { BTreeSet::new() };
         let mut w = world.lock().unwrap();
+        if to.iter().any(|g| !w.areas.contains(g)) {
+            let now: HashSet<u32> = w.areas.iter().copied().chain(to).collect();
+            w.areas_change(now.clone(), now);
+            news = t;
+        }
         let new = std::mem::take(&mut w.commands);
         // (scenery that moves for ever, or a wave that comes back again and again, is no progress)
         for c in &new {

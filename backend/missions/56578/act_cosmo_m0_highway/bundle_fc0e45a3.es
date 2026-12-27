@@ -43,9 +43,25 @@ player_trigger pt_fallen_3_spawn
 player_trigger pt_exit
 object o_breach_cables
 object o_breach_doors_exit
+encounter_handle bundle_3c2f5ed5
 
 # D1 Reimagined's phase script calls this. The waves are already waiting.
 def begin_breach(): pass
+
+# Nor this: the chest is there from the start (breach_chest.es).
+def arm_chest(): pass
+
+# Somebody has been in the Breach: their scripts for the phases before it ask.
+def entered():
+    return sq_fallen_first_vandal.area_entered()
+
+# The Ghost's line after the first of them: the moment is D1 Reimagined's reading of a recording.
+@startup()
+script sc_line_first_vandal():
+    sleep_until(sq_fallen_first_vandal.was_reported_alive())
+    sleep_until(sq_fallen_first_vandal.alive_count() == 0)
+    sleep(3)
+    bundle_3c2f5ed5.seq_d_o3_10.cue_start()
 
 def wave(trigger, squads):
     sleep_until(trigger.is_triggered())

@@ -78,6 +78,11 @@ impl Wipe {
         }
     }
 
+    /// Somebody is dead and not back yet.
+    pub fn somebody_down(&self) -> bool {
+        !self.dead.is_empty()
+    }
+
     pub fn came_back(&mut self, who: u64) {
         self.dead.remove(&who);
     }

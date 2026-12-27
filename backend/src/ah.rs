@@ -607,6 +607,8 @@ struct Instance {
     /// the host's slice-set request for the whole group (the host teleport): (state, region);
     /// state 1 asks, 3 finishes, then it is dropped
     teleport: Option<(u8, i64)>,
+    /// the slice sets the party has been in, in the order in which it first came to them
+    way: Vec<i32>,
     wipe: crate::wipe::Wipe,
 }
 
@@ -728,6 +730,10 @@ pub struct Host {
     script_groups: std::collections::HashSet<u32>,
     /// each sequence's last step
     sequences: std::collections::HashMap<crate::sensor::RowKey, crate::sensor::SequenceState>,
+    /// the devices with rows of their own that the scripts have moved: the last stamp of each
+    devices: std::collections::HashMap<crate::sensor::RowKey, i16>,
+    /// the slice sets last told to the scripts (`tell_areas`)
+    told_areas: (Vec<i32>, Vec<i32>),
     /// what the scripts have done to each object
     objects: std::collections::HashMap<crate::sensor::RowKey, crate::sensor::ObjectState>,
     /// the mission's scripts, and the cinematic a script started
@@ -778,6 +784,8 @@ impl Default for Host {
             logged_squad_sense: false,
             objects: Default::default(),
             sequences: Default::default(),
+            devices: Default::default(),
+            told_areas: Default::default(),
             script: None,
             script_cinematic: None,
             opened_with: Default::default(),
@@ -864,6 +872,7 @@ impl Host {
     /// Apply what the scripts asked for since the last tick.
     fn script_tick(&mut self) {
         let Some(w) = self.script.clone() else { return };
+        self.tell_areas();
         let commands = std::mem::take(&mut w.lock().unwrap().commands);
         for c in commands {
             use crate::script::Command;
@@ -888,6 +897,11 @@ impl Host {
                 Command::Cinematic(k) => {
                     if !self.play_script_cinematic(k) {
                         self.go_to_cinematic(k);
+                    }
+                }
+                Command::Object(k, op) if k.kind == crate::sensor::kind::DEVICE => {
+                    if let crate::script::ObjectOp::DevicePosition(p) | crate::script::ObjectOp::SnapDevice(p) = op {
+                        self.move_device(k, p, matches!(op, crate::script::ObjectOp::SnapDevice(_)));
                     }
                 }
                 Command::Object(k, op) => {
@@ -1065,7 +1079,7 @@ impl Host {
         if self.script.is_none() {
             return;
         }
-        let (step, dark) = {
+        let (step, dark, down) = {
             let mut all = instances().lock().unwrap();
             let Some(i) = all.get_mut(&self.instance) else { return };
             let players: Vec<u64> = i.members.iter().map(|m| m.0).filter(|c| *c != 0).collect();
@@ -1073,8 +1087,11 @@ impl Host {
             if i.wipe.advance(&players, there, now) {
                 i.push_membership(0);
             }
-            (i.wipe.step(), i.wipe.dark)
+            (i.wipe.step(), i.wipe.dark, i.wipe.somebody_down())
         };
+        if let Some(w) = &self.script {
+            w.lock().unwrap().somebody_down = down;
+        }
         if step == std::mem::replace(&mut self.wiping, step) {
             return;
         }
@@ -1106,6 +1123,49 @@ impl Host {
             }
             _ => {}
         }
+    }
+
+    /// Send a device row to a position.
+    fn move_device(&mut self, k: crate::sensor::RowKey, position: f32, snap: bool) {
+        let stamp = self.devices.entry(k).or_default();
+        *stamp = stamp.saturating_add(1);
+        let stamp = *stamp;
+        let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, crate::sensor::device_value(position, stamp, snap)));
+        info!("activity host: device {:08X}/22/{}: to {position} (stamp {stamp}){}", k.group, k.index, if ok { "" } else { " (not in the table)" });
+    }
+
+    /// Tell the scripts where the players are, when that has changed: the groups of the slice sets they are in, and of
+    /// those that each of them is in or beyond, in the order in which the party first came to them.
+    fn tell_areas(&mut self) {
+        let Some(w) = self.script.clone() else { return };
+        let (now, passed) = {
+            let mut all = instances().lock().unwrap();
+            let Some(i) = all.get_mut(&self.instance) else { return };
+            let start = i.start_region() as i32;
+            let at: Vec<i32> = i.members.iter().filter(|m| m.0 != 0).map(|m| i.slice_sets.get(&m.0).map_or(start, |s| s.regions[0] as i32)).filter(|r| *r >= 0).collect();
+            if i.way.is_empty() {
+                i.way.push(start);
+            }
+            for r in &at {
+                if !i.way.contains(r) {
+                    i.way.push(*r);
+                }
+            }
+            let last = at.iter().filter_map(|r| i.way.iter().position(|w| w == r)).min();
+            let (mut now, passed) = (at, last.map_or(Vec::new(), |l| i.way[..=l].to_vec()));
+            now.sort();
+            now.dedup();
+            (now, passed)
+        };
+        if now.is_empty() || self.told_areas == (now.clone(), passed.clone()) {
+            return;
+        }
+        let Some(t) = crate::sensor::world_tables() else { return };
+        let Some((world, _, group)) = self.activity.and_then(|a| t.activity(a.0)) else { return };
+        let groups = |sets: &[i32]| sets.iter().flat_map(|s| t.rows(world, *s, group)).map(|r| r.key.group).collect::<std::collections::HashSet<u32>>();
+        w.lock().unwrap().areas_change(groups(&now), groups(&passed));
+        info!("activity host: the players are in slice sets {now:?} and past {passed:?}");
+        self.told_areas = (now, passed);
     }
 
     /// Take back what the scripts did to a row (after a wipe). An object they made is gone, one that only moved is where
@@ -1140,6 +1200,11 @@ impl Host {
                 let v = crate::sensor::object_value(o);
                 if let Some(t) = self.rows.as_mut() {
                     t.set_value(k, v);
+                }
+            }
+            kind::DEVICE => {
+                if self.devices.contains_key(&k) {
+                    self.move_device(k, 0.0, true);
                 }
             }
             kind::SEQUENCE => {
@@ -1735,7 +1800,7 @@ impl Host {
     pub fn register(&mut self, id: u64) {
         self.instance = id;
         if let Some(a) = self.activity {
-            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), sessions: Vec::new(), public_region: None, slice_sets: Default::default(), teleport: None, wipe: Default::default() });
+            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), sessions: Vec::new(), public_region: None, slice_sets: Default::default(), teleport: None, way: Vec::new(), wipe: Default::default() });
         }
     }
 
@@ -2580,7 +2645,7 @@ mod instance_tests {
         assert!(table.contains("9]}, 6}}"), "{table}");
         // a public instance keeps no region records; it starts in the region it hosts
         let mut inst = Instance { activity: (93, -1), kind: INSTANCE_PUBLIC, members: Vec::new(), sessions: Vec::new(),
-                                  public_region: None, slice_sets: Default::default(), teleport: None, wipe: Default::default() };
+                                  public_region: None, slice_sets: Default::default(), teleport: None, way: Vec::new(), wipe: Default::default() };
         inst.slice_sets.insert(1, SliceSets::start(56));
         assert!(inst.regions().is_empty());
         assert_eq!(inst.start_region(), 0);
@@ -2595,7 +2660,7 @@ mod instance_tests {
         assert_eq!(inst.region_of(1), 48);
         // a second public instance is linked to the mission host, not to the first public one
         let member = |kind| Instance { activity: (93, 0), kind, members: inst.members.clone(), sessions: Vec::new(), public_region: None,
-                                       slice_sets: Default::default(), teleport: None, wipe: Default::default() };
+                                       slice_sets: Default::default(), teleport: None, way: Vec::new(), wipe: Default::default() };
         let all: std::collections::HashMap<u64, Instance> =
             [(1, member(INSTANCE_PRIVATE)), (2, member(INSTANCE_PUBLIC)), (3, member(INSTANCE_PUBLIC))].into_iter().collect();
         let machine = machine_of(&Value::Int(0));

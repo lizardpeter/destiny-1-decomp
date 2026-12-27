@@ -433,6 +433,27 @@ A new Titan at level 2 with the Khvostov, a program walking, aiming and firing (
 - **The hangar:** "Find the ship", then "Clear out the Fallen": both squads killed, the activity completes, rewards, the outro played to its end, results 30 s later.
 - D1 Reimagined's notes say of many missions' triggers "declared and not waited on". Others may hold a player up in the same way; not checked.
 
+### D1 Reimagined's scripts of 2026-12-27
+
+Their copy (c3de6033) replaces that of 2026-12-23, but for the three raids. Those were written anew, King's Fall with commands per player (`next_user`,
+`holder`, `announce`), and ours for Crota's End and King's Fall go with the older files: `p3n1cillin__d1reimagined-source__4c6d3229`. The patrols' scripts (the beacons'
+missions) are not run yet. All others run to their end in the audit. What the new ones needed:
+
+| Command | Here |
+|---|---|
+| `area_entered()`, `area_passed()` | some player has been in a slice set that loads the row's group; every player is in one or beyond, in the order in which the party first came to them (`ah.rs`, `tell_areas`) |
+| `was_away()` | nobody is in the squad's area. (Their scripts stand still then and see the pause; ours go on.) |
+| `everyone_standing()` | nobody of the party is dead |
+| `cue_start()`, `cue_stop()`, `cue_mask(n)` | as `start`, `stop` and `set_switch_mask`, once a mission: the recorded lines and music, now in 245 of the files |
+| `is_over()` of the lifetime | a script has called `end_game()` |
+| a `device` with a row of its own (kind 22, `0x80803217`): doors, bridges, lifts | three channels {f32, i16 stamp, bool snap}; the client (`004040f0`) takes the first as the position when its stamp has risen |
+| `int n = 0` inside a function, `//`, arrays of numbers, a file that names its own root | as written |
+
+Still without effect: `hop_on` filters, temperaments, object filters, `loot`, `kill_incident_listener`.
+
+**In the game** (A Guardian Rises from the Breach to the hangar): every wave and the garage as before; the Ghost's lines start at their moments (O1 to O5); past
+the Fallen of the Divide and through the doorway the hangar's phase begins. The device rows and the other missions: not seen in the game.
+
 ### The end of A Guardian Rises, seen in the game
 
 Run from the hangar (`D1B_START_SLICE=104`) to the rewards screen on 2026-12-23, with a test program aiming and moving the player:

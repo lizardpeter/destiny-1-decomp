@@ -8,6 +8,8 @@
 act_cosmo_m0_highway_goto_nav obj_investigate_wall
 act_cosmo_m0_highway_goto_nav obj_get_weapon
 object o_weapon
+encounter_handle bundle_3c2f5ed5
+encounter_handle bundle_9243dffb
 
 script init(): pass
 
@@ -15,8 +17,10 @@ script complete(): pass
 
 script main():
     obj_investigate_wall.announce()
-    sleep_until(obj_investigate_wall.reached())
+    # (or a later area, for a player whose way led past the volume)
+    sleep_until(obj_investigate_wall.reached() or bundle_9243dffb.entered())
     obj_investigate_wall.finish()
+    bundle_3c2f5ed5.ghost_lines()
     obj_get_weapon.announce()
     # the host lays the starter rifle there (loot.rs)
     o_weapon.create()

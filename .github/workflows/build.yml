@@ -70,6 +70,10 @@ jobs:
           # the mission scripts the backend runs: D1 Reimagined's, as they are, with their licence, and ours
           mkdir -p dist/data/scripts dist/data/missions
           cp -r third_party/p3n1cillin__d1reimagined-source/ps4/scripts/56578/. dist/data/scripts/
+          # (the raids from the older copy that ours go with: backend/src/script.rs, mission_dir)
+          for w in third_party/p3n1cillin__d1reimagined-source__4c6d3229/ps4/scripts/56578/*; do
+            rm -rf "dist/data/scripts/$(basename "$w")" && cp -r "$w" dist/data/scripts/
+          done
           cp third_party/p3n1cillin__d1reimagined-source/LICENSE dist/data/scripts/LICENSE
           cp -r backend/missions/56578/. dist/data/missions/
           cp analysis/ps4-0133/incidents.tsv dist/data/
