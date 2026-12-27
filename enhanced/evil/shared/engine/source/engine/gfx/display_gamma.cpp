@@ -1,5 +1,5 @@
 // P0088: the brightness setting at the PC's display: the presenter draws the frame through the level's gamma
-// (native/gfx/display_output.h).
+// (native/gfx/backend/display_output.h).
 #include "engine/gfx/display_gamma.h"
 
 #include "native_submission.h"

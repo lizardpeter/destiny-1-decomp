@@ -111,5 +111,5 @@ for current, data, mode in (([(0, 16, 0, 0, 64)], raw, "recover"),
         for base in tables.values():
             base.close()
 PY
-"${CXX:-g++}" -std=c++20 -Wall -Wextra -Werror -O2 "${@}" native/tests/dx12_package.cpp native/gfx/tiling.cpp -o "$work/test"
+"${CXX:-g++}" -std=c++20 -Wall -Wextra -Werror -O2 "${@}" native/tests/dx12_package.cpp native/gfx/assets/tiling.cpp -o "$work/test"
 "$work/test" "$work/test.d1tx"
