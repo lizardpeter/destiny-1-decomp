@@ -401,12 +401,13 @@ in each squad's definition), x and y in metres, in the order the way passes them
   grey barrier here, and the same turn: the barrier's offset from the one puts the other's door at (415, -685, 8),
   on the way out of the garage.
 
-What the Breach still lacks, and what each needs:
+**The Fallen's entrances** (`bundle_fc0e45a3.es`, ours): 17 members of 13 squads are placed by their own rows with one order, `scripted_sequence(<action>)`:
+`fallen_drop`, `act_fallen_intro_vandal_drop`, `act_fallen_vault_left`, `act_fallen_vault_right`, `act_fallen_intro_grate_climb`. Which member has which is the table
+in D1 Reimagined's `d1-breach-waves.py`. **Seen in the game** by the bodies' heights in their first five seconds: the drops fall 4 to 6 m, land low and stand up;
+the Vandal swings down from 23.1 to 18.1; the grate's Dreg comes up from 13.6 to 15.6; the garage's five come from above and the exit squad and door followed their kills.
+Then they go to their tasks. Not judged: how the vaults look.
 
-- **The Fallen's entrances** (vaults, drops, the grate climb): a member's own row (kind 2, `0x80800868`) with a command
-  script at `+0xB0`, and its squad's count 0 for that cell. Needs a native such as `actor.enter(<action>)`. The actions
-  are in D1 Reimagined's `d1-breach-waves.py`.
-- The tripmines, the loot chest and the starter rifle are done, below.
+The tripmines, the loot chest and the starter rifle are done, below.
 
 **The waves in the game** (`D1B_START_SLICE=24`): each squad came on its own trigger, in the order 108, 110, 111, 112, 114, 115,
 116, 106, 107, also after four deaths. The test program did not win the garage fight, so the last squad and the door came at

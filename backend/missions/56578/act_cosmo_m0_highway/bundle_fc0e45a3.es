@@ -31,6 +31,24 @@ squad sq_fallen_garage_vandals_2
 squad sq_fallen_garage_vandals_3
 squad sq_fallen_garage_melee
 squad sq_fallen_garage_exit
+# who comes in by an entrance of its own
+squad_member sq_fallen_bouncedown_c__vandal_blade
+squad_member sq_fallen_wall_l_c__dreg
+squad_member sq_fallen_dropdown_e__dreg
+squad_member sq_fallen_1c__dreg
+squad_member sq_fallen_2__dreg_a
+squad_member sq_fallen_2__dreg_b
+squad_member sq_fallen_dropdown_f__dreg
+squad_member sq_fallen_dropdown_f__dreg1
+squad_member sq_fallen_floor_f__dreg
+squad_member sq_fallen_wall_r_f__dreg
+squad_member sq_fallen_dropdown_g__dreg
+squad_member sq_fallen_wall_l_g__dreg
+squad_member sq_fallen_garage_vandals_2__vandal_2
+squad_member sq_fallen_garage_vandals_3__vandal_3
+squad_member sq_fallen_garage_melee__dreg1
+squad_member sq_fallen_garage_melee__dreg2
+squad_member sq_fallen_garage_melee__dreg3
 player_trigger pt_fallen_1b_spawn
 player_trigger pt_fallen_c_spawn
 player_trigger pt_fallen_melee
@@ -63,6 +81,23 @@ script sc_line_first_vandal():
     sleep(3)
     bundle_3c2f5ed5.seq_d_o3_10.cue_start()
 
+# The entrances. Which member has which is the same table's; the actions were seen to play in this build under D1
+# Reimagined's host (the notes above, "Entrances"). A member with orders is placed by its own row, with its squad.
+command_script cs_drop():
+    scripted_sequence("fallen_drop")
+
+command_script cs_vandal_drop():
+    scripted_sequence("act_fallen_intro_vandal_drop")
+
+command_script cs_vault_left():
+    scripted_sequence("act_fallen_vault_left")
+
+command_script cs_vault_right():
+    scripted_sequence("act_fallen_vault_right")
+
+command_script cs_grate_climb():
+    scripted_sequence("act_fallen_intro_grate_climb")
+
 def wave(trigger, squads):
     sleep_until(trigger.is_triggered())
     for sq in squads:
@@ -76,28 +111,40 @@ script sc_wave_1b():
 @startup()
 script sc_wave_c():
     wave(pt_fallen_c_spawn, [sq_fallen_bouncedown_c, sq_fallen_wall_l_c])
+    sq_fallen_bouncedown_c__vandal_blade.execute(cs_vandal_drop())
+    sq_fallen_wall_l_c__dreg.execute(cs_vault_right())
 
 @startup()
 script sc_wave_melee():
     wave(pt_fallen_melee, [sq_fallen_dropdown_e])
+    sq_fallen_dropdown_e__dreg.execute(cs_drop())
 
 # The container hall
 @startup()
 script sc_wave_arena():
     wave(pt_fallen_arena_spawn, [sq_fallen_1c, sq_fallen_2])
+    sq_fallen_1c__dreg.execute(cs_drop())
+    sq_fallen_2__dreg_a.execute(cs_drop())
+    sq_fallen_2__dreg_b.execute(cs_drop())
 
 # The mines
 @startup()
 script sc_wave_mines():
     wave(pt_corr_spawn_b, [sq_fallen_dropdown_f])
+    sq_fallen_dropdown_f__dreg.execute(cs_drop())
+    sq_fallen_dropdown_f__dreg1.execute(cs_drop())
 
 @startup()
 script sc_wave_mines_melee():
     wave(pt_corr_spawn_b_melee, [sq_fallen_floor_f, sq_fallen_wall_r_f])
+    sq_fallen_floor_f__dreg.execute(cs_grate_climb())
+    sq_fallen_wall_r_f__dreg.execute(cs_vault_left())
 
 @startup()
 script sc_wave_mines_rear():
     wave(pt_corr_spawn_b_rear, [sq_fallen_dropdown_g, sq_fallen_wall_l_g, sq_fallen_h])
+    sq_fallen_dropdown_g__dreg.execute(cs_drop())
+    sq_fallen_wall_l_g__dreg.execute(cs_vault_right())
 
 # The garage: five Fallen, then three more from beyond the door once one of the five is left, or the
 # player is at the exit (the same table).
@@ -110,6 +157,11 @@ script sc_garage():
     sleep_until(pt_fallen_vandal_spawn.is_triggered() or pt_fallen_3_spawn.is_triggered() or pt_exit.is_triggered())
     for sq in [sq_fallen_garage_vandals_2, sq_fallen_garage_vandals_3, sq_fallen_garage_melee]:
         sq.place()
+    sq_fallen_garage_vandals_2__vandal_2.execute(cs_vandal_drop())
+    sq_fallen_garage_vandals_3__vandal_3.execute(cs_vandal_drop())
+    sq_fallen_garage_melee__dreg1.execute(cs_drop())
+    sq_fallen_garage_melee__dreg2.execute(cs_drop())
+    sq_fallen_garage_melee__dreg3.execute(cs_drop())
     # The way on is shut until this script opens it, so neither wait may last for ever: a Fallen out
     # of reach, or a squad the client never makes, must not shut the player in. Open values: both times.
     if not sleep_until_timeout(garage_left() <= 1 or pt_exit.is_triggered(), 300):
