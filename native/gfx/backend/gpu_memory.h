@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "vk/vk.h"
+#include "video_memory.h"
 
 namespace d1::nb {
 
@@ -32,6 +33,10 @@ public:
     Alloc image_memory(VkMemoryRequirements req, VkImage image, bool requires_dedicated, bool prefers_dedicated);
     void free(Alloc& a);
 
+    // Its share of the video memory asked for again (video); past the limit, blocks with nothing in them go back.
+    void poll();
+    VideoMemory video;
+
     uint64_t used() const { return used_; }
     uint64_t reserved() const { return reserved_; }
     size_t blocks() const { return blocks_.size(); }
@@ -49,7 +54,7 @@ private:
     };
     const vk::Context* ctx_ = nullptr;
     std::vector<Block> blocks_;
-    uint64_t used_ = 0, reserved_ = 0;
+    uint64_t used_ = 0, reserved_ = 0, dedicated_ = 0;  // (used: images; reserved: the blocks; dedicated: the rest)
 };
 
 }  // namespace d1::nb

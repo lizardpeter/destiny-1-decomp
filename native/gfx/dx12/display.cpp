@@ -137,12 +137,6 @@ void native_wait_flips_done() { Display::active().drain(); }
 uint64_t native_gpu_finished() { return Display::active().finished(); }
 void native_wait_gpu_finished(uint64_t seen, uint32_t us) { Display::active().wait_gpu(seen, us); }
 int32_t native_display_open() { Display::active(); return 1; }
-void native_flip_rate_hint(uint32_t rate) {
-    // As in the game presenter, this is telemetry. Vsync is a user setting.
-    static std::atomic<uint32_t> last{UINT_MAX};
-    if (last.exchange(rate, std::memory_order_relaxed) != rate)
-        std::fprintf(stderr, "DX12 display rate hint %u\n", rate);
-}
 void native_display_size(uint32_t& w, uint32_t& h) { Display::active().device.size(w, h); }
 void native_display_register_buffers(const uint64_t*, int count, uint32_t w, uint32_t h, uint32_t pitch) {
     if (count != int(dx12::Device::count) || !w || !h || pitch < w)

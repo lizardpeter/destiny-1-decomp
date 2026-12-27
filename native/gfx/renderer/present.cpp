@@ -16,107 +16,127 @@ bool Renderer::make_swapchain(uint32_t w, uint32_t h) {
     const VkSwapchainKHR made = sc.make(ctx, w, h);
     destroy_swapchain(true);
     if (!made) return false;
-    sc.adopt(ctx, made);
-    const VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    sc.ready.resize(sc.images.size());
-    for (auto& x : sc.ready) vkCreateSemaphore(ctx.device, &si, nullptr, &x);
-    sc.acquired.resize(opt.frames_in_flight + 2);
-    sc.acquire_serial.assign(sc.acquired.size(), 0);
-    for (auto& x : sc.acquired) vkCreateSemaphore(ctx.device, &si, nullptr, &x);
+    sc.adopt(ctx, made, opt.frames_in_flight);
+    for (VkImage x : sc.images) {
+        Image& t = *sc.targets.emplace_back(std::make_unique<Image>());
+        t.image = x, t.format = sc.format.format, t.w = sc.extent.width, t.h = sc.extent.height;
+        t.att_aspect = VK_IMAGE_ASPECT_COLOR_BIT, t.swap = 1;
+    }
     return true;
 }
 
 void Renderer::destroy_swapchain(bool keep_surface) {
-    if (sc.chain || !sc.acquired.empty()) wait_idle(), vkDeviceWaitIdle(ctx.device);
+    if (sc.chain) wait_idle(), vkDeviceWaitIdle(ctx.device);
     sc.output.forget_targets(ctx.device);
-    for (auto x : sc.ready) vkDestroySemaphore(ctx.device, x, nullptr);
-    for (auto x : sc.acquired) vkDestroySemaphore(ctx.device, x, nullptr);
-    sc.ready.clear(), sc.acquired.clear(), sc.acquire_serial.clear();
-    sc.slot = 0;
+    for (auto& t : sc.targets) t->image = VK_NULL_HANDLE, images.destroy(*t);  // (its views; the image is the swapchain's)
+    sc.targets.clear(), sc.settled = false;
     if (keep_surface) sc.retire(ctx);
     else sc.close(ctx);
 }
 
-// Blit the flipped video-out image into the window, letterboxed to keep its aspect ratio.
+// One of the window's images, waited for as long as `patience` (ns). (The swapchain and the queue are only used on this
+// thread: the lock is released while presentation may block, so the engine's threads keep recording.)
+bool Renderer::acquire(uint64_t patience, nb::WindowFrames::Frame& got) {
+    // (a semaphore can't be acquired with while a wait on it is pending: by the submissions finished, not by frames)
+    got.ticket = sc.frames.ticket(serial_done);
+    if (got.ticket == nb::WindowFrames::kNone) {
+        if (!patience) return false;
+        if (const uint64_t s = sc.frames.oldest_wait()) wait_serial(s);
+        if ((got.ticket = sc.frames.ticket(serial_done)) == nb::WindowFrames::kNone) return false;
+    }
+    const uint64_t begin = now_ns();
+    m.unlock();
+    const bool taken = sc.acquire(ctx, patience, got);
+    const uint64_t ns = now_ns() - begin;
+    m.lock();
+    st.t_acquire += ns;
+    st.max_acquire = std::max(st.max_acquire, ns);
+    if (!taken) sc.frames.over(got.ticket);
+    return taken;
+}
+
+// The window's image for a frame that begins in `display`, when it can be rendered there: the same size, no brightness
+// curve to put over it, the window not changing, and an image at hand (the last frame shown took one for this one: nothing
+// waits here). It starts black, on the list ahead of the frame's own; that list waits for the display to be done with it.
+Image* Renderer::window_target(uint32_t display, uint32_t w, uint32_t h) {
+    if (display >= nb::WindowFrames::kDisplays) return nullptr;
+    if (Image* const begun = sc.drawn(display)) return begun;
+    if (!sc.settled || sc.extent.width != w || sc.extent.height != h || g_display_gamma != 1.0f) return nullptr;
+    Recorder* const previous = upload_list();
+    std::optional<nb::WindowFrames::Frame> f;
+    if (up_rec.cur != UINT32_MAX) f = sc.frames.next();
+    if (f) {
+        Image* const t = sc.targets[f->image].get();
+        t->base = nb::display_base(display);
+        DisplayOutput::transition(rc().cmd, t->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        before_upload(t);
+        DisplayOutput::black(rc().cmd, t->image, VK_IMAGE_LAYOUT_GENERAL);
+        flush_uploads();
+        up_tickets.push_back(f->ticket);
+        sc.frames.draws(display, *f);
+    }
+    tr = previous;
+    return f ? sc.targets[f->image].get() : nullptr;
+}
+
+// The upload list, with the window's images that begin a frame on it.
+void Renderer::submit_acquired(uint32_t i) {
+    std::vector<VkSemaphoreSubmitInfo> waits;
+    for (const uint32_t t : up_tickets) waits.push_back(sc.wait_for(t)), sc.frames.waited(t, serial_next);
+    submit_sub(i, waits.data(), nullptr, uint32_t(waits.size()));
+    up_tickets.clear();
+}
+
+// The engine's finished frame to the window: it is there already, or goes there now, letterboxed to keep its aspect ratio.
 void Renderer::present(uint64_t addr) {
     if (sc.failed || !opt.window_size) return;
-    Image* const src = reinterpret_cast<Image*>(nb::display_image_of(addr));
+    const uint32_t display = nb::display_of(addr);
+    Image *const drawn = sc.drawn(display), *const src = drawn ? drawn : reinterpret_cast<Image*>(nb::display_image(display));
     if (!src) return;
     uint32_t ww = 0, wh = 0;
     opt.window_size(ww, wh);
-    if (!ww || !wh) return;  // minimised
-    if (sc.surface_lost) destroy_swapchain(false);
-    if (sc.stale(ww, wh) && !make_swapchain(ww, wh)) return;
-    const uint32_t slot = sc.slot;
-    // Binary acquire semaphores cannot be reused while a previous GPU wait is
-    // pending. Track actual submission completion rather than assuming cycling
-    // through N frame slots is sufficient.
-    if (sc.acquire_serial[slot] > serial_done) wait_serial(sc.acquire_serial[slot]);
-    // Reserve a command buffer before acquiring an image. If every slot is
-    // recorded but not submitted yet, don't acquire an image we cannot release.
-    begin_record();
-    if (rc().cur == UINT32_MAX) return;
-    uint32_t index = 0;
-    // (the swapchain and the queue are only used on this thread: the lock is released while
-    // presentation may block, so the engine's threads keep recording)
-    const uint64_t acquire_begin = now_ns();
-    m.unlock();
-    VkResult r = vkAcquireNextImageKHR(ctx.device, sc.chain, UINT64_MAX, sc.acquired[slot], VK_NULL_HANDLE, &index);
-    const uint64_t acquire_ns = now_ns() - acquire_begin;
-    m.lock();
-    st.t_acquire += acquire_ns;
-    st.max_acquire = std::max(st.max_acquire, acquire_ns);
-    if (!sc.shown(r, "vkAcquireNextImageKHR")) return submit();
-    sc.slot = (slot + 1) % uint32_t(sc.acquired.size());
-    end_pass();
-    order(&src, 1);  // (what rendered it, before the copy or blit reads it)
-    // sRGB-format sources: copy the bytes into a UNORM image first (a blit would decode them)
-    Image* from = src;
-    if (const VkFormat uf = fmt::unorm_of(src->format); uf != VK_FORMAT_UNDEFINED) {
-        if (!sc.raw || sc.raw->w != src->w || sc.raw->h != src->h || sc.raw->format != uf) {
-            bury(std::move(sc.raw));
-            sc.raw = make_image(uf, src->w, src->h, 1, 1, 1, false, false, false, false);
-        }
-        if (sc.raw) {
-            VkImageCopy c{};
-            c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            c.extent = {src->w, src->h, 1};
-            vkCmdCopyImage(rc().cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, sc.raw->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-            barrier();
-            from = sc.raw.get();
-        }
+    // A swapchain another is to take the place of stays until the frames begun in its images are over.
+    const bool changing = !ww || !wh || sc.surface_lost || sc.stale(ww, wh);
+    sc.settled = !changing && sc.drawable;
+    if (!drawn && changing) {
+        if (!ww || !wh || sc.frames.any_drawn()) return;  // (minimised, or a frame or two)
+        if (sc.surface_lost) destroy_swapchain(false);
+        if (!make_swapchain(ww, wh)) return;
+        sc.settled = sc.drawable;
     }
-    const float gamma = g_display_gamma;
-    const bool plain = gamma == 1.0f;
-    if (!plain) barrier(), rc().dstate.valid = false;  // (sampled; its own pipeline and dynamic state)
-    const bool shown = sc.output.record(ctx, pcache, rc().cmd,
-                     {from->image, plain ? VK_NULL_HANDLE : view(from, VK_IMAGE_VIEW_TYPE_2D, {}, 0, false).view, from->w, from->h},
-                     {sc.images[index], sc.format.format, sc.extent}, gamma, slot, uint32_t(sc.acquired.size()));
-    if (static bool told = false; !shown && !std::exchange(told, true)) log("native renderer: BLOCKER: the brightness setting can't be drawn");
-    VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    wait.semaphore = sc.acquired[slot];
-    wait.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-    signal.semaphore = sc.ready[index];
-    signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    submit(&wait, &signal);
-    sc.acquire_serial[slot] = serial_next - 1;
-    nb::LowLatencyModes::Present named;
-    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, nb::low_latency().before_present(named)};
-    pi.waitSemaphoreCount = 1;
-    pi.pWaitSemaphores = &sc.ready[index];
-    pi.swapchainCount = 1;
-    pi.pSwapchains = &sc.chain;
-    pi.pImageIndices = &index;
+    if (!up_tickets.empty()) submit_recorded({});  // (a frame that drew nothing: its image's beginning)
+    begin_record();
+    if (rc().cur == UINT32_MAX) return;  // (before an image is acquired: it couldn't be given back)
+    nb::WindowFrames::Frame f;
+    if (drawn) f = *sc.frames.drawn(display), sc.frames.ends(display);
+    else if (const auto ahead = sc.frames.next()) f = *ahead;
+    else if (!acquire(1'000'000'000, f)) return submit();
+    end_pass();
+    order(&src, 1);  // (what rendered it, before it is shown or read)
+    const DisplayOutput::Target window{sc.images[f.image], sc.format.format, sc.extent};
+    if (drawn) ++sc.drawn_frames, sc.output.finish(ctx, rc().cmd, window, uint32_t(sc.acquired.size()));
+    else {
+        ++sc.put_frames;
+        const bool plain = g_display_gamma == 1.0f;
+        if (!plain) barrier(), rc().dstate.valid = false;  // (sampled; its own pipeline and dynamic state)
+        const bool shown = sc.output.record(ctx, pcache, rc().cmd,
+                         {src->image, plain ? VK_NULL_HANDLE : view(src, VK_IMAGE_VIEW_TYPE_2D, {}, 0, false).view, src->w, src->h},
+                         window, g_display_gamma, f.ticket, uint32_t(sc.acquired.size()));
+        if (static bool told = false; !shown && !std::exchange(told, true)) log("native renderer: BLOCKER: the brightness setting can't be drawn");
+    }
+    const VkSemaphoreSubmitInfo wait = sc.wait_for(f.ticket), signal = sc.signal_of(f.image);
+    submit(drawn ? nullptr : &wait, &signal);
+    if (!drawn) sc.frames.waited(f.ticket, serial_next - 1);
     const uint64_t present_begin = now_ns();
     m.unlock();
-    r = vkQueuePresentKHR(ctx.queue, &pi);
-    nb::low_latency().after_present();
+    const bool shown = sc.show(ctx.queue, f.image);
     const uint64_t present_ns = now_ns() - present_begin;
     m.lock();
     st.t_present_call += present_ns;
     st.max_present_call = std::max(st.max_present_call, present_ns);
-    sc.shown(r, "vkQueuePresentKHR");
+    // Images for the frames that begin before the next one is shown, if the display has them free now.
+    sc.settled &= shown, sc.frames.over(f.ticket);
+    while (sc.settled && src->w == sc.extent.width && src->h == sc.extent.height && sc.frames.wants_more() && acquire(0, f)) sc.frames.acquired(f);
 }
 
 // End of a frame: limit how far the CPU runs ahead, and housekeeping.
@@ -272,7 +292,8 @@ bool Renderer::save_image(Image* img, const char* path) {
 void Renderer::dump(uint64_t addr, uint32_t, uint32_t, uint64_t frame) {
     if (!opt.frames_dir) return;
     char path[512];
-    if (Image* disp = reinterpret_cast<Image*>(nb::display_image_of(addr))) {
+    const uint32_t display = nb::display_of(addr);
+    if (Image* const disp = sc.drawn(display) ? sc.drawn(display) : reinterpret_cast<Image*>(nb::display_image(display))) {
         std::snprintf(path, sizeof path, "%s/f%06llu.ppm", opt.frames_dir, (unsigned long long)frame);
         save_image(disp, path);
     }

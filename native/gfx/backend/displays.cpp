@@ -27,11 +27,11 @@ void set_display_image(uint32_t index, uintptr_t image) {
     std::lock_guard l(g_m);
     if (index < kDisplays) g_displays[index].image = image;
 }
-uintptr_t display_image_of(uint64_t base) {
+uint32_t display_of(uint64_t base) {
     std::lock_guard l(g_m);
-    for (const auto& d : g_displays)
-        if (d.base && d.base == base) return d.image;
-    return 0;
+    for (uint32_t i = 0; i < kDisplays; ++i)
+        if (base && g_displays[i].base == base) return i;
+    return kDisplays;
 }
 
 }  // namespace d1::nb

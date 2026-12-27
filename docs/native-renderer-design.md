@@ -15,12 +15,35 @@
 | `renderer/submission.cpp`, `present.cpp`, `queries.cpp` | command buffers to the GPU and what may be reused, frames to the window, occlusion |
 | `renderer/api.cpp`, `stats.cpp` | the calls of `render_api.h`; figures for the log |
 | `backend/render_sync.h` | when the GPU must wait: every barrier between passes, copies and the engine's sync calls (tests/render_sync_test.cpp) |
+| `backend/video_memory.h`, `gpu_memory.h` | how much video memory this game may use and how full it is, whether the CPU reaches it (Resizable BAR); the blocks images live in (tests/video_memory_test.cpp) |
+| `backend/window_chain.h`, `window_frames.h`, `display_output.h` | the window's swapchain, its images handed to frames, notices and scaling (tests/window_frames_test.cpp) |
 | `backend/` (the rest) | parts that know nothing of a frame: memory, images, descriptors, samplers, shader library, window, latency |
 | `../src/device/` | the engine's side: what its overridden device layer calls (`device_lists.h`), the contexts' state worked out for a draw, their lists, the constant memory, submission |
 | `assets/texture_asset.h` | a package's texture, read as it loads: header to a PC description, tiled bytes to rows (tests/texture_asset_test.cpp) |
 
 The renderer's files are compiled as one, and the device's (unity builds, `native/CMakeLists.txt`): a draw takes some
 500 ns and goes through several of them. Each also compiles by itself.
+
+### Video memory (P0218)
+
+- The limit is the system's own figure for this game (`VK_EXT_memory_budget`), asked for four times a second; four fifths of
+  the card without it. `D1_NG_VRAM_MB` sets a smaller one, to see what happens past it.
+- The engine drops a texture's sharpest mip to stay inside the console's memory. The image keeps it, and shows it, while there is room.
+- From 80% full, textures that come without their sharpest mip are made without room for it. From 90%, images are made again
+  without it (a quarter of the memory): first those that never had it, then those the engine let go, longest ago first; from
+  97% also those it wants. Down to 86%, 256 textures at a look. Empty 256 MiB blocks go back to the driver.
+- With Resizable BAR, or an integrated GPU, a loaded model's data is written straight into video memory; else through a
+  staging page and a GPU copy. The log's first video memory line says which.
+- Render targets don't share memory with each other yet.
+
+### Frames to the window (P0219)
+
+- A frame begins in one of the window's own images when it has the window's size, the brightness setting is at its default and
+  vsync is off. The engine's last passes and its HUD then draw into the window; nothing is copied.
+- Otherwise it is rendered in an image of ours and put in the window at the end: scaled, or through the brightness curve. With
+  vsync a frame's image is asked for as late as possible, so that no finished frame waits in line behind another.
+- Images are acquired ahead, right after a frame is shown and without waiting; none free means that frame goes the other way.
+- A swapchain that has to go (a new size, another mode) stays until the frames begun in its images are over.
 
 What is still in the console's form, and is converted once: shader programs (at the first start, stored) and the
 packages' textures (header and tiling, as each loads). The engine's own names for formats (data and number format codes)

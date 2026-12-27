@@ -32,11 +32,12 @@ void print_stats() {
             "and commands %.2f ms, submit %.2f ms, waiting for the GPU %.2f ms", double(s.t_set) / f / 1e6,
             double(s.t_pipe) / f / 1e6, double(s.t_cmd) / f / 1e6, double(s.t_submit) / f / 1e6, double(s.t_wait) / f / 1e6);
     if (const double f = double(s.frames - s.t_frames); f > 0)
-        log("native renderer: presentation ms avg/max: acquire %.2f/%.2f, queue present %.2f/%.2f, frame end %.2f/%.2f (cache save %.2f/%.2f)",
+        log("native renderer: presentation ms avg/max: acquire %.2f/%.2f, queue present %.2f/%.2f, frame end %.2f/%.2f (cache save %.2f/%.2f) | frames rendered in the window's own image %llu, put there %llu",
             double(s.t_acquire) / f / 1e6, double(s.max_acquire) / 1e6,
             double(s.t_present_call) / f / 1e6, double(s.max_present_call) / 1e6,
             double(s.t_frame_end) / f / 1e6, double(s.max_frame_end) / 1e6,
-            double(s.t_cache_save) / f / 1e6, double(s.max_cache_save) / 1e6);
+            double(s.t_cache_save) / f / 1e6, double(s.max_cache_save) / 1e6,
+            (unsigned long long)std::exchange(g->sc.drawn_frames, 0), (unsigned long long)std::exchange(g->sc.put_frames, 0));
     if (s.gpu_span_count) {
         const double f = double(std::max<uint64_t>(1, s.frames - s.t_frames));
         log("native renderer: GPU timestamp spans: %.2f ms summed per frame, %.3f ms mean / %.3f ms max per completed submission (%llu samples; spans may overlap)",
@@ -125,20 +126,7 @@ void print_stats() {
         if (const uint64_t expired = g->expired_gpu_results.exchange(0))
             log("native renderer: %llu delayed results rejected (mapping expired or unwritable)", (unsigned long long)expired);
         {
-            size_t live = 0;
-            {
-                std::shared_lock lk(g->ntex_mu);
-                for (uint32_t id = 1; id < g->ntex_next; ++id)
-                    if (const auto* e = g->ntex[id].load(std::memory_order_relaxed)) live += e->img != nullptr;
-            }
-            log("native renderer: engine textures: %zu live, %llu events, %llu uploads (%.1f MiB), %llu top mips dropped, "
-                "%llu images created, %llu retired, %llu rejected | loader %.1f ms, engine-thread copies %.1f ms",
-                live, (unsigned long long)g->ntex_events.exchange(0), (unsigned long long)g->ntex_uploads.exchange(0),
-                double(g->ntex_bytes.exchange(0)) / 1048576.0, (unsigned long long)g->ntex_drops.exchange(0),
-                (unsigned long long)g->ntex_created.exchange(0), (unsigned long long)g->ntex_retired.exchange(0),
-                (unsigned long long)g->ntex_rejected.exchange(0),
-                double(g->ntex_ns.exchange(0)) / 1e6,
-                double(g->ntex_snapshot_ns.exchange(0)) / 1e6);
+            g->print_texture_stats();
             size_t blive = 0, bready = 0, dlive = 0;
             {
                 std::shared_lock lk(g->nbuf_mu);

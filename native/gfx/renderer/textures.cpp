@@ -42,6 +42,7 @@ Renderer::NativeTexture* Renderer::engine_texture_entry(void* obj, uint32_t hand
     e->handle = handle;
     e->top = 0xff;
     e->hi_bound = false;
+    e->first = 0, e->dropped = 0;
     e->made = made ? obj : nullptr;
     e->memory = 0;
     e->asset = made ? *made : assets::read_texture_asset(obj);
@@ -101,10 +102,11 @@ void Renderer::engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uin
             else if (low) e->memory = low;  // (else the top mip released: the low chain stays where it is)
             assets::set_resident_mips(e->asset, high != 0);
             e->hi_bound = high != 0;
-            if (!high && e->top != 0xff && e->top <= 1) {  // (the top mip dropped: mips 1.. stay as they are)
-                if (e->top == 0) e->top = 1, ++ntex_drops, native_texture_publish(*e);
-                return;
-            }
+            // The engine lets the sharpest mip go for its own memory's sake (the console's). The image has it still, and
+            // shows it, until video memory runs short (trim_textures). Wanted again, there is nothing to load.
+            if (!high && e->top == 0 && !e->dropped) e->dropped = ++ntex_clock, ++ntex_drops;
+            if (high && e->top == 0) e->dropped = 0;
+            if (high ? e->top == 0 : e->top <= 1) return;
             break;
         }
         }
@@ -194,7 +196,7 @@ void Renderer::native_texture_publish(NativeTexture& e) {
     uint64_t packed = dummy_view(e);
     if (e.img && e.top != 0xff) {
         Image* img = e.img.get();
-        const uint32_t first = std::min<uint32_t>(e.top, img->levels - 1);
+        const uint32_t first = std::min<uint32_t>(e.top - std::min(e.top, e.first), img->levels - 1);  // (of the image's levels)
         const ViewHandle vh = view(img, e.asset.desc.shape, e.asset.desc.swizzle, first, false);
         packed = uint64_t(vh.id) | uint64_t((vh.dim & 3) | ((vh.kind & 3) << 2)) << 32 | uint64_t(vh.filterable ? 1 : 0) << 40 |
                  1ull << 41;
@@ -257,6 +259,10 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
     const uint32_t full_d = is3d ? (a.streamed ? std::max<uint32_t>(1, a.full_depth) : ts.depth) : 1;
     const uint32_t levels = authored ? std::max<uint32_t>(1, a.full_levels) : ts.levels;
     if (!full_w || !full_h || !levels || levels > tiling::kMaxMips || dst0 >= levels) { ++ntex_rejected; return; }
+    // Without its sharpest mip an image takes a quarter: so for a chain that has none while memory is tight, and for any
+    // streamed texture when it is full. (With room, the whole at once: the mip arrives into it.)
+    const nb::Room room = heap.video.room();
+    uint32_t first = a.streamed && levels > 1 && room >= (dst0 ? nb::Room::Tight : nb::Room::Full) ? 1 : 0;
     const uint32_t n = std::min(ts.levels, levels - dst0);  // (the builder composes five mips; a texture may have fewer)
 
     // The levels as plain rows.
@@ -297,14 +303,20 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
     {
         std::shared_lock r(ntex_mu);
         if (e->gen != j.gen) return;
-        const Image* cur = e->img.get();
-        if (cur && cur->format == f && cur->w == full_w && cur->h == full_h && cur->d == full_d && cur->layers == ts.layers &&
-            cur->levels == levels && cur->cube == cube && cur->is3d == is3d)
-            target = e->img.get();
+        Image* const cur = e->img.get();
+        const auto fits = [&](uint32_t k) {
+            return cur->w == std::max(1u, full_w >> k) && cur->h == std::max(1u, full_h >> k) && cur->d == (is3d ? std::max(1u, full_d >> k) : full_d) && cur->levels == levels - k;
+        };
+        if (cur && cur->format == f && cur->layers == ts.layers && cur->cube == cube && cur->is3d == is3d && fits(e->first) && (dst0 >= e->first || first))
+            target = cur, first = e->first;
     }
     std::unique_ptr<Image> fresh;
     if (!target) {
-        fresh = make_image(f, full_w, full_h, full_d, ts.layers, levels, cube, is3d, false, false);
+        const auto make = [&](uint32_t k) {
+            return make_image(f, std::max(1u, full_w >> k), std::max(1u, full_h >> k), is3d ? std::max(1u, full_d >> k) : full_d, ts.layers, levels - k, cube, is3d, false, false);
+        };
+        fresh = make(first);
+        if (!fresh && !first && a.streamed && levels > 1) fresh = make(first = 1);  // (no memory for the whole)
         if (!fresh) { ++ntex_rejected; return; }
         target = fresh.get();
     }
@@ -329,12 +341,14 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
                 std::memcpy(dst + (uint64_t(z) * dh + y) * dw * bytes, src + (uint64_t(z) * sh + y) * sw * bytes,
                             uint64_t(dw) * bytes);
         VkBufferImageCopy& r = regions[k];
+        if (dl < first) continue;  // (a mip the image is without)
         r.bufferOffset = base_off + doff[k];
-        r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, dl, 0, is3d ? 1u : ts.layers};
+        r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, dl - first, 0, is3d ? 1u : ts.layers};
         r.imageExtent = {std::max(1u, full_w >> dl), std::max(1u, full_h >> dl), is3d ? std::max(1u, full_d >> dl) : 1u};
     }
     before_upload(target);
-    vkCmdCopyBufferToImage(rc().cmd, sb.buf, target->image, VK_IMAGE_LAYOUT_GENERAL, n, regions.data());
+    const uint32_t without = first > dst0 ? first - dst0 : 0;
+    vkCmdCopyBufferToImage(rc().cmd, sb.buf, target->image, VK_IMAGE_LAYOUT_GENERAL, n - without, regions.data() + without);
     if (own) subs[rc().cur].staging.push_back(sb);
     flush_uploads();
     std::unique_ptr<Image>& old = replaced;
@@ -349,12 +363,112 @@ void Renderer::native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& 
             e->img = std::move(fresh);
             ++ntex_created;
         }
-        e->top = uint8_t(dst0);
+        e->first = uint8_t(first), e->top = uint8_t(std::max(dst0, first));
         native_texture_publish(*e);
     }
     if (old) ++ntex_retired;
     ++ntex_uploads;
     ntex_bytes += dtotal;
+}
+
+// The loader's thread: the engine's textures as they come, and between them the video memory's limit.
+void Renderer::texture_loader() {
+    uint64_t looked = 0;
+    for (;;) {
+        NativeTextureJob j;
+        {
+            std::unique_lock lk(ntex_qm);
+            ntex_cv.wait_for(lk, std::chrono::milliseconds(250), [&] { return !ntex_q.empty(); });
+            if (!ntex_q.empty()) j = std::move(ntex_q.front()), ntex_q.pop_front();
+        }
+        const uint64_t t0 = now_ns();
+        if (t0 - looked > 250'000'000) looked = t0, trim_textures();
+        if (!j.tex) continue;
+        std::unique_ptr<Image> replaced;
+        native_texture_load(j, replaced);  // (publishes the texture's new view)
+        ntex_ns += now_ns() - t0;
+        if (replaced) { std::lock_guard lk(m); bury(std::move(replaced)); }
+    }
+}
+
+// Past the video memory's limit: images made again without their sharpest mip (a quarter of the memory), those the engine
+// has let go first, the longest ago before the others; then, when memory is full, those it still wants. The copies run
+// ahead of every list submitted later; the old image goes once the GPU is done with it. A mip trimmed and wanted again
+// comes back with the engine's next event for it.
+void Renderer::trim_textures() {
+    std::lock_guard lk(m);
+    heap.poll();
+    uint64_t excess = heap.video.excess();
+    if (!excess) return;
+    struct Candidate { uint64_t order; uint32_t id, gen; Image* img; };
+    std::vector<Candidate> found;
+    {
+        std::shared_lock r(ntex_mu);
+        for (uint32_t id = 1; id < ntex_next; ++id) {
+            const NativeTexture* e = ntex[id].load(std::memory_order_relaxed);
+            if (!e || !e->img || !e->asset.streamed || e->first || e->top == 0xff || e->img->levels < 2) continue;
+            if (e->top == 0 && !e->dropped && heap.video.room() < nb::Room::Full) continue;
+            // (first the images whose sharpest mip never came: nothing is lost)
+            found.push_back({e->top ? 0 : e->dropped ? e->dropped : UINT64_MAX - e->img->mem.size, id, e->gen, e->img.get()});
+        }
+    }
+    std::sort(found.begin(), found.end(), [](const Candidate& a, const Candidate& b) { return a.order < b.order; });
+    if (found.size() > 256) found.resize(256);  // (at a look: the memory comes back a few frames on, and is counted then)
+    Recorder* const previous = upload_list();
+    if (!found.empty() && rc().cur != UINT32_MAX) {
+        flush_uploads(), barrier();
+        for (const Candidate& c : found) {
+            if (!excess) break;
+            Image& o = *c.img;
+            auto small = make_image(o.format, std::max(1u, o.w >> 1), std::max(1u, o.h >> 1), o.is3d ? std::max(1u, o.d >> 1) : o.d, o.layers, o.levels - 1,
+                                    o.cube, o.is3d, false, false);
+            if (!small) break;
+            before_upload(small.get());
+            VkImageCopy r[tiling::kMaxMips]{};
+            for (uint32_t k = 0; k < small->levels; ++k) {
+                r[k].srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, k + 1, 0, o.is3d ? 1u : o.layers};
+                r[k].dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, k, 0, o.is3d ? 1u : o.layers};
+                r[k].extent = {std::max(1u, small->w >> k), std::max(1u, small->h >> k), o.is3d ? std::max(1u, small->d >> k) : 1u};
+            }
+            vkCmdCopyImage(rc().cmd, o.image, VK_IMAGE_LAYOUT_GENERAL, small->image, VK_IMAGE_LAYOUT_GENERAL, small->levels, r);
+            const uint64_t back = o.mem.size - std::min(o.mem.size, small->mem.size);
+            {
+                std::unique_lock w(ntex_mu);
+                NativeTexture& e = *ntex[c.id].load(std::memory_order_relaxed);
+                if (e.gen != c.gen || e.img.get() != c.img) { bury(std::move(small)); continue; }  // (released meanwhile)
+                std::swap(e.img, small);
+                e.first = 1, e.top = std::max<uint8_t>(e.top, 1), e.dropped = 0;
+                native_texture_publish(e);
+            }
+            bury(std::move(small));
+            excess -= std::min(excess, back), ++ntex_trimmed;
+        }
+        flush_uploads();
+    }
+    tr = previous;
+}
+
+void Renderer::print_texture_stats() {
+    size_t live = 0, kept = 0, without = 0, streamed = 0, sharp = 0;
+    uint64_t kept_bytes = 0;
+    {
+        std::shared_lock lk(ntex_mu);
+        for (uint32_t id = 1; id < ntex_next; ++id) {
+            const NativeTexture* e = ntex[id].load(std::memory_order_relaxed);
+            if (!e || !e->img) continue;
+            ++live, without += e->first != 0;
+            if (e->asset.streamed) ++streamed, sharp += e->top == 0;
+            if (e->dropped) ++kept, kept_bytes += e->img->mem.size / 4 * 3;
+        }
+    }
+    const auto n = [](std::atomic<uint64_t>& v) { return (unsigned long long)v.exchange(0); };
+    log("native renderer: engine textures: %zu live, %llu events, %llu uploads (%.1f MiB), %llu images created, %llu retired, %llu rejected | "
+        "loader %.1f ms, engine-thread copies %.1f ms", live, n(ntex_events), n(ntex_uploads), double(ntex_bytes.exchange(0)) / 1048576.0,
+        n(ntex_created), n(ntex_retired), n(ntex_rejected), double(ntex_ns.exchange(0)) / 1e6, double(ntex_snapshot_ns.exchange(0)) / 1e6);
+    static constexpr const char* rooms[] = {"room to spare", "tight", "over the limit", "full"};
+    log("native renderer: video memory: %.0f of %.0f MiB (%s) | streamed textures: %zu, %zu with their sharpest mip; the engine let %llu go, "
+        "%zu kept (%.0f MiB); %llu trimmed, %zu without", double(heap.video.used()) / 1048576.0, double(heap.video.limit()) / 1048576.0,
+        rooms[int(heap.video.room())], streamed, sharp, n(ntex_drops), kept, double(kept_bytes) / 1048576.0, n(ntex_trimmed), without);
 }
 
 }  // namespace d1::ng

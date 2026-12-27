@@ -218,15 +218,14 @@ struct GeoBlock {
     std::map<uint64_t, uint64_t> free;  // offset -> size
 };
 
-// Window presentation.
+// Window presentation: a frame at the window's size is rendered in the window's own image (window_frames.h); another is
+// put there at its end (DisplayOutput).
 struct Swapchain : nb::WindowChain {
-    std::vector<VkSemaphore> acquired;  // per frame slot
-    std::vector<uint64_t> acquire_serial; // last submission consuming each acquire semaphore
-    std::vector<VkSemaphore> ready;     // per swapchain image
-    uint32_t slot = 0;
+    std::vector<std::unique_ptr<Image>> targets;  // the swapchain's images, as render targets
+    bool settled = false;    // the chain is the one the window wants (as of the last frame shown)
     bool failed = false;     // no surface / no swapchain support: stop trying
-    DisplayOutput output;        // the frame's copy into the window
-    std::unique_ptr<Image> raw;  // UNORM copy of an sRGB video-out image (blit without decoding)
+    DisplayOutput output;
+    Image* drawn(uint32_t display) const { const auto f = frames.drawn(display); return f ? targets[f->image].get() : nullptr; }
 };
 
 struct Renderer {
@@ -502,6 +501,8 @@ struct Renderer {
         const void* made = nullptr;    // the object of a texture the engine described at its creation (else an asset)
         std::vector<uint8_t> written;  // a texture the engine writes (engine_texture_write): level 0, rows tight
         uint8_t top = 0xff;            // lowest mip with valid contents; 0xff before the first upload
+        uint8_t first = 0;             // the authored mip that is the image's level 0 (1: made or trimmed without the sharpest)
+        uint64_t dropped = 0;          // when the engine let its sharpest mip go (0: it wants it); the image keeps it while there is room
         std::atomic<uint64_t> view{0}; // the slot's view: id | (dim | kind << 2) << 32 | filterable << 40 | 1 << 41
     };
     struct NativeTextureJob {
@@ -522,7 +523,7 @@ struct Renderer {
     std::deque<NativeTextureJob> ntex_q;
     bool ntex_on = false;
     alignas(64) std::atomic<uint64_t> ntex_gen{1};  // bumped whenever a texture's view changes
-    std::atomic<uint64_t> ntex_events{0}, ntex_uploads{0}, ntex_drops{0}, ntex_created{0}, ntex_retired{0},
+    std::atomic<uint64_t> ntex_events{0}, ntex_uploads{0}, ntex_drops{0}, ntex_trimmed{0}, ntex_clock{0}, ntex_created{0}, ntex_retired{0},
         ntex_rejected{0}, ntex_bytes{0}, ntex_ns{0}, ntex_snapshot_ns{0};
     enum class TexEvent { bind, repoint, mips };
     void engine_texture_event(void* obj, uint32_t handle, TexEvent ev, uint64_t low, uint64_t high);
@@ -535,6 +536,9 @@ struct Renderer {
     void engine_textures_released(uint32_t pool, const void* made);
     bool engine_texture_resident(const void* obj);
     void native_texture_load(NativeTextureJob& j, std::unique_ptr<Image>& replaced);
+    void texture_loader();
+    void trim_textures();
+    void print_texture_stats();
     void native_texture_publish(NativeTexture& e);  // (with ntex_mu held exclusively)
     // Native buffers: one per engine vertex or index buffer object, which holds its reference
     // (kBufferRef | id: VertexBufferData::native_buffer, IndexBufferData::native_buffer). A buffer the
@@ -660,7 +664,8 @@ struct Renderer {
     // submissions
     void begin_record();
     void submit(const VkSemaphoreSubmitInfo* wait = nullptr, const VkSemaphoreSubmitInfo* signal = nullptr);
-    void submit_sub(uint32_t i, const VkSemaphoreSubmitInfo* wait = nullptr, const VkSemaphoreSubmitInfo* signal = nullptr);
+    void submit_sub(uint32_t i, const VkSemaphoreSubmitInfo* wait = nullptr, const VkSemaphoreSubmitInfo* signal = nullptr, uint32_t waits = 1);
+    void submit_acquired(uint32_t i);
     void submit_recorded_group(const uint32_t* slots,size_t count);
     uint64_t grouped_submissions=0,queue_calls_saved=0;
     uint64_t min_live_submit() const;
@@ -923,6 +928,9 @@ struct Renderer {
     bool make_swapchain(uint32_t w, uint32_t h);
     void destroy_swapchain(bool keep_surface);
     void present(uint64_t addr);
+    bool acquire(uint64_t patience, nb::WindowFrames::Frame& got);
+    Image* window_target(uint32_t display, uint32_t w, uint32_t h);
+    std::vector<uint32_t> up_tickets;  // the acquires the upload list's next submission waits for
     void end_frame();
     void dump(uint64_t addr, uint32_t w, uint32_t h, uint64_t frame);
     bool save_image(Image* img, const char* path);

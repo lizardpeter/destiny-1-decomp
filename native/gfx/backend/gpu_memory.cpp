@@ -69,14 +69,14 @@ Alloc GpuMemory::image_memory(VkMemoryRequirements req, VkImage image, bool requ
         dai.image = image;
         a.mem = allocate(req, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &dai);
         a.size = req.size, a.offset = 0, a.block = -1;
-        if (a.mem) used_ += req.size;
+        if (a.mem) used_ += req.size, dedicated_ += req.size;
         return a;
     };
     if (requires_dedicated || prefers_dedicated || req.size >= (64ull << 20)) return dedicated();
     for (int pass = 0; pass < 2; ++pass) {
         for (size_t bi = 0; bi < blocks_.size(); ++bi) {
             auto& b = blocks_[bi];
-            if (b.type != type) continue;
+            if (!b.mem || b.type != type) continue;
             // best fit: the smallest free ranges that can hold the size, until one does once aligned
             for (auto it = b.by_size.lower_bound(req.size); it != b.by_size.end(); ++it) {
                 ++scans;
@@ -109,9 +109,22 @@ Alloc GpuMemory::image_memory(VkMemoryRequirements req, VkImage image, bool requ
         ++blocks_made;
         nb.add(0, nb.size);
         reserved_ += nb.size;
-        blocks_.push_back(std::move(nb));
+        const auto gone = std::find_if(blocks_.begin(), blocks_.end(), [](const Block& b) { return !b.mem; });
+        if (gone != blocks_.end()) *gone = std::move(nb);  // (a block's place: its images name it)
+        else blocks_.push_back(std::move(nb));
     }
     return dedicated();
+}
+
+void GpuMemory::poll() {
+    if (video.room() >= Room::Over)
+        for (Block& b : blocks_)
+            if (b.mem && b.free.size() == 1 && b.free.begin()->second == b.size) {
+                vkFreeMemory(ctx_->device, b.mem, nullptr);
+                reserved_ -= b.size;
+                b = Block{};
+            }
+    video.update(reserved_ + dedicated_, reserved_ + dedicated_ - used_);
 }
 
 void GpuMemory::free(Alloc& a) {
@@ -119,6 +132,7 @@ void GpuMemory::free(Alloc& a) {
     used_ -= a.size;
     if (a.block < 0) {
         vkFreeMemory(ctx_->device, a.mem, nullptr);
+        dedicated_ -= a.size;
     } else {
         auto& blk = blocks_[size_t(a.block)];
         auto& fr = blk.free;

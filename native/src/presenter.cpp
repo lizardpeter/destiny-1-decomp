@@ -87,10 +87,6 @@ NativeFlipCompletion native_flip_completion() {
     const auto& s=g_vo.status;
     return {s.flip_arg,s.tsc,s.gc_queue_num,s.flip_pending_num};
 }
-void native_flip_rate_hint(uint32_t rate) {
-    static uint32_t last = ~0u;
-    if (rate != last) { log("display: flip rate %u (%s)", rate, rate == 0 ? "60 Hz" : rate == 1 ? "30 Hz" : "20 Hz"); last = rate; }
-}
 void native_display_gamma(float gamma) {
     log("display: gamma %.3f (the brightness setting)", gamma);
     ng::set_display_gamma(gamma);

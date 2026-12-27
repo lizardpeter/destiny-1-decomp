@@ -200,9 +200,9 @@ void flip(uint64_t addr, uint32_t w, uint32_t h, uint64_t frame, bool dump) {
     if (!g) return;
     std::lock_guard lk(g->m);
     ++g->st.frames;
-    if (addr) g->present(addr);
-    if (dump && addr) g->dump(addr, w, h, frame);
+    if (dump && addr) g->dump(addr, w, h, frame);  // (first: a frame drawn in the window's image is the window's once shown)
     else g->frame_first_submit = g->submit_seq.load();
+    if (addr) g->present(addr);
     g->end_frame();
 }
 void set_display_gamma(float gamma) { g_display_gamma = gamma; }

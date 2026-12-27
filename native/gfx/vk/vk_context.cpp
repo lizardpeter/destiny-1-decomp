@@ -294,6 +294,7 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
         anti_lag.pNext = e14.pNext, e14.pNext = &anti_lag, ctx.anti_lag = true;
     }
 
+    if (has_extension(exts, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) dev_exts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME), ctx.memory_budget = true;
     // The game's constant memory is read by the GPU in place (imported host memory).
     if (has_extension(exts, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)) {
         dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);

@@ -12,6 +12,6 @@ void set_display_buffers(int start, const uint64_t* bases, int n);  // (a buffer
 uint64_t display_base(uint32_t index);
 uintptr_t display_image(uint32_t index);
 void set_display_image(uint32_t index, uintptr_t image);
-uintptr_t display_image_of(uint64_t base);  // (the image of the buffer registered at base; 0: none)
+uint32_t display_of(uint64_t base);  // (the buffer registered at base; kDisplays: none)
 
 }  // namespace d1::nb

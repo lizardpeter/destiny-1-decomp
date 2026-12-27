@@ -3026,3 +3026,12 @@ The slots (slot, offset, functions):
   same shares as before: 79% of the engine's waits done at their pass's end, 13% with nothing to wait for, 0.478 attachments ordered per pass.
 - Compiled apart, a draw took a fifth longer (about 560 ns against 470, a driver that takes no time). Compiled as one, with a draw's path in one
   file and nothing allocated at a pass's end, old and new are level (alternated: 603, 532 ns before; 564 and the last run's after). Runs vary by 10%.
+
+## 2026-12-27: video memory, and frames in the window's own images
+
+- In Earth patrol 1,692 textures are streamed and 353 have their sharpest mip; the engine let about 40 go in the whole start
+  (640x360). So keeping those is worth 8 MiB there, not much. The other 1,300 images held room for a mip that never came:
+  without it, image memory is 854 MiB in 6 blocks, against about 1.76 GiB.
+- With a limit it can't meet (`D1_NG_VRAM_MB=4300`; the software driver counts the whole process), 1,003 textures were made
+  smaller while the world loaded, and the frame in the world is whole.
+- The engine measured whether to show 30 or 60 frames a second on the console's display. Only our log read it.

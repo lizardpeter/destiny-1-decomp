@@ -67,12 +67,13 @@ void Renderer::submit(const VkSemaphoreSubmitInfo* wait, const VkSemaphoreSubmit
     Sub& sb = subs[rc().cur];
     if (sb.timepool) vkCmdWriteTimestamp2(sb.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, sb.timepool, 1);
     vkEndCommandBuffer(sb.cmd);
-    submit_sub(rc().cur, wait, signal);
+    if (&rc() == &up_rec && !up_tickets.empty()) submit_acquired(rc().cur);
+    else submit_sub(rc().cur, wait, signal);
     rc().cur = UINT32_MAX;
     rc().cmd = VK_NULL_HANDLE;
 }
 
-void Renderer::submit_sub(uint32_t i, const VkSemaphoreSubmitInfo* wait, const VkSemaphoreSubmitInfo* signal) {
+void Renderer::submit_sub(uint32_t i, const VkSemaphoreSubmitInfo* wait, const VkSemaphoreSubmitInfo* signal, uint32_t waits) {
     Sub& sb = subs[i];
     VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cbi.commandBuffer = sb.cmd;
@@ -80,7 +81,7 @@ void Renderer::submit_sub(uint32_t i, const VkSemaphoreSubmitInfo* wait, const V
     VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2, nb::low_latency().submission(frame)};
     si.commandBufferInfoCount = 1;
     si.pCommandBufferInfos = &cbi;
-    si.waitSemaphoreInfoCount = wait ? 1 : 0;
+    si.waitSemaphoreInfoCount = wait ? waits : 0;
     si.pWaitSemaphoreInfos = wait;
     // the timeline semaphore counts completed submissions (waited for without the lock)
     VkSemaphoreSubmitInfo sig[2]{};

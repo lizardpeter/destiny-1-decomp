@@ -263,23 +263,7 @@ void Renderer::start_loader() {
     loader.detach();
     log("native renderer: engine resources are prepared on the native asset loader when the engine loads or moves them");
     ntex_on = true;
-    std::thread([this] {
-        for (;;) {
-            NativeTextureJob j;
-            {
-                std::unique_lock lk(ntex_qm);
-                ntex_cv.wait(lk, [&] { return !ntex_q.empty(); });
-                j = std::move(ntex_q.front()), ntex_q.pop_front();
-            }
-            if (j.tex) {
-                const uint64_t t0 = now_ns();
-                std::unique_ptr<Image> replaced;
-                native_texture_load(j, replaced);  // (publishes the texture's new view)
-                ntex_ns += now_ns() - t0;
-                if (replaced) { std::lock_guard lk(m); bury(std::move(replaced)); }
-            }
-        }
-    }).detach();
+    std::thread([this] { texture_loader(); }).detach();
     log("native renderer: engine textures are native textures: the engine object carries the id, built from the engine's bind and mip events");
 }
 

@@ -19,7 +19,7 @@ typedef VkResult(VKAPI_PTR* PFN_vkReleaseFullScreenExclusiveModeEXT)(VkDevice, V
 #define D1_VK_INSTANCE_FUNCS(X) \
     X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties2) \
     X(vkGetPhysicalDeviceFeatures2) X(vkGetPhysicalDeviceQueueFamilyProperties) \
-    X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceFormatProperties) X(vkCreateDevice) \
+    X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceMemoryProperties2) X(vkGetPhysicalDeviceFormatProperties) X(vkCreateDevice) \
     X(vkGetDeviceProcAddr) X(vkEnumerateDeviceExtensionProperties) X(vkDestroySurfaceKHR) \
     X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) \
     X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR)
@@ -85,6 +85,7 @@ struct Context {
     bool host_image_copy = false;     // VK 1.4 hostImageCopy feature
     float max_anisotropy = 0;         // samplerAnisotropy's maxSamplerAnisotropy; 0 without the feature
     bool conditional_rendering = false;  // VK_EXT_conditional_rendering
+    bool memory_budget = false;          // VK_EXT_memory_budget
     bool host_memory_import = false;     // VK_EXT_external_memory_host
     bool exclusive_fullscreen = false;   // VK_EXT_full_screen_exclusive (Windows)
     bool reflex = false;                 // VK_NV_low_latency2 with VK_KHR_present_id

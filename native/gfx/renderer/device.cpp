@@ -28,6 +28,7 @@ bool Renderer::init(const Options& o) {
         log("native renderer: %s", err);
         return false;
     }
+    heap.video.init(ctx);
     nb::low_latency().open(ctx);
     if (const char* v = std::getenv("D1_NG_GPU_TIMING"); v && std::atoi(v)) {
         uint32_t n = 0;

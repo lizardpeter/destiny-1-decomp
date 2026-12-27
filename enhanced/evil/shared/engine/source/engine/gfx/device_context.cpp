@@ -852,20 +852,12 @@ D1_GAME_ABI bool device_submit_queued_enhanced(GfxDevice* device) {
                 if (s2.flip_tsc != 0) {
                     const int64_t a = s2.arg;
                     if (g->last_arg < a || (a < 1000 && g->last_arg > 1000000)) {
-                        const uint64_t submitted = s2.submit_tsc;
-                        const int64_t freq = game_function<D1_GAME_ABI int64_t()>(0x00068ea0)();
-                        if (g->flip_rate == 0) g->flip_rate = 1;
-                        else if (image_global<double>(0x0165fe38) < double(uint64_t(s2.flip_tsc - submitted)) / double(freq)) {
-                            g->flip_rate = 0;
-                            game_function<D1_GAME_ABI uint64_t()>(0x00068e80)();
-                        }
                         g->last_flip_tsc = s2.flip_tsc;
                         g->last_arg = a;
                     }
                 }
                 i = (i + 1) % 8;
             } while (i != start);
-            native_flip_rate_hint(g->flip_rate);  // P0023
 #ifdef D1_DX12
             // The DX12 display carries timing with the fence it enqueues.
             native_dx12_present(arg + 1, image_global<uint32_t*>(0x026e4860), g->last_label);
@@ -1002,7 +994,6 @@ D1_GAME_ABI bool gfx_device_init_enhanced(GfxDevice* device, GfxGlobals* globals
     device->globals->shown_buffer = 0;
     put<uint32_t>(device->globals, 0x98, 3);
     put<uint32_t>(device->globals, 0xA8, 1);
-    native_flip_rate_hint(1);
     native_display_register_buffers(buffers, 3, device->display_width, device->display_height, device->display_width);
     auto* indices = game_function<D1_GAME_ABI uint16_t*(uint64_t, uint32_t)>(0x000b4a60)(0x20000, 0xE);
     device->globals->quad_indices = indices;

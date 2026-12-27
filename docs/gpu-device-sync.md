@@ -87,7 +87,7 @@ So the ring order is main, workers, main.
 - If the entry is not a flip list: `sceGnmSubmitCommandBuffers(rec+0x24, rec+0x30, rec+0x430, rec+0x230, rec+0x530)`.
 - If it is a flip list:
   - It records GPU timing in `G+0x13310 [8 x 0x20]` (described below).
-  - It calls `sceVideoOutSetFlipRate(G+0x80, G+0x13428)`. The engine switches 30/60 Hz by measuring flip intervals, which is why the log toggles "flip rate 0/1".
+  - It calls `sceVideoOutSetFlipRate(G+0x80, G+0x13428)`. The engine switches 30/60 Hz by measuring flip intervals; on PC that choice is gone (P0219).
   - It calls `sceGnmSubmitAndFlipCommandBuffers(count, dcbs, dcbsizes, ccbs, ccbsizes, G+0x80 videoHandle, G+0xB0 buffer index, flipMode 1, flipArg = ++G+0x13418)`.
   - On failure it builds a tiny list on the current GfxContext (`f80c90` label write, `f81220` NOP marker) and resubmits it.
 
@@ -159,7 +159,7 @@ SubmitAndFlip's side effects (our HLE `sceGnmSubmitAndFlipCommandBuffers`) are:
 
 Keep them, minus the DCB parsing. `sceGnmSubmitDone` can be a no-op. `InsertWaitFlipDone` maps to swapchain image acquisition.
 
-**GPU timing ring:** `G+0x13310 [8 x {flipArg, submitTsc, flipTsc, gc/pending}]`. It is only used to choose the flip rate (`G+0x13428`, threshold `DAT_0165FE38`); our SetFlipRate only logs.
+**GPU timing ring:** `G+0x13310 [8 x {flipArg, submitTsc, flipTsc, gc/pending}]`. It is only used to choose the flip rate (`G+0x13428`, threshold `DAT_0165FE38`); the PC build has none.
 
 ## 3. Other places the CPU waits for or reads GPU results
 

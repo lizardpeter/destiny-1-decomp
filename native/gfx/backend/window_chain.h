@@ -1,11 +1,12 @@
 // The window's swapchain: its surface, format, present mode and images, and the display it has to itself in exclusive
-// fullscreen. Used on the presenting thread alone; what semaphores a frame waits on is the renderer's.
+// fullscreen, and its images' way through the renderer's frames. The driver's calls are the presenting thread's alone.
 #pragma once
 #include <chrono>
 #include <cstdint>
 #include <vector>
 
 #include "../vk/vk.h"
+#include "window_frames.h"
 #include "window_wish.h"
 
 namespace d1::nb {
@@ -19,7 +20,14 @@ struct WindowChain {
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
     VkExtent2D extent{};
     std::vector<VkImage> images;
+    std::vector<VkSemaphore> ready;     // per image: signalled when it can be shown
+    std::vector<VkSemaphore> acquired;  // per ticket: signalled when the display is done with the image
+    WindowFrames frames;
+    uint64_t drawn_frames = 0, put_frames = 0;  // (statistics: rendered in the window's image, or put there at the end)
     bool exclusive = false;  // this chain has the display to itself
+    // The engine's passes can render into its images (every use a render target has, and images enough to hand them out
+    // ahead). Not with vsync: there a frame's image is asked for as late as it can be, so that no frame waits in line.
+    bool drawable = false;
 
     // The surface (ctx: made with its window system's extensions) and its format. False: this GPU can't show in it.
     bool open(const vk::Context& ctx, vk::WindowSystem system, void* display, uint64_t window);
@@ -28,15 +36,26 @@ struct WindowChain {
     // A chain for a window of w x h; the old one is left to the caller (made: the new one, null while the window has no
     // size or on failure, which is logged).
     VkSwapchainKHR make(const vk::Context& ctx, uint32_t w, uint32_t h);
-    void adopt(const vk::Context& ctx, VkSwapchainKHR made);  // (after the old one is gone)
-    void retire(const vk::Context& ctx);                      // the chain
+    void adopt(const vk::Context& ctx, VkSwapchainKHR made, uint32_t frames_in_flight);  // (after the old one is gone)
+    void retire(const vk::Context& ctx);                      // the chain (the GPU idle)
     void close(const vk::Context& ctx);                       // the chain and the surface
+    // An image, waited for as long as `patience` (ns), and its ticket (f.ticket, from frames.ticket()).
+    bool acquire(const vk::Context& ctx, uint64_t patience, WindowFrames::Frame& f);
+    // Shows an image that is ready, with what the driver's latency modes want to know.
+    bool show(VkQueue queue, uint32_t image);
+    // The wait for an acquired image, and the signal that it can be shown.
+    VkSemaphoreSubmitInfo wait_for(uint32_t ticket) const { return whole(acquired[ticket]); }
+    VkSemaphoreSubmitInfo signal_of(uint32_t image) const { return whole(ready[image]); }
     // The result of an acquire or a present: true if the frame is on its way, else what to do is noted (a new chain, a new
     // surface).
     bool shown(VkResult r, const char* call);
     bool surface_lost = false;
 
 private:
+    static VkSemaphoreSubmitInfo whole(VkSemaphore s) {
+        VkSemaphoreSubmitInfo i{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        return i.semaphore = s, i.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, i;
+    }
     uint32_t want_w_ = 0, want_h_ = 0;
     PresentMode want_mode_ = PresentMode::Immediate;
     uint64_t want_monitor_ = 0, refused_monitor_ = 0;

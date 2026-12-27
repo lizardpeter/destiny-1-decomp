@@ -35,11 +35,10 @@ bool WindowChain::open(const Context& ctx, WindowSystem system, void* display, u
     std::vector<VkSurfaceFormatKHR> formats(n);
     vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.gpu, surface, &n, formats.data());
     format = formats.empty() ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR} : formats[0];
-    for (const auto& f : formats)
-        if ((f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-            format = f;
-            break;
-        }
+    // (the engine's display format first: its passes then draw into the window with the pipelines they have)
+    for (const VkFormat want : {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM})
+        for (const auto& f : formats)
+            if (f.format == want && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) format = f;
     return true;
 }
 
@@ -67,7 +66,11 @@ VkSwapchainKHR WindowChain::make(const Context& ctx, uint32_t w, uint32_t h) {
     size.width = std::clamp(size.width, caps.minImageExtent.width, std::max(caps.minImageExtent.width, caps.maxImageExtent.width));
     size.height = std::clamp(size.height, caps.minImageExtent.height, std::max(caps.minImageExtent.height, caps.maxImageExtent.height));
     if (!size.width || !size.height) return VK_NULL_HANDLE;  // minimised
+    constexpr VkImageUsageFlags kCopied = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    constexpr VkImageUsageFlags kDrawn = kCopied | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
     uint32_t count = std::max(caps.minImageCount, mode == VK_PRESENT_MODE_MAILBOX_KHR ? 3u : 2u);
+    drawable = mode != VK_PRESENT_MODE_FIFO_KHR && (caps.supportedUsageFlags & kDrawn) == kDrawn && (!caps.maxImageCount || caps.maxImageCount >= count + 2);
+    if (drawable) count += 2;
     if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = surface;
@@ -76,7 +79,7 @@ VkSwapchainKHR WindowChain::make(const Context& ctx, uint32_t w, uint32_t h) {
     ci.imageColorSpace = format.colorSpace;
     ci.imageExtent = size;
     ci.imageArrayLayers = 1;
-    ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.imageUsage = drawable ? kDrawn : kCopied;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
     ci.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
@@ -116,12 +119,17 @@ VkSwapchainKHR WindowChain::make(const Context& ctx, uint32_t w, uint32_t h) {
     return made;
 }
 
-void WindowChain::adopt(const Context& ctx, VkSwapchainKHR made) {
+void WindowChain::adopt(const Context& ctx, VkSwapchainKHR made, uint32_t frames_in_flight) {
     chain = made;
     uint32_t n = 0;
     vkGetSwapchainImagesKHR(ctx.device, chain, &n, nullptr);
     images.resize(n);
     vkGetSwapchainImagesKHR(ctx.device, chain, &n, images.data());
+    ready.resize(n), acquired.resize(frames_in_flight + 2 + WindowFrames::kAhead);
+    const VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (auto* const all : {&ready, &acquired})
+        for (VkSemaphore& s : *all) vkCreateSemaphore(ctx.device, &si, nullptr, &s);
+    frames.reset(uint32_t(acquired.size()));
     exclusive = false, again_ = std::chrono::steady_clock::time_point::max();
     if (made_exclusive_) {
         const VkResult r = vkAcquireFullScreenExclusiveModeEXT(ctx.device, chain);
@@ -131,8 +139,8 @@ void WindowChain::adopt(const Context& ctx, VkSwapchainKHR made) {
         else told_ = true, log("native renderer: exclusive fullscreen: the display is not given yet (%d); asked for every second", int(r));
     }
     low_latency().swapchain(chain);
-    log("native renderer: presenting %s%s, format %d, %ux%u, %u images", present_mode_name(mode), exclusive ? ", exclusive fullscreen" : "",
-        int(format.format), extent.width, extent.height, n);
+    log("native renderer: presenting %s%s, format %d, %ux%u, %u images%s", present_mode_name(mode), exclusive ? ", exclusive fullscreen" : "",
+        int(format.format), extent.width, extent.height, n, drawable ? ", drawn into by the game's own passes at this size" : "");
 }
 
 void WindowChain::retire(const Context& ctx) {
@@ -140,8 +148,12 @@ void WindowChain::retire(const Context& ctx) {
     if (exclusive) vkReleaseFullScreenExclusiveModeEXT(ctx.device, chain);
     exclusive = false;
     if (chain) vkDestroySwapchainKHR(ctx.device, chain, nullptr);
+    for (auto* const all : {&ready, &acquired}) {
+        for (VkSemaphore s : *all) vkDestroySemaphore(ctx.device, s, nullptr);
+        all->clear();
+    }
     chain = VK_NULL_HANDLE;
-    images.clear();
+    images.clear(), frames.reset(0);
 }
 void WindowChain::close(const Context& ctx) {
     retire(ctx);
@@ -149,8 +161,23 @@ void WindowChain::close(const Context& ctx) {
     surface = VK_NULL_HANDLE, surface_lost = false;
 }
 
+bool WindowChain::acquire(const Context& ctx, uint64_t patience, WindowFrames::Frame& f) {
+    return shown(vkAcquireNextImageKHR(ctx.device, chain, patience, acquired[f.ticket], VK_NULL_HANDLE, &f.image), "vkAcquireNextImageKHR");
+}
+
+bool WindowChain::show(VkQueue queue, uint32_t image) {
+    LowLatencyModes::Present named;
+    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, low_latency().before_present(named)};
+    pi.waitSemaphoreCount = pi.swapchainCount = 1;
+    pi.pWaitSemaphores = &ready[image], pi.pSwapchains = &chain, pi.pImageIndices = &image;
+    const VkResult r = vkQueuePresentKHR(queue, &pi);
+    low_latency().after_present();
+    return shown(r, "vkQueuePresentKHR");
+}
+
 bool WindowChain::shown(VkResult r, const char* call) {
     if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) return true;
+    if (r == VK_NOT_READY || r == VK_TIMEOUT) return false;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) {
         // (another program took the display, or the window lost the focus: taken again with the next chain)
         if (r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) exclusive = false;

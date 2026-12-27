@@ -1,5 +1,5 @@
 #pragma once
-// The presented frame into the window's image: letterboxed to keep its aspect ratio, copied, or drawn through the
+// The presented frame into the window's image, when it wasn't rendered there (window_frames.h): letterboxed to keep its aspect ratio, copied, or drawn through the
 // gamma of the game's brightness setting (P0088) when that isn't the default. Notices (display_notice.h) go over it.
 #include <algorithm>
 #include <cstring>
@@ -46,9 +46,7 @@ public:
         constexpr VkImageLayout kCopy = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         transition(cmd, to.image, VK_IMAGE_LAYOUT_UNDEFINED, kCopy);
         if (w != to.extent.width || h != to.extent.height) {
-            const VkClearColorValue black{};
-            const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            vkCmdClearColorImage(cmd, to.image, kCopy, &black, 1, &all);
+            black(cmd, to.image, kCopy);
             transition(cmd, to.image, kCopy, kCopy);
         }
         VkImageBlit b{};
@@ -61,16 +59,19 @@ public:
         notice(ctx, cmd, to, kCopy, slots);
         return true;
     }
+    // Over a frame rendered in the window's image itself (in GENERAL), which is ready to be shown after it.
+    void finish(const Context& ctx, VkCommandBuffer cmd, Target to, uint32_t slots) { ++frame_, notice(ctx, cmd, to, VK_IMAGE_LAYOUT_GENERAL, slots); }
     // The window's images are going (the GPU idle).
     void forget_targets(VkDevice device) {
         for (VkImageView& v : views_) vkDestroyImageView(device, v, nullptr), v = VK_NULL_HANDLE;
     }
 
-private:
-    struct Rect {
-        int32_t x, y;
-        uint32_t w, h;
-    };
+    static void black(VkCommandBuffer cmd, VkImage image, VkImageLayout layout) {
+        constexpr VkClearColorValue none{};
+        constexpr VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, image, layout, &none, 1, &all);
+    }
+    // An image of the window from one layout to another (UNDEFINED: what is in it is let go).
     static void transition(VkCommandBuffer cmd, VkImage image, VkImageLayout before, VkImageLayout after) {
         VkImageMemoryBarrier2 ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
         ib.srcStageMask = ib.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -84,6 +85,12 @@ private:
         di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &ib;
         vkCmdPipelineBarrier2(cmd, &di);
     }
+
+private:
+    struct Rect {
+        int32_t x, y;
+        uint32_t w, h;
+    };
     // The panel and the notice of the moment over the window's image, which goes from `layout` to the presentation's.
     void notice(const Context& ctx, VkCommandBuffer cmd, Target to, VkImageLayout layout, uint32_t slots) {
         // (what was let go of `slots` frames ago is in no command buffer any more)

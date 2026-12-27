@@ -23,20 +23,13 @@ bool Renderer::geo_alloc(uint64_t size, int& block, uint64_t& off, bool device_l
                     }
                     return true;
                 }
-        static const size_t max_blocks = [] {
-            const char* v = std::getenv("D1_NG_GEO_MB");  // geometry cache budget (default 1 GiB)
-            return size_t(std::clamp<long long>((v ? std::atoll(v) : 1024) / 64, 1, kMaxGeoBlocks));
-        }();
-        if (geo_blocks.capacity() < max_blocks) geo_blocks.reserve(max_blocks);  // (first call, before any reader)
-        if (pass || geo_blocks.size() >= max_blocks) return false;
-        // Preserve at least half of the budget for CPU-written/dynamic geometry.
-        // The device-local pool does not consume a BAR mapping.
-        if (device_local && size_t(std::count_if(geo_blocks.begin(), geo_blocks.end(),
-                [](const GeoBlock& b) { return b.device_local; })) >= max_blocks / 2) return false;
+        if (geo_blocks.capacity() < kMaxGeoBlocks) geo_blocks.reserve(kMaxGeoBlocks);  // (first call, before any reader)
+        if (pass || geo_blocks.size() >= kMaxGeoBlocks) return false;
         GeoBlock nb;
         nb.device_local = device_local;
         constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-        if (device_local)
+        if (device_local && heap.video.direct()) nb.buf = make_buffer(64ull << 20, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, true);
+        else if (device_local)
             nb.buf = make_native_buffer(64ull << 20, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, false);
         else
@@ -199,9 +192,12 @@ uint32_t Renderer::engine_buffer_bind(uint32_t ref, uint64_t object, uint32_t ha
     return kBufferRef | id;
 }
 
-// A loaded buffer's bytes, on their way to its device-local memory: written to a staging page in the engine's call,
-// copied on the GPU ahead of the next lists submitted (record_buffer_copies), so ahead of every draw that can name it.
+// A loaded buffer's bytes into its device-local memory: written there where the CPU reaches it (nothing names the memory
+// yet, and a submission sees what the CPU wrote before it), else to a staging page in the engine's call, copied on the GPU
+// ahead of the next lists submitted (record_buffer_copies), so ahead of every draw that can name it.
 bool Renderer::buffer_copy(int block, uint64_t off, const uint8_t* bytes, uint64_t size) {
+    ++nbuf_uploads, nbuf_bytes += size;
+    if (uint8_t* const map = geo_blocks[size_t(block)].buf.map) return std::memcpy(map + off, bytes, size), true;
     std::lock_guard lk(buf_copy_m);
     StagingSpan span;
     if (!buf_pages.empty()) span = staging_span(buf_pages.back().size, buf_page_used, size);
@@ -217,7 +213,6 @@ bool Renderer::buffer_copy(int block, uint64_t off, const uint8_t* bytes, uint64
     std::memcpy(to, bytes, size);
     std::memset(to + size, 0, span.size - size);
     buf_copies.push_back({buf_pages.back().buf, block, {span.offset, off, span.size}});
-    ++nbuf_uploads, nbuf_bytes += size;
     return true;
 }
 

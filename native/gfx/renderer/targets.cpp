@@ -19,10 +19,11 @@ Image* Renderer::color_target(uint32_t ref) {
 }
 
 // The engine put display buffer `index` in record 1 (00818e20, from present_prepare): a fill of record 1
-// whose image is that buffer's (made here at its first use: 8_8_8_8 unorm, alt channel order, as the
+// whose image is the window's own when the frame can go straight there, else that buffer's (made here at its first use: 8_8_8_8 unorm, alt channel order, as the
 // engine's display format 0xF2E00A). Its fill reference; kNoFill: no image.
 uint32_t Renderer::display_record(uint32_t index, uint32_t w, uint32_t h) {
-    auto* img = reinterpret_cast<Image*>(nb::display_image(index));
+    Image* img = window_target(index, w, h);
+    if (!img) img = reinterpret_cast<Image*>(nb::display_image(index));
     if (const uint64_t base = nb::display_base(index); !img && base) {  // (on the upload list: the present thread records nothing)
         Recorder* const prev = upload_list();
         if (up_rec.cur != UINT32_MAX) img = make_color_target(0, base, fmt::vk_format(10, 0), w, h, 1), flush_uploads();

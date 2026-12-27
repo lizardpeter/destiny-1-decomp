@@ -130,6 +130,7 @@ add_library(d1_gfx STATIC
   gfx/backend/render_targets.cpp
   gfx/backend/engine_shaders.cpp
   gfx/backend/gpu_memory.cpp
+  gfx/backend/video_memory.cpp
   gfx/backend/images.cpp
   gfx/backend/render_sync.cpp
   gfx/backend/descriptors.cpp
@@ -403,7 +404,7 @@ add_test(NAME frame-pace COMMAND frame-pace-test)
 add_executable(low-latency-test tests/low_latency_test.cpp gfx/backend/low_latency.cpp)
 target_include_directories(low-latency-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
 add_test(NAME low-latency COMMAND low-latency-test)
-add_executable(camera-latch-test tests/camera_latch_test.cpp gfx/backend/camera_latch.cpp gfx/backend/gpu_memory.cpp gfx/vk/vk_context.cpp)
+add_executable(camera-latch-test tests/camera_latch_test.cpp gfx/backend/camera_latch.cpp gfx/backend/gpu_memory.cpp gfx/backend/video_memory.cpp gfx/vk/vk_context.cpp)
 target_include_directories(camera-latch-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
 target_link_libraries(camera-latch-test PRIVATE ${CMAKE_DL_LIBS})
 add_test(NAME camera-latch COMMAND camera-latch-test)
@@ -627,6 +628,12 @@ add_test(NAME native-mapping-contract COMMAND native-mapping-contract-test)
 add_executable(render-sync-test tests/render_sync_test.cpp gfx/backend/render_sync.cpp)
 target_include_directories(render-sync-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
 add_test(NAME render-sync COMMAND render-sync-test)
+add_executable(window-frames-test tests/window_frames_test.cpp)
+target_include_directories(window-frames-test PRIVATE gfx)
+add_test(NAME window-frames COMMAND window-frames-test)
+add_executable(video-memory-test tests/video_memory_test.cpp gfx/backend/video_memory.cpp)
+target_include_directories(video-memory-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
+add_test(NAME video-memory COMMAND video-memory-test)
 add_executable(texture-asset-test tests/texture_asset_test.cpp gfx/assets/texture_asset.cpp gfx/formats.cpp gfx/assets/tiling.cpp)
 target_include_directories(texture-asset-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
 add_test(NAME texture-asset COMMAND texture-asset-test)
