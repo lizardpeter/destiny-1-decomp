@@ -38,7 +38,8 @@ inline void Renderer::emit(ListRecording& L, const Bound& d) {
     const VkCommandBuffer cmd = R.cmd;
     const uint64_t t0 = L.run.clock();
     // (a pipeline is given all it reads: the set of its constants names no others, B0366)
-    const bool fresh = b.cb_pipe != b.pipe;
+    const bool fresh = b.cb_pipe != b.pipe || testing(Test::WholeState);
+    if (fresh && testing(Test::WholeState)) b.due_vb = 0xFFFF;
     if (fresh) b.cb_pipe = b.pipe, b.dyn_key = ~0ull, b.dynamic = {}, b.vp = {}, b.sc = {}, b.ib = VK_NULL_HANDLE, b.words_set = false;
     const uint32_t cbs = b.due_cb & b.p->cb_read;
     const unsigned what = b.due | (fresh ? kBindAll : cbs ? kBindConstants : 0u);
@@ -102,11 +103,14 @@ inline void Renderer::emit(ListRecording& L, const Bound& d) {
                             (unsigned long long)c.addr);
                 } else {
                     bi[n] = {constant_memory.buffer(), src, std::min<uint64_t>(size, chunk_end - src)};
+                    if (testing(Test::ConstantsCopied))
+                        if (const uint64_t at = rec_ring(L.run, bi[n].range, 256); at != UINT64_MAX)
+                            std::memcpy(ring.map + at, reinterpret_cast<const void*>(c.addr), bi[n].range), bi[n].buffer = ring.buf, bi[n].offset = at;
                 }
             }
             w[n] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             w[n].dstSet = set, w[n].dstBinding = i, w[n].descriptorCount = 1;
-            w[n].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, w[n].pBufferInfo = &bi[n];
+            w[n].descriptorType = nb::constant_type(), w[n].pBufferInfo = &bi[n];
             ++n;
         }
         vkUpdateDescriptorSets(ctx.device, set ? n : 0, w, 0, nullptr);
@@ -120,7 +124,7 @@ inline void Renderer::emit(ListRecording& L, const Bound& d) {
         for (uint32_t m = b.words_set ? b.p->words_read : ~0u; m; m &= m - 1) {
             const uint32_t k = __builtin_ctz(m), s = k >> 4, i = k & 15;
             const uint32_t nearest = b.p->sampler_textures[k] & d.tex_mask[s] & ~d.tex_filter_mask[s];
-            const uint32_t word = d.tex_view[s][i] | uint32_t(nearest ? d.smp_near[s][i] : d.smp_lin[s][i]) << 16;
+            const uint32_t word = d.tex_view[s][i] | uint32_t(nearest || testing(Test::PlainFilter) ? d.smp_near[s][i] : d.smp_lin[s][i]) << 16;
             changed |= word != b.slot_words[k], b.slot_words[k] = word;
         }
         b.words_set = true;
@@ -191,7 +195,7 @@ inline bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall
         if (p) ++r.memo_tl;
         else if ((p = draw_pipeline(d, L.colors, L.depth, k))) e = {k, p};
         if (!p || !pipeline_now(p)) return b.p = nullptr, skip("pipeline");  // (failed to build)
-        if (const VkPipeline pp = p->pipeline.load(std::memory_order_acquire); b.pipe != pp)
+        if (const VkPipeline pp = testing(Test::LinkedPipelines) ? p->linked.load(std::memory_order_acquire) : p->pipeline.load(std::memory_order_acquire); b.pipe != pp)
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pp), b.pipe = pp;
         b.p = p, b.prim = d.prim, b.pipe_dirty = false, b.state = d.state, b.vb_sig = d.vb_sig;
         b.tex_sig[0] = d.tex_sig[0], b.tex_sig[1] = d.tex_sig[1];

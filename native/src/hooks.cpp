@@ -37,6 +37,7 @@
 #include "frame_time_contract.h"
 #include "omaha/main/tick_constants.h"
 #include "external_libraries/wwise/frame_size.h"
+#include "../gfx/render_api.h"
 
 namespace d1 {
 
@@ -538,6 +539,7 @@ bool mouse_look(float& yaw, float& pitch) {
     return true;
 }
 LateLatch late_latch() {
+    if (ng::testing(ng::Test::ConstantsCopied) || ng::testing(ng::Test::NoLatch)) return LateLatch::Off;
     const int wish = __atomic_load_n(&settings().late_latch, __ATOMIC_RELAXED);
 #ifdef D1_DX12
     // The same engine row builder feeds DX12's pre-submit CPU update.

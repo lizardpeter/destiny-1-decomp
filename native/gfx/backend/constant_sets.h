@@ -4,6 +4,7 @@
 // done with the recording: as many exist as the frames in flight need, not each recording's most.
 // (Ordinary sets, not pushed descriptors: Intel's Arc driver, 101.9261, lost part of a push, B0366, and is suspected of
 // losing whole ones, B0368.)
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -11,6 +12,10 @@
 #include "../vk/vk.h"
 
 namespace d1::nb {
+
+// The flashing test's second start file (this branch only): the constants as storage buffers, another path in the GPU.
+inline bool constants_as_storage() { static const bool on = std::getenv("D1_CONSTANTS_STORAGE") != nullptr; return on; }
+inline VkDescriptorType constant_type() { return constants_as_storage() ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER; }
 
 class ConstantSetStore {
 public:
@@ -21,7 +26,7 @@ public:
     bool init(VkDevice device) {
         VkDescriptorSetLayoutBinding b[kBindings]{};
         for (uint32_t i = 0; i < kBindings; ++i)
-            b[i] = {i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VkShaderStageFlags(i < 16 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT), nullptr};
+            b[i] = {i, constant_type(), 1, VkShaderStageFlags(i < 16 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT), nullptr};
         VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         ci.bindingCount = kBindings, ci.pBindings = b;
         device_ = device;
@@ -46,7 +51,7 @@ public:
 
 private:
     Block* make() {
-        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kBlock * kBindings};
+        const VkDescriptorPoolSize size{constant_type(), kBlock * kBindings};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = kBlock, pi.poolSizeCount = 1, pi.pPoolSizes = &size;
         VkDescriptorPool pool = VK_NULL_HANDLE;

@@ -18,6 +18,8 @@ public:
         if (no_cull) rs.cull_front = rs.cull_back = 0;
         rs.depth_test = depth && rs.depth_test, rs.depth_write = depth && rs.depth_write, rs.stencil_test = stencil && rs.stencil_test;
         rs.depth_bounds = depth && has_depth_bounds && rs.depth_bounds;
+        if (ng::testing(ng::Test::DepthAlways) && rs.depth_compare == Compare::Equal) rs.depth_compare = Compare::AlwaysPass;
+        if (ng::testing(ng::Test::NoStencil)) rs.stencil_test = 0;
         const bool all = !any_;
         any_ = true;
         const auto differs = [&](auto& now, const auto& next) {

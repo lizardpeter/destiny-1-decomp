@@ -4,6 +4,7 @@
 #pragma once
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <functional>
@@ -19,6 +20,12 @@ namespace d1::ng {
 extern std::atomic<uint64_t> g_queue_lock_wait_ns;  // (statistics: slow-frame report)
 
 constexpr int kStages = 2;  // 0 = vertex, 1 = pixel
+
+// The flashing test (this branch only): F8 takes the next. One thing done the slow, safe way at a time.
+// (Everything: the eight of the first round at once, which are the ones after Count)
+enum class Test : int { Off, Everything, DepthAlways, PlainFilter, NoStencil, Count, ConstantsCopied, NoLatch, OneAtATime, FullBarriers, WholeState, LinkedPipelines, CopiedReads, PlainClears };
+inline std::atomic<int> g_test{std::getenv("D1_FLASH_TEST") ? std::atoi(std::getenv("D1_FLASH_TEST")) : 0};
+inline bool testing(Test t) { const int now = g_test.load(std::memory_order_relaxed); return now == int(t) || (now == int(Test::Everything) && t > Test::Count); }
 
 // A draw's fixed-function state, in no graphics API's numbers (vk/draw_state.h has Vulkan's), as the engine's state setters keep it in the device
 // context (native_fixed_state.h), shared by every draw that uses it: render_state() interns it,

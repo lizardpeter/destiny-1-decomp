@@ -62,7 +62,7 @@ void Renderer::recording_clear(ListRecording& L, const Bound& d, uint32_t mask, 
         end_pass(), L.pass_open = false;
     }
     const PassClear first{mask, v, d.vp};
-    const bool done = (!L.pass_open || R.cur == UINT32_MAX || !R.in_pass || R.pass_key != L.pass_key) && open_pass(L, &first);
+    const bool done = (!L.pass_open || R.cur == UINT32_MAX || !R.in_pass || R.pass_key != L.pass_key) && open_pass(L, testing(Test::PlainClears) ? nullptr : &first);
     Recorder* const prev_tr = tr;
     tr = &R;
     R.sync.worked_outside();

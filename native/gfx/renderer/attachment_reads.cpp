@@ -133,7 +133,9 @@ void Renderer::read_attachments(ListRecording& L, const Bound& d, AttachmentRead
         uint8_t aspects = 0;
         for (uint32_t i = k; i < n; ++i)
             if (reads[i].img == img) aspects |= reads[i].aspect;
-        if (const uint8_t wr = writes(img); !wr) {
+        if (const uint8_t wr = writes(img); testing(Test::CopiedReads)) {
+            copies = true;
+        } else if (!wr) {
             // Not written by the draw: read in place, in an instance that writes nothing to it, its store
             // VK_ATTACHMENT_STORE_OP_NONE so that no store can race with the samples (the spec's "sampling from a
             // read-only attachment").

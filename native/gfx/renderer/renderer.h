@@ -135,7 +135,7 @@ struct alignas(64) Pipeline {
     enum : uint8_t { Pending, Ready, Failed };
     std::atomic<uint8_t> status{Pending};
     // the fast-linked pipeline, replaced by the link-time-optimised one once that is built (both stay alive)
-    std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE};
+    std::atomic<VkPipeline> pipeline{VK_NULL_HANDLE}, linked{VK_NULL_HANDLE};
     bool ready() const { return status.load(std::memory_order_acquire) == Ready; }
     uint32_t cb_read = 0;       // constant bindings its shaders read (bit stage * 16 + slot)
     uint32_t words_read = 0;    // slot words they read: a texture's or a sampler's slot (the same bits)

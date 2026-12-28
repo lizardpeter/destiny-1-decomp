@@ -548,6 +548,7 @@ void Renderer::build_pipeline(PipelineJob& jr) {
             }
             j->p->status.store(Pipeline::Failed, std::memory_order_release), j->p->status.notify_all();
         } else {
+            j->p->linked.store(pipe, std::memory_order_release);
             j->p->pipeline.store(pipe, std::memory_order_release);
             j->p->status.store(Pipeline::Ready, std::memory_order_release), j->p->status.notify_all();
             {  // then the optimised one, in the background (lowest priority: the end of the queue)

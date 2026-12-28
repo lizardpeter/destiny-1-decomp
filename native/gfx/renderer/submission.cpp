@@ -317,6 +317,7 @@ void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
         if(n==group.size()){submit_recorded_group(group.data(),n);n=0;}
     }
     submit_recorded_group(group.data(),n);
+    if (testing(Test::OneAtATime)) wait_serial(serial_next - 1);
     retire_completed();
     submitted.notify_all();
 }

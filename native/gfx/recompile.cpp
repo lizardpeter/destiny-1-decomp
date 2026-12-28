@@ -54,6 +54,7 @@ private:
         tpu_ = m_.t_ptr(SCPrivate, tu_);
         tpuf_ = m_.t_ptr(SCFunction, tu_);
     }
+    static StorageClass constant_class() { static const bool on = std::getenv("D1_CONSTANTS_STORAGE"); return on ? SCStorageBuffer : SCUniform; }
     Id global(Id ptr_type, StorageClass sc, Id init = 0) {
         const Id v = m_.variable(ptr_type, sc, init);
         interface_.push_back(v);
@@ -366,7 +367,8 @@ Id Recompiler::cb_read(uint8_t slot, Id dword_idx, int64_t known) {
             m_.decorate(cb_block_, DecBlock);
             m_.member_decorate(cb_block_, 0, DecOffset, {0});
         }
-        v = global(m_.t_ptr(SCUniform, cb_block_), SCUniform);
+        v = global(m_.t_ptr(constant_class(), cb_block_), constant_class());
+        if (constant_class() == SCStorageBuffer) m_.decorate(v, DecNonWritable);
         m_.decorate(v, DecDescriptorSet, {kConstBufferSet});
         m_.decorate(v, DecBinding, {(d_.stage == Stage::Vertex ? 0u : 16u) + (slot & 15u)});
         char b[16];
@@ -381,7 +383,7 @@ Id Recompiler::cb_read(uint8_t slot, Id dword_idx, int64_t known) {
         vec = m_.op_r(OpShiftRightLogical, tu_, {dword_idx, m_.c_u32(2)});
         comp = m_.op_r(OpBitwiseAnd, tu_, {dword_idx, m_.c_u32(3)});
     }
-    return ld(m_.op_r(OpAccessChain, m_.t_ptr(SCUniform, tu_), {v, m_.c_u32(0), vec, comp}), tu_);
+    return ld(m_.op_r(OpAccessChain, m_.t_ptr(constant_class(), tu_), {v, m_.c_u32(0), vec, comp}), tu_);
 }
 
 // A texture slot's (view & 0xFFFF) | (sampler << 16), from the push constants.
@@ -2197,6 +2199,7 @@ void Recompiler::build() {
 }  // namespace
 
 std::string recompiler_build_id() {
+    if (std::getenv("D1_CONSTANTS_STORAGE")) return D1_RECOMPILER_HASH "s";
     return g_keeps_special_floats ? D1_RECOMPILER_HASH : D1_RECOMPILER_HASH "-loose";  // content hash of the translator sources (CMakeLists.txt)
 }
 

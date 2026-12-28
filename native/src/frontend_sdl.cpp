@@ -36,6 +36,7 @@
 #include "../gfx/backend/display_notice.h"
 #ifndef D1_DX12
 #include "../gfx/render_api.h"
+#include "notice_card.h"
 #endif
 
 #ifdef _WIN32
@@ -629,6 +630,19 @@ std::unique_ptr<d1::SettingsMenu> g_menu;  // [window thread] open: not null
 bool g_menu_gives_back = false;            // the mouse was the game's
 uint32_t g_menu_saved = 0;                 // SDL_GetTicks of the last change not yet in the file (0: none)
 
+// The flashing test (this branch only): F8 the next, Shift+F8 the one before. What is on stays named in the corner.
+void next_test(int by) {
+    static const char* const names[] = {"all as usual", "all eight earlier tests at once (slow)", "depth matching off (things show through others)", "plain texture filtering", "stencil off"};
+    constexpr int n = int(d1::ng::Test::Count);
+    static_assert(std::size(names) == size_t(n));
+    const int now = (d1::ng::g_test.load() + by + n) % n;
+    d1::ng::g_test = now;
+    d1::log("FLASHING TEST %d: %s", now, names[now]);
+    uint32_t w = g_w, h = g_h;
+    if (w && h) d1::ng::notices().panel(d1::notice_card(std::nullopt, "Flashing test " + std::to_string(now) + " of " + std::to_string(n - 1) + "   (F8: next)", names[now],
+                                                        now ? 0xe0a030 : 0x40a060, std::clamp(d1::ng::notice_scale(w, h), 0.5, 4.0)));
+}
+
 void menu_picture() {
     uint32_t w = g_w, h = g_h;
     if (g_menu && w && h) d1::ng::notices().sheet(g_menu->picture(std::clamp(d1::ng::notice_scale(w, h), 0.5, 4.0)));
@@ -814,6 +828,7 @@ void run_window_loop() {
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F3) d1::stats_overlay::toggle();
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F6) d1::native_invitation_answer(true);   // (nothing without an
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F7) d1::native_invitation_answer(false);  //  invitation shown)
+                if (!e.key.repeat && e.key.keysym.sym == SDLK_F8) next_test((e.key.keysym.mod & KMOD_SHIFT) ? -1 : 1);
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F9) d1::hooks_request_launch();   // co-op test keys
                 if (!e.key.repeat && e.key.keysym.sym == SDLK_F10) d1::hooks_request_join();
                 if (!e.key.repeat && (e.key.keysym.sym == SDLK_F11 ||

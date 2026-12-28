@@ -19,6 +19,7 @@ void Renderer::end_pass() {
         rc().pass_meta = -1;
     }
     rc().sync.end_pass(rc().cmd);
+    if (testing(Test::FullBarriers) || testing(Test::OneAtATime)) barrier();
 }
 
 // These images are attached, or copied from or to, next: after what ended passes wrote to them.

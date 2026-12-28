@@ -69,7 +69,7 @@ bool Renderer::init(const Options& o) {
     uint64_t ring_mb = 256;
     if (const char* v = std::getenv("D1_NG_RING_MB")) ring_mb = std::max<uint64_t>(64, std::strtoull(v, nullptr, 10));
     ring = make_buffer(ring_mb << 20, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                                          VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                          VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                           VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, std::getenv("D1_NG_RING_SYSMEM") == nullptr);
     if (!ring.map) {
         log("native renderer: no host-visible memory for the %llu MiB upload ring", (unsigned long long)ring_mb);
@@ -104,6 +104,7 @@ bool Renderer::init(const Options& o) {
     {
         const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         // set 1: the draw's constant buffers (the vertex stage's slots at bindings 0-15, the pixel stage's at 16-31: recompile.h)
+        log("FLASHING TEST BUILD 3: constants as %s, in descriptor sets", nb::constants_as_storage() ? "storage buffers" : "uniform buffers");
         if (!constant_sets.init(ctx.device)) {
             log("native renderer: failed to create the constant-buffer descriptor set layout");
             return false;
@@ -130,7 +131,7 @@ bool Renderer::init(const Options& o) {
             return false;
         }
         // what an unbound constant buffer reads: zeros
-        cb_zero = make_buffer(gcn::kConstBufferBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, true);
+        cb_zero = make_buffer(gcn::kConstBufferBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true, true);
         if (!cb_zero.map) {
             log("native renderer: no memory for the zero constant buffer");
             return false;
