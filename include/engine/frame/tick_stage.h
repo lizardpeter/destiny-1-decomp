@@ -36,7 +36,7 @@ inline const FrameTime& frame_time_now() {
 
 // 0074ce50: finishes the tick: objects, simulation, the effects and particles that go with it.
 D1_GAME_ABI void tick_end_stage();
-// The same, with the seconds its effects advance by.
-void tick_end_stage_with(float effect_seconds);
+// The same, with the seconds its effects advance by, and whether the menus' 3D objects (00acd6e0) are gone through.
+void tick_end_stage_with(float effect_seconds, bool menu_objects);
 
 }  // namespace d1::engine

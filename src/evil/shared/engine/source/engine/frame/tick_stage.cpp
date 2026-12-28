@@ -17,7 +17,7 @@ bool rendering() { return call<bool>(0x007e9a10); }
 constexpr uint64_t kTick = 0x026c70e0;
 uint32_t& tick_flags() { return image_global<uint32_t>(kTick + 4); }
 
-void run_tick_end(float effect_seconds) {
+void run_tick_end(float effect_seconds, bool menu_objects) {
     call(0x00917990);
     call(0x00326f80, 0);
     call(0x00331aa0);
@@ -37,7 +37,8 @@ void run_tick_end(float effect_seconds) {
     }
     call(0x00232bb0);
     call(0x00326f80, 0);
-    for (const uint64_t va : {0x008fe9a0, 0x008ef5a0, 0x006404c0, 0x00acd6e0}) call(va);
+    for (const uint64_t va : {0x008fe9a0, 0x008ef5a0, 0x006404c0}) call(va);
+    if (menu_objects) call(0x00acd6e0);  // the 3D objects in menus: who asked to be drawn is, the rest are taken out
     if (rendering()) call(0x008819c0, effect_seconds);  // particles
 }
 
@@ -54,7 +55,7 @@ int32_t game_tick_event() {
 
 }  // namespace
 
-void tick_end_stage_with(float effect_seconds) {
+void tick_end_stage_with(float effect_seconds, bool menu_objects) {
     uint64_t scope;  // (8 bytes each: what the calls below fill and take back)
     call(0x00592650, &scope);
     call(0x00242de0, 1, 2);
@@ -70,7 +71,7 @@ void tick_end_stage_with(float effect_seconds) {
     if (time.ticked && !(time.step == 0.0f)) {
         uint64_t section;
         call(0x00327c40, &section, 0xf, 0);
-        if (tick_flags() & 2) run_tick_end(effect_seconds);
+        if (tick_flags() & 2) run_tick_end(effect_seconds, menu_objects);
         call(0x00b9fdd0, &image_global<uint8_t>(kTick));
         call(0x00241a20, game_tick_event(), 0, 1);
         call(0x00327e50, &section);
@@ -89,7 +90,7 @@ void tick_end_stage_with(float effect_seconds) {
     call(0x00592690, &scope);
 }
 
-D1_GAME_ABI void tick_end_stage() { tick_end_stage_with(frame_time_now().step); }
+D1_GAME_ABI void tick_end_stage() { tick_end_stage_with(frame_time_now().step, true); }
 D1_FAITHFUL(0074ce50, tick_end_stage);
 
 }  // namespace d1::engine

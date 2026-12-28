@@ -107,6 +107,23 @@ testing is too slow to have shown it.
 - `004cca40`, enhanced (P0135): the cameras and view blends moved on by a tick in every frame; now by the frame's length.
 - `engine/frame/between_ticks.h` says how far behind the newest tick a frame is shown, for everything drawn between ticks.
 
+### Once a frame or once a tick (P0226, P0227)
+
+On the console a frame is a tick, so the engine never had to say which of the two it means. In a frame of several ticks,
+work that answers something asked once a frame (the camera's and the menus' stage `0074d110`, in the last pass) must run
+once too, and "a tick later" must not mean "a frame later". Every stage that reads the pass's flags was gone through for
+this (`0074b210`, `0074bb00`, `0074be60`, `0074c210` to `0074ce50`, `0074d110`, `0074d2b0`, `0074d350`). Found:
+
+| What | Before | Now |
+|---|---|---|
+| The 3D objects in menus: your Guardian and the class emblem at the character screen, the Guardian in the inventory. The menus ask for one each frame (`00980590` sets `027b9100+0x584`); `00accd40` answers in `0074ce50`, forgets the request, and takes out every object without one (events of kind 0x44). | Each further tick of the frame found no request. Gone with 2 or more ticks in every frame (30 frames a second at 120 ticks), there and gone where frames have 1 or 2 (B0372). | once a frame, in its last pass (P0227) |
+| Render objects given up (`008044e0`) wait in a ring of three lists: `00803cc0` moves it on, `008046a0` frees one move later. The renderer still draws the frame before while the game works on the next. | Freed by the next tick of the same frame, under the renderer (B0373). | the ring moves on in a frame's last pass and is freed in its first (P0226) |
+
+- Seen in the game at the character screen, 8 frames drawn at each rate, 120 ticks. Before: no Guardian in any of the 8 at
+  30 frames a second, in 1 and 2 of 8 at 90 and 120. Now: in all 8 at 30, 45, 60, 90 and 120.
+- To check any change to the stages: the character screen with `fps` = 30, 90 and 120. Software rendering alone always has
+  12 ticks in a frame and never shows a difference between frames.
+
 ## The world between ticks (P0131, P0137)
 
 The world still moves 30 times a second. What is drawn is its state one tick before the frame's time, between the last two

@@ -1,4 +1,4 @@
-// The probe for verify_tick_stage.py: tick_end_stage (0074ce50) against the original and its enhanced override (P0130).
+// The probe for verify_tick_stage.py: tick_end_stage (0074ce50) against the original and its enhanced override (P0130, P0227).
 // Every callee is a recorder that logs which it is, the arguments it has and the state it would see.
 #include <cstdint>
 #include <cstdio>
@@ -43,7 +43,7 @@ uint64_t record(size_t index, uint64_t a, uint64_t b, uint64_t c, float f) {
     const uint64_t v[3] = {a, b, c};
     char s[160];
     int n = std::snprintf(s, sizeof s, "%x", callee.va);
-    const uint64_t answer = next();
+    const uint64_t answer = callee.va == 0xacd6e0 ? 0 : next();  // (gives nothing; the enhanced one may leave it out)
     for (int i = 0; callee.args[i]; ++i) {
         switch (callee.args[i]) {
         case 'i': n += std::snprintf(s + n, sizeof s - size_t(n), " %x", uint32_t(v[i])); break;
@@ -101,6 +101,7 @@ extern "C" uint64_t probe_run(uint64_t original, uint64_t cases, uint64_t* ticke
             g_seed = seed, g_log.clear();
             for (FrameTime& t : g_time.time) {
                 for (size_t i = 0; i < sizeof t; ++i) reinterpret_cast<uint8_t*>(&t)[i] = uint8_t(next());
+                t.last_pass = uint8_t(next() % 2);
                 t.ticked = next() % 4 ? uint8_t(next() % 3) : 0;
                 const uint32_t kind = next() % 10;
                 const uint32_t nan = 0x7fc00000;
@@ -123,6 +124,10 @@ extern "C" uint64_t probe_run(uint64_t original, uint64_t cases, uint64_t* ticke
             else if (side == 1) tick_end_stage();
             else tick_end_stage_enhanced();
             log[side] = g_log, after[side] = bytes();
+            if (side == 2 && !frame_time_now().last_pass) {  // P0227: all the same but the menus' objects
+                if (log[2].find("acd6e0") != std::string::npos) { g_report = "menu objects before the last pass"; return c + 1; }
+                if (const size_t at = log[0].find("acd6e0\n"); at != std::string::npos) log[2].insert(at, "acd6e0\n");
+            }
         }
         *ticked += log[0].find("8819c0") != std::string::npos;
         for (int side = 1; side < 3; ++side)

@@ -52,18 +52,28 @@ static DWORD win_prot(int p) {
     return r ? PAGE_READONLY : PAGE_NOACCESS;
 }
 
+// Why there is no pool (it is taken before the log file is open, so alloc says it).
+static char g_pool_error[200];
+
 static void pool_init() {
     HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
     pVirtualAlloc2 = reinterpret_cast<VirtualAlloc2Fn>(GetProcAddress(kb, "VirtualAlloc2"));
     if (!pVirtualAlloc2) {
-        log("memory: Windows 10 version 1803 or newer is required (VirtualAlloc2 missing)");
+        std::snprintf(g_pool_error, sizeof g_pool_error, "Windows 10 version 1803 or newer is required (VirtualAlloc2 missing)");
         return;
     }
     void* p = pVirtualAlloc2(GetCurrentProcess(), reinterpret_cast<void*>(kPoolBase), kPoolEnd - kPoolBase,
                              MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
     if (p != reinterpret_cast<void*>(kPoolBase)) {
-        log("memory: cannot reserve the guest address range %#llx-%#llx (error %lu)", kPoolBase, kPoolEnd,
-            GetLastError());
+        const DWORD error = GetLastError();
+        MEMORY_BASIC_INFORMATION taken{};
+        for (uint64_t a = kPoolBase; a < kPoolEnd && VirtualQuery(reinterpret_cast<void*>(a), &taken, sizeof taken);
+             a = reinterpret_cast<uint64_t>(taken.BaseAddress) + taken.RegionSize)
+            if (taken.State != MEM_FREE) break;
+        std::snprintf(g_pool_error, sizeof g_pool_error,
+                      "the game's address range %#llx-%#llx can't be reserved (error %lu): %p (+%#llx, type %#lx) is in it",
+                      static_cast<unsigned long long>(kPoolBase), static_cast<unsigned long long>(kPoolEnd), error,
+                      taken.BaseAddress, static_cast<unsigned long long>(taken.RegionSize), taken.Type);
         return;
     }
     g_segs[kPoolBase] = {kPoolEnd - kPoolBase, Kind::Free};
@@ -158,6 +168,10 @@ void* alloc(uint64_t addr, uint64_t size, int prot, bool exact) {
         }
         log("memory: VirtualAlloc2 at %#llx (+%#llx) failed: %lu", addr, size, GetLastError());
         coalesce(g_segs.find(addr));
+        return nullptr;
+    }
+    if (addr && !g_pool) {
+        log("memory: %s", g_pool_error);
         return nullptr;
     }
     if (exact) return nullptr;
@@ -404,11 +418,11 @@ bool spawn_child(const std::string& exe, const std::string& args, const std::str
 
 // ------------------------------------------------------------------ init
 void init() {
+    pool_init();  // first, before anything else takes memory
     timeBeginPeriod(1);
     SetConsoleOutputCP(CP_UTF8);
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
-    pool_init();
 }
 
 }  // namespace d1::os

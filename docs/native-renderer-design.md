@@ -438,6 +438,7 @@ Replaced the emulator-style per-draw descriptor/register translator path with a 
 - **First-person world camera FOV unlock (`fov` in `d1-native.cfg`, `D1_FOV`, default `72`)**:
   - Added `key == "fov"` and `D1_FOV` parsing in `native/src/settings.cpp`.
   - Replaced `0x526FE0` (default world camera horizontal FOV in radians) and `0x5270E0` (first-person base world horizontal FOV in radians before ADS zoom division in `0xBD3BF0`) in `native/src/hooks.cpp`, updating the world camera and visibility culling frustum (`0x8EFAB0` -> `DAT_0273c3e0 + 0x4ac`) before frustum culling while leaving weapon viewmodel FOV (`0x737C80` -> `DAT_0273c3e0 + 0x554`) unchanged and ADS zoom proportional.
+  - Sprinting has a view angle of its own in the data (72 to 77 degrees, `006c0250`), which took the setting's place: at 105 the view fell to 72. It is scaled the same way now (P0228).
 
 
 ## Pipelines: built ahead on compile threads, never skipped

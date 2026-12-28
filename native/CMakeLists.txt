@@ -236,6 +236,9 @@ if(WIN32)
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/D1.ico" "${CMAKE_CURRENT_SOURCE_DIR}/win/d1-native.manifest")
   # One self-contained .exe: C/C++ runtime and winpthreads linked in statically.
   target_link_libraries(d1-native PRIVATE ws2_32 winmm dwmapi ole32 avrt ksuser ksguid -static)
+  # The game needs 0x2'0000'0000 to 0x10'0000'0000 (os_win.cpp). With high-entropy addresses Windows starts heaps and
+  # stacks anywhere in the first terabyte, now and then inside it, and the game then can't load (B0375).
+  target_link_options(d1-native PRIVATE -Wl,--disable-high-entropy-va)
   target_compile_definitions(d1-native PRIVATE _FILE_OFFSET_BITS=64 _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 else()
   target_sources(d1-native PRIVATE src/os_posix.cpp src/audio_sdl.cpp src/voice_sdl.cpp)

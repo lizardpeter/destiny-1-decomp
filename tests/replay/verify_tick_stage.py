@@ -1,9 +1,10 @@
 """engine/frame/tick_stage.cpp (tick_end_stage, 0074ce50) against the original (native replay, replay.py), and its
-enhanced override (P0130: the tick's effects advance by a tick's length, not the frame's).
+enhanced override (P0130: the tick's effects advance by a tick's length, not the frame's; P0227: the menus' 3D objects
+only in a frame's last pass).
 
 All 61 functions it calls are recorders. Random frame times (none, not a number), flags, answers and a first call of
 its static: the same calls with the same arguments in the same order, and the same state after. The enhanced one: the
-same, but the four effects are given the game time's seconds per tick.
+same, but the four effects are given the game time's seconds per tick, and 00acd6e0 is left out before the last pass.
 """
 import ctypes as C
 import struct
