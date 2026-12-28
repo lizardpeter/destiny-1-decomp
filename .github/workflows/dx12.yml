@@ -40,7 +40,9 @@ jobs:
           cmake -S native -B build/game -G Ninja -DD1_DX12=ON -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/native/cmake/windows-llvm-mingw.cmake" \
             -DCMAKE_PREFIX_PATH="$PWD/SDL2-2.32.10/x86_64-w64-mingw32"
-          cmake --build build/game --target d1-native os-memory-test --parallel 4
+          cmake --build build/game --target d1-native --parallel 4
+          llvm/bin/x86_64-w64-mingw32-clang++ -std=c++20 -O2 -D_WIN32_WINNT=0x0A00 -Inative/src native/tests/os_memory_test.cpp \
+            native/src/os_win.cpp -o build/game/os-memory-test.exe -lws2_32 -lwinmm -static -Wl,--disable-high-entropy-va
           llvm/bin/llvm-objdump -p build/game/d1-dx12.exe > build/game/imports.txt
           grep -qi 'DLL Name: d3d12.dll' build/game/imports.txt
           if grep -qi 'DLL Name:.*vulkan' build/game/imports.txt; then exit 1; fi
