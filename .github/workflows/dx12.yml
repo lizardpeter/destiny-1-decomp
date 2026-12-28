@@ -41,6 +41,8 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$PWD/native/cmake/windows-llvm-mingw.cmake" \
             -DCMAKE_PREFIX_PATH="$PWD/SDL2-2.32.10/x86_64-w64-mingw32"
           cmake --build build/game --target d1-native --parallel 4
+          llvm/bin/x86_64-w64-mingw32-clang++ -std=c++20 -O2 -D_WIN32_WINNT=0x0A00 -Inative/src native/tests/os_memory_test.cpp \
+            native/src/os_win.cpp -o build/game/os-memory-test.exe -lws2_32 -lwinmm -static -Wl,--disable-high-entropy-va
           llvm/bin/llvm-objdump -p build/game/d1-dx12.exe > build/game/imports.txt
           grep -qi 'DLL Name: d3d12.dll' build/game/imports.txt
           if grep -qi 'DLL Name:.*vulkan' build/game/imports.txt; then exit 1; fi
@@ -49,6 +51,7 @@ jobs:
           name: dx12-host
           path: |
             build/game/d1-dx12.exe
+            build/game/os-memory-test.exe
             build/game/imports.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -69,3 +72,10 @@ jobs:
           name: dx12-test
       - name: Check indexed and textured frames on WARP
         run: .\dx12.exe --warp
+      - uses: actions/download-artifact@v4
+        with:
+          name: dx12-host
+          path: host
+      - name: The game's address range is free at every start (B0375)
+        run: |
+          foreach ($i in 1..100) { .\host\os-memory-test.exe; if ($LASTEXITCODE) { exit 1 } }
