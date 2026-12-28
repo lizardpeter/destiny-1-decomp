@@ -167,6 +167,15 @@ clearing the setting goes back to it.
 | equipped items | the unlock flags their slot's and their own requirement expressions name ([investment.md](investment.md), "Equipment slots") | all 17 items pass the can-equip check, and the client's own Intellect, Discipline and Strength equal Bungie.net's |
 | item pages: `talentNodes[].materialsToUpgrade` | the instance's material choice (instance data member 5, `+0x4E`): the choice whose requirement sets cost what Bungie.net lists (`gear::material_choice`; [investment.md](investment.md), "Talent grids"). With nothing left to pay for, or a step with one set, the choice cannot be seen and 0 is sent | 7 items list materials; the two ghost shells want Relic Iron, choice 1 of 4; the five ornament nodes have one set |
 
+**Items upgraded before The Taken King.** Bungie.net reports them with the quality they dropped with, but with the
+attack or defense and the Intellect, Discipline and Strength of their upgrades. The grids of 01.33 have no node for that
+bonus any more, so the client showed a defense of 170 as 150, and for ten armour pieces of one Year 1 account no roll gave
+the other stats. `settle_quality` raises the quality to the lowest (up to 100, the curve's end) that gives the
+reported primary, preferring one that also gives the other stats. With it, all 21 weapons and armour pieces of that
+account that were too low have their reported attack or defense, and all ten their other stats; no item of Dattowatto's
+changes. Calculated with the client's formula, not yet seen in the game. That the lost bonus was in the old grids' nodes is
+inferred.
+
 **Appearance.** The client names a face and the colours by position in two hash lists (root `+0x488`, `+0x4b8`)
 and hair, feature and decal by option number; Bungie.net gives the same choices as those lists' hashes. The
 customization option table (root `+0xf8`: per race and gender, ten arrays in the appearance's member order)

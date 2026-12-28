@@ -178,8 +178,46 @@ fn materials(nodes: &Json) -> Vec<(usize, Vec<(u32, i32)>)> {
         .collect()
 }
 
-/// Why an item's reported talent grid cannot be served, if it cannot: the client's definition
-/// names another grid, or the node states do not fit the grid's nodes.
+/// Makes the client show the attack or defense Bungie.net reports (`primaryStat`), by the quality level.
+///
+/// An item upgraded before The Taken King is reported with the quality it dropped with, but with the primary and
+/// the Intellect, Discipline and Strength of its upgrades: their level bonus was in nodes the grids of 01.33 no
+/// longer have. The client works all of these out from level + (quality + the grid's bonus) / 10
+/// (`item_stats`), so the missing bonus goes to the quality. Of the qualities that give the primary, the lowest
+/// that also gives the other stats is taken. Returns why it could not, if it could not.
+fn settle_quality(row: &crate::gear::Item, it: &mut Item) -> Option<String> {
+    use crate::item_stats::{solve, stat, Instance};
+    // (equipment slot row 10 is the vehicle, whose primary is its speed)
+    let primary = it.primary.filter(|_| row.equipment_row.is_some_and(|r| r != 10))?;
+    let rep = it.reported.as_mut()?;
+    let grid = row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize));
+    // the client's primary at a quality, and how many of the other stats no roll gives there
+    let at = |quality: i32| {
+        let solved = grid.and_then(|g| solve(row, g, rep.item_level, quality, &rep.nodes, &rep.stats).ok());
+        let (grid, (nodes, rolls, missed)) = match solved {
+            Some(s) => (grid, s),
+            None => (None, ([0; 36], [0; 8], vec![])),
+        };
+        (stat(&Instance { item: row, grid, level: rep.item_level, quality, nodes, rolls }, 0), missed.len())
+    };
+    let now = at(rep.quality_level).0;
+    if now == primary {
+        return None;
+    }
+    // the quality curve ends at 100: ten levels
+    let fit = (rep.quality_level + 1..=100).filter_map(|q| Some(at(q)).filter(|a| a.0 == primary).map(|a| (a.1, q))).min();
+    match fit {
+        Some((_, quality)) => {
+            rep.quality_level = quality;
+            None
+        }
+        None => Some(format!("Bungie.net reports attack or defense {primary}, the client will show {now}")),
+    }
+}
+
+/// What is wrong with an item's reported talent grid, if anything: the client's definition names
+/// another grid, the node states do not fit the grid's nodes (it is then served without one), or no
+/// roll gives a reported stat (it is then served with the closest).
 fn grid_problem(row: &crate::gear::Item, reported: Option<&Reported>) -> Option<String> {
     let rep = reported?;
     let grid = row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize));
@@ -187,8 +225,8 @@ fn grid_problem(row: &crate::gear::Item, reported: Option<&Reported>) -> Option<
         None => (rep.talent_grid != 0).then(|| format!("Bungie.net gives it talent grid {}, the client none", rep.talent_grid)),
         Some(g) if g.hash != rep.talent_grid => Some(format!("Bungie.net gives it talent grid {}, the client {}", rep.talent_grid, g.hash)),
         Some(g) => match crate::item_stats::solve(row, g, rep.item_level, rep.quality_level, &rep.nodes, &rep.stats) {
-            Err(e) => Some(e),
-            Ok((_, _, missed)) if !missed.is_empty() => Some(format!("no roll gives the reported value of stat rows {missed:?}")),
+            Err(e) => Some(format!("{e} (served without its talent grid)")),
+            Ok((_, _, missed)) if !missed.is_empty() => Some(format!("no roll gives the reported value of stat rows {missed:?} (served with the closest)")),
             Ok(_) => None,
         },
     }
@@ -284,8 +322,11 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
                 None => notes.push(format!("character {id}: item {} is not in the client's item table (kept, not served)", it.hash)),
                 // the node states must be those of the grid the client gives the item
                 Some(row) => {
+                    if let Some(e) = settle_quality(row, &mut it) {
+                        notes.push(format!("character {id}: item {}: {e}", it.hash));
+                    }
                     if let Some(e) = grid_problem(row, it.reported.as_ref()) {
-                        notes.push(format!("character {id}: item {}: {e} (served without its talent grid)", it.hash));
+                        notes.push(format!("character {id}: item {}: {e}", it.hash));
                     } else if let (Some(g), Some(rep)) = (row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)), it.reported.as_ref()) {
                         if let Err(e) = crate::gear::material_choice(g, &rep.materials) {
                             notes.push(format!("character {id}: item {}: {e} (served without a material choice)", it.hash));
@@ -355,6 +396,40 @@ pub mod tests {
         let ok = std::process::Command::new("tar").arg("-xJf").arg(archive).arg("-C").arg(&out).status().expect("tar").success();
         assert!(ok, "tar could not unpack {archive}");
         out.join("Dattowatto/2-4611686018428389623")
+    }
+
+    /// Helmet 1777045417 as Bungie.net gave it for a character last played before The Taken King: level 24 and
+    /// quality 60 are defense 150 in the client, with its upgrades it had 170.
+    #[test]
+    fn upgraded_item_keeps_its_numbers() {
+        use crate::item_stats::{solve, stat, Instance};
+        let node = |(on, step, state): (bool, i32, i32)| serde_json::json!({"isActivated": on, "stepIndex": step, "state": state});
+        let nodes: Vec<Json> = [(false, 1, 6), (false, 0, 3), (true, 0, 13), (true, 3, 13), (true, 0, 13), (false, 0, 3)].map(node).to_vec();
+        let page = |defense: i32| serde_json::json!({
+            "itemHash": 1777045417, "itemInstanceId": "1", "isEquipped": true, "stackSize": 1, "itemLevel": 24, "qualityLevel": 60,
+            "talentGridHash": 3076184456u32, "nodes": nodes, "primaryStat": {"statHash": 3897883278u32, "value": defense},
+            "stats": [{"statHash": 144602215, "value": 16}, {"statHash": 1735777505, "value": 16}, {"statHash": 4244567218u32, "value": 0}]});
+        let row = crate::gear::by_hash(1777045417).unwrap();
+        let grid = &crate::gear::grids()[row.talent_grid.unwrap() as usize];
+        // defense, Intellect, Discipline and Strength in the client, and the stats no roll gives
+        let shown = |it: &Item| {
+            let rep = it.reported.as_ref().unwrap();
+            let (nodes, rolls, missed) = solve(row, grid, rep.item_level, rep.quality_level, &rep.nodes, &rep.stats).unwrap();
+            let i = Instance { item: row, grid: Some(grid), level: rep.item_level, quality: rep.quality_level, nodes, rolls };
+            ([0, 5, 6, 7].map(|s| stat(&i, s)), missed)
+        };
+        let mut it = item(&page(170), &HashMap::new()).unwrap();
+        assert_eq!(shown(&it), ([150, 15, 15, 0], vec![5, 6]));
+        assert_eq!(settle_quality(row, &mut it), None);
+        assert_eq!(shown(&it), ([170, 16, 16, 0], vec![]));
+        assert_eq!(it.reported.as_ref().unwrap().quality_level, 100);
+        assert_eq!(grid_problem(row, it.reported.as_ref()), None);
+        // a number no quality gives is said, and changes nothing
+        for defense in [140, 999] {
+            let mut it = item(&page(defense), &HashMap::new()).unwrap();
+            assert!(settle_quality(row, &mut it).unwrap().contains("the client will show 150"));
+            assert_eq!(it.reported.as_ref().unwrap().quality_level, 60);
+        }
     }
 
     #[test]
@@ -431,6 +506,8 @@ pub mod tests {
         let (a, notes) = import(&dir).expect("import");
         std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).unwrap();
         assert_eq!((a.characters.len(), a.grimoire), (3, 5450));
+        // every item's numbers are the client's own
+        assert!(!notes.iter().any(|n| n.contains(": item ")), "{notes:?}");
         // an Exo male Titan, an Awoken female Warlock and a Human female Hunter (as the character screen
         // names them; Bungie.net classType 0, 2, 1)
         let heads: Vec<(i64, String)> = a.characters.iter().map(|c| (c.id, c.creation[..8].to_string())).collect();
