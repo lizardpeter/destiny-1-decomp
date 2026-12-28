@@ -3074,3 +3074,20 @@ for Intel Arc and Radeon count them. Counted at 640x360 and scaled to 1080p. No 
 - What is left, largest first: ambient occlusion at full size (18%), surfaces blended into the light (17%), the G-buffer (15%), the final
   filter (12%). These are the game's own; making them cheaper changes the picture.
 - The software renderer's count of shaded pixels is from before the depth and stencil tests; an occlusion query is needed beside it.
+
+## 2026-12-27: the six jobs of the final picture
+
+Can they run beside each other? Not as they are: each makes render targets and constant blocks the next one uses and frees, on one
+context (`DAT_026e4410`, `026ee6a0`); they would have to be rewritten. What was done instead, profiled in Earth patrol with a GPU and
+driver that take no time (2.3 GHz server core, microseconds a frame, one run each, runs vary by some 5%):
+
+| | 00806ee0 | f00 | f30 | f60 | f90 | fc0 | all |
+|---|---|---|---|---|---|---|---|
+| before | 175 | 291 | 284 | 273 | 279 | 158 | 1460 |
+| after | 179 | 210 | 219 | 240 | 208 | 148 | 1204 |
+
+- **The scene's depths** (stage 12) are drawn by the engine's own drawing jobs (`00810660`), as its colours are (P0222). A table at
+  `018de8f0` says which stages are: the console had 0 to 4, 6 and 7. Tried: 5, 8 to 11, 14 and 15 gain nothing, and all of 5 and 8 to 17 together made
+  f60 half as long again. 13, 16 and 17 were not tried alone.
+- Letting go of a render target told the native context every one of the 224 texture and sampler slots again; now those it was in.
+- A lock nobody else holds is taken without reading the clock twice.

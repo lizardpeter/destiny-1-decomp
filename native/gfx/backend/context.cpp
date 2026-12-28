@@ -170,8 +170,13 @@ void native_ctx_resources(uint64_t device, const void* textures, const void* sam
     const auto* t = static_cast<const uint64_t*>(textures);
     const auto* sm = static_cast<const uint64_t*>(samplers);
     bool changed = false;
-    for (uint32_t st = 0; st < 7; ++st)
-        for (uint32_t i = 0; i < 16; ++i) changed |= nb::set_texture(c, st, i, t[st * 16 + i]), changed |= nb::set_sampler(c, st, i, sm[st * 16 + i]);
+    for (uint32_t st : {1u, 2u}) {  // (the stages a draw has)
+        const int s = nb::draw_stage(st);
+        for (uint32_t i = 0; i < 16; ++i) {
+            if (t[st * 16 + i] >= 0x10000 || c.bound.tex_mask[s] >> i & 1) changed |= nb::set_texture(c, st, i, t[st * 16 + i]);
+            if (sm[st * 16 + i] || c.bound.smp_lin[s][i] || c.bound.smp_near[s][i]) changed |= nb::set_sampler(c, st, i, sm[st * 16 + i]);
+        }
+    }
     if (changed) c.changed(ng::kBindTextures);
 }
 void native_ctx_index(uint64_t device, uint32_t handle, const void* object) {

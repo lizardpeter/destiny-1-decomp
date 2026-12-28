@@ -657,10 +657,10 @@ D1_ENHANCED(007df6e0, flush_render_targets_enhanced);
 
 D1_GAME_ABI void unbind_texture_everywhere_enhanced(GfxDevice* device, const void* texture) {
     const void* dummy = &image_global<uint8_t>(0x026df2b4);
-    for (auto& stage : device->textures)
-        for (auto& t : stage)
-            if (t == texture && t != dummy) t = dummy;
-    native_ctx_resources(uint64_t(device), device->textures, device->samplers);
+    if (texture == dummy) return;
+    for (uint32_t stage = 0; stage < 7; ++stage)
+        for (uint32_t slot = 0; slot < 16; ++slot)
+            if (auto& t = device->textures[stage][slot]; t == texture) t = dummy, native_ctx_texture(uint64_t(device), stage, slot, dummy);
 }
 D1_ENHANCED(007e1510, unbind_texture_everywhere_enhanced);
 

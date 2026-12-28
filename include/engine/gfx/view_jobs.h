@@ -17,6 +17,11 @@ constexpr uint64_t kViewJobTurn = 0x026efca4;     // whose turn of the three it 
 constexpr uint64_t kViewJobNext = 0x026efca8;     // the next free job's block
 constexpr uint64_t kViewStageNext = 0x026efcac;   // and stage's: so many are filled this frame
 
+// Which stages of a view are drawn by jobs of their own: three words for each stage in order, the second one's how (0: no,
+// the job that builds the frame draws them; 1: with everything else).
+constexpr uint64_t kViewStageRules = 0x018de8f0;
+constexpr uint64_t kColourStage = 0, kDepthStage = 12;  // the scene's surfaces, and their depths before them
+
 // 00811860: all of them empty for the next frame.
 D1_GAME_ABI void view_jobs_frame_begin();
 

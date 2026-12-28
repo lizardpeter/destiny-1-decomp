@@ -951,9 +951,9 @@ struct Renderer::ListScope {
     const uint64_t t0 = now_ns();
     uint64_t waited = 0;
     void relock() {
+        if (lk.try_lock()) return;
         const uint64_t t = now_ns();
-        lk.lock();
-        waited += now_ns() - t;
+        lk.lock(), waited += now_ns() - t;
     }
     ListScope(Renderer& r, ListRecording& l) : g(r), L(l), lk(r.m, std::defer_lock), prev(tr) {
         Recorder& R = L.R;
