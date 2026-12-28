@@ -133,6 +133,7 @@ inline void Renderer::emit(ListRecording& L, const Bound& d) {
         }
         b.dynamic.set_stencil(cmd, d.stencil_ref);
         b.dynamic.set_bias(cmd, d.poly_offset, d.poly_scale);
+        b.dynamic.set_depth_bounds(cmd, d.depth_bounds);
     }
     if (what & kBindViewport) {  // (in the pass's extent: a zero size is the whole pass)
         const uint32_t pw = R.pass_w, ph = R.pass_h;

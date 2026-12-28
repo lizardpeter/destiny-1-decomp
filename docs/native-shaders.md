@@ -62,8 +62,8 @@ What this means for the recompiler, and what it does:
 - **Instruction semantics** are the hardware's, checked one by one (below): every program runs with
   `FLOAT_MODE` 0xC0 (fp32 denormals flushed, as both lavapipe's default and the check's interpreter
   do). `v_cvt_pkrtz_f16_f32` rounds toward zero, so a finite value past the half range becomes
-  +-65504; the recompiler clamps finite values to that and then packs to nearest, at most one half ulp
-  from the hardware in range. (Building the rounded-toward-zero half from the float's bits was exact,
+  +-65504; the recompiler clamps values (infinities too) to that and then packs to nearest, at most one half ulp
+  from the hardware in range. An export of what it packed takes the clamped values themselves: the target rounds. (Building the rounded-toward-zero half from the float's bits was exact,
   and cost about 50 integer operations per export: not worth a difference no output can show.)
   Declaring the denormal mode in the shader (`DenormFlushToZero`) is still to do, where a device
   offers it; lavapipe does not.
@@ -124,6 +124,12 @@ reports (LDS reads, `v_movrels`, a buffer store, an unresolved constant buffer).
 
 The check can fail: with every per-lane `if` made unconditional (vector work done in lanes EXEC has
 switched off), 106 of the first 298 branching programs differ.
+
+What a GPU without the console's instructions pays most for is written shorter in pixel programs: `v_mad` is one `Fma`
+where the program neither discards nor writes depth (the console rounds twice: the last bit differs on a card that fuses);
+a legacy multiply (0 * infinity = 0) is a plain one where an operand cannot be infinite (the same register twice, or what
+`v_rsq_clamp` wrote in the block); `v_cvt_i32_f32` is the GPU's own. Instructions times pixels of one Cosmodrome frame,
+compiled by Mesa's drivers: 27% fewer on Intel Arc, 24% on Radeon.
 
 What the check found, all fixed:
 

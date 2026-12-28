@@ -3056,3 +3056,21 @@ with more workers. A frame is 230 jobs and 10 to 12 ms of CPU time.
   what they take is in 397 of them.
 - The late latch's own arithmetic, four components at a time: 0.23 to 0.12 ms of CPU time a frame (one run each). The frame's
   start clears 15 blocks in place of 20 (P0220). Together about 1%; the frame time's own spread between runs (3%) hides it.
+
+## 2026-12-27: what the GPU does in a frame
+
+One frame of Earth patrol, 8,600 draws: the pixels each draw shades (queries), times its shader's instructions as Mesa's compilers
+for Intel Arc and Radeon count them. Counted at 640x360 and scaled to 1080p. No real card was used: how much time it saves is not known.
+
+| | Arc (dg2) | Radeon (navi31) |
+|---|---|---|
+| before | 12.2 G instructions | 13.9 G |
+| shorter shaders (native-shaders.md) | 8.9 G | 10.6 G |
+| and the cascades' depth bounds | 8.1 G (-34%) | 9.7 G (-30%) |
+
+- **The shadow cascades** covered the screen three times, now 0.78 times. The nearest is drawn first, the others where it ends; the
+  engine gives each the depths it is for (`00830d10`), as the console's depth bounds test. The Vulkan renderer ignored it. No picture
+  showed it: what was drawn too much was drawn over, or blended with a weight of 0.
+- What is left, largest first: ambient occlusion at full size (18%), surfaces blended into the light (17%), the G-buffer (15%), the final
+  filter (12%). These are the game's own; making them cheaper changes the picture.
+- The software renderer's count of shaded pixels is from before the depth and stencil tests; an occlusion query is needed beside it.

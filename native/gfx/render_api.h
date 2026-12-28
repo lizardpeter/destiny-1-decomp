@@ -34,7 +34,8 @@ struct RenderState {
     uint8_t stencil_writes = 0;              // some op changes the stencil
     uint8_t blend = 0;                       // blending requested (targets 0-3, where the format allows)
     uint8_t color_src = 0, color_dst = 0, color_op = 0, alpha_src = 0, alpha_dst = 0, alpha_op = 0;  // VkBlendFactor / VkBlendOp
-    uint8_t pad[8] = {};                     // (up to write_mask: no byte may be left unset, states are told apart by their bytes)
+    uint8_t depth_bounds = 0;                // drawn only where the depth already there is within Bound::depth_bounds
+    uint8_t pad[7] = {};                     // (up to write_mask: no byte may be left unset, states are told apart by their bytes)
     uint32_t write_mask = 0;                 // 4 bits per colour target
 };
 static_assert(sizeof(RenderState) == 36 && std::has_unique_object_representations_v<RenderState>, "stored and compared as bytes");
@@ -53,6 +54,7 @@ struct Bound {
     uint32_t state = 0;           // RenderState id (render_state)
     uint32_t stencil_ref = 0;     // the stencil reference, compare mask << 8, write mask << 16
     float poly_offset = 0, poly_scale = 0;
+    float depth_bounds[2] = {0, 1};  // min, max (RenderState::depth_bounds)
     int32_t vp[4] = {};           // x, y, w, h
     float znear = 0, zfar = 1, zk = 1;
     // The vertex streams, one per element of the bound layout, and the index buffer: each the native buffer its

@@ -13,7 +13,7 @@ inline ng::RenderState to_render_state(uint8_t prim, const NativeFixedState& f) 
     r.front_face = 0;  // VK_FRONT_FACE_COUNTER_CLOCKWISE (no setter changes the engine's winding)
     r.depth_bias = (f.flags & F::DepthBias) != 0;
     r.depth_test = (f.flags & F::DepthTest) != 0, r.depth_write = (f.flags & F::DepthWrite) != 0;
-    r.depth_compare = f.depth_compare;
+    r.depth_compare = f.depth_compare, r.depth_bounds = (f.flags & F::DepthBounds) != 0;
     r.stencil_test = (f.flags & F::StencilTest) != 0;
     r.front = {uint8_t(f.front_ops & 0xF), uint8_t(f.front_ops >> 4), uint8_t(f.front_zfail_cmp & 0xF), uint8_t(f.front_zfail_cmp >> 4)};
     r.back = {uint8_t(f.back_ops & 0xF), uint8_t(f.back_ops >> 4), uint8_t(f.back_zfail_cmp & 0xF), uint8_t(f.back_zfail_cmp >> 4)};

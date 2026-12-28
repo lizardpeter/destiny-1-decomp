@@ -93,7 +93,7 @@ VkDescriptorSet Renderer::input_attachment_set(const ListRecording& L) {
     uint32_t nw = 0;
     for (uint32_t j = 0; j < gcn::kMaxLocalReadAttachments; ++j) {
         if (!L.colors[j]) continue;
-        ii[nw] = {VK_NULL_HANDLE, attachment_view(L.colors[j], L.slice(j)), VK_IMAGE_LAYOUT_GENERAL};
+        ii[nw] = {VK_NULL_HANDLE, images.attachment_view(*L.colors[j], L.slice(j)), VK_IMAGE_LAYOUT_GENERAL};
         w[nw] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, j, 0, 1, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, &ii[nw], nullptr, nullptr};
         ++nw;
     }

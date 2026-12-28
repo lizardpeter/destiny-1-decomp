@@ -65,34 +65,6 @@ Image* Renderer::make_color_target(uint32_t slice_max, uint64_t base, VkFormat f
     return img;
 }
 
-VkImageView Renderer::attachment_view(Image* img, uint32_t slice) {
-    if (!img->is3d) {
-        if (!img->attachment && img->att_aspect) {
-            VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-            vci.image = img->image;
-            vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            vci.format = img->format;
-            vci.subresourceRange = {img->att_aspect, 0, 1, 0, 1};
-            const uint64_t tv = now_ns();
-            vkCreateImageView(ctx.device, &vci, nullptr, &img->attachment);
-            st.t_view += now_ns() - tv;
-        }
-        return img->attachment;
-    }
-    const uint64_t key = slice;
-    auto it = img->slice_attachments.find(key);
-    if (it != img->slice_attachments.end()) return it->second;
-    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-    vci.image = img->image;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vci.format = img->format;
-    vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, slice, 1};
-    VkImageView v = VK_NULL_HANDLE;
-    vkCreateImageView(ctx.device, &vci, nullptr, &v);
-    img->slice_attachments[key] = v;
-    return v;
-}
-
 // Gnm DepthRenderTarget: Z_INFO, STENCIL_INFO, Z_READ_BASE, STENCIL_READ_BASE, Z_WRITE_BASE,
 // STENCIL_WRITE_BASE, DEPTH_SIZE, DEPTH_SLICE, DEPTH_VIEW, HTILE_DATA_BASE, HTILE_SURFACE,
 // DEPTH_INFO, packed size

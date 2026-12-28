@@ -38,7 +38,7 @@ struct ResRef {
 
 class Recompiler {
 public:
-    Recompiler(const ShaderDesc& d, Result& r, uint32_t stride = 0) : point_stride_(stride), d_(d), r_(r) {}
+    Recompiler(const ShaderDesc& d, Result& r, uint32_t stride = 0, bool fused = false) : point_stride_(stride), fused_(fused), d_(d), r_(r) {}
     void run();
 
 private:
@@ -74,6 +74,9 @@ private:
         return v;
     }
     Id indexed_vregs_ = 0;
+    uint32_t finite_[256] = {};  // the block (counted from 1) in which v_rsq_clamp gave this register its value
+    std::map<uint32_t, std::array<Id, 2>> halves_;  // what v_cvt_pkrtz packed into a register, before that
+    bool packed_here(uint32_t vgpr, size_t index) const;
     Id vreg(uint32_t i) {
         if (indexed_vregs_) return m_.op_r(OpAccessChain, tpuf_, {indexed_vregs_, m_.c_u32(i)});
         auto& v = vregs_[i];
@@ -133,6 +136,7 @@ private:
     // where every lane is known active (Pred::All), so the write is a plain store; only instructions that
     // must run in uniform control flow (cross-lane and derivative operations) write through a select.
     void write_v(uint32_t vgpr, Id u) {
+        finite_[vgpr & 255] = 0;
         if (mode_ == Pred::Select) {
             const Id old = ld(vreg(vgpr), tu_);
             u = m_.op_r(OpSelect, tu_, {exec_bit(), u, old});
@@ -207,6 +211,7 @@ private:
     Id input_vars_[kMaxLocalReadAttachments] = {};
 
     const uint32_t point_stride_;
+    const bool fused_;  // (recompile())
     const ShaderDesc& d_;
     Result& r_;
     Module m_;
@@ -769,6 +774,17 @@ void Recompiler::emit_vop(const Inst& in) {
                                                      m_.op_r(OpFOrdEqual, tbool_, {b, m_.c_f32(0.0f)})});
         return m_.op_r(OpSelect, tf_, {z, m_.c_f32(0.0f), m_.op_r(OpFMul, tf_, {a, b})});
     };
+    // ... which only a shader's guards need: the same operand twice, or one that is never infinite, multiply as usual. (A
+    // GPU without this rule spends four instructions on it; nearly every normalize has six.)
+    auto finite = [&](int i) { return in.src[i].is_vgpr() && finite_[in.src[i].vgpr()] == m_.blocks() + 1; };
+    auto plain_mul = [&] {
+        const Operand &a = in.src[0], &b = in.src[1];
+        return (a.code == b.code && a.neg == b.neg && a.abs == b.abs) || (d_.stage == Stage::Pixel && (finite(0) || finite(1)));
+    };
+    auto legacy = [&] { return plain_mul() ? m_.op_r(OpFMul, tf_, {f(0), f(1)}) : legacy_mul(f(0), f(1)); };
+    auto mad = [&](Id a, Id b, Id c) {
+        return fused_ ? m_.ext(tf_, GlslFma, {a, b, c}) : m_.op_r(OpFAdd, tf_, {m_.op_r(OpFMul, tf_, {a, b}), c});
+    };
     auto dstf = [&] { return u2f(ld(vreg(uint32_t(in.dst.vgpr())), tu_)); };
     auto i24 = [&](Id x) {  // sign-extend the low 24 bits
         return m_.op_r(OpShiftRightArithmetic, ti_, {m_.op_r(OpShiftLeftLogical, ti_, {x, m_.c_u32(8)}), m_.c_u32(8)});
@@ -797,17 +813,17 @@ void Recompiler::emit_vop(const Inst& in) {
     case Op::V_SUB_F32: wf(m_.op_r(OpFSub, tf_, {f(0), f(1)})); return;
     case Op::V_SUBREV_F32: wf(m_.op_r(OpFSub, tf_, {f(1), f(0)})); return;
     case Op::V_MUL_F32: wf(m_.op_r(OpFMul, tf_, {f(0), f(1)})); return;
-    case Op::V_MUL_LEGACY_F32: wf(legacy_mul(f(0), f(1))); return;
-    case Op::V_MAC_F32: wf(m_.op_r(OpFAdd, tf_, {m_.op_r(OpFMul, tf_, {f(0), f(1)}), dstf()})); return;
-    case Op::V_MAC_LEGACY_F32: wf(m_.op_r(OpFAdd, tf_, {legacy_mul(f(0), f(1)), dstf()})); return;
-    case Op::V_MAD_F32: wf(m_.op_r(OpFAdd, tf_, {m_.op_r(OpFMul, tf_, {f(0), f(1)}), f(2)})); return;
+    case Op::V_MUL_LEGACY_F32: wf(legacy()); return;
+    case Op::V_MAC_F32: wf(mad(f(0), f(1), dstf())); return;
+    case Op::V_MAC_LEGACY_F32: wf(plain_mul() ? mad(f(0), f(1), dstf()) : m_.op_r(OpFAdd, tf_, {legacy(), dstf()})); return;
+    case Op::V_MAD_F32: wf(mad(f(0), f(1), f(2))); return;
     case Op::V_FMA_F32: wf(m_.ext(tf_, GlslFma, {f(0), f(1), f(2)})); return;
-    case Op::V_MAD_LEGACY_F32: wf(m_.op_r(OpFAdd, tf_, {legacy_mul(f(0), f(1)), f(2)})); return;
+    case Op::V_MAD_LEGACY_F32: wf(plain_mul() ? mad(f(0), f(1), f(2)) : m_.op_r(OpFAdd, tf_, {legacy(), f(2)})); return;
     case Op::V_MADMK_F32:  // src0 * K + vsrc1
-        wf(m_.op_r(OpFAdd, tf_, {m_.op_r(OpFMul, tf_, {f(0), u2f(m_.c_u32(in.literal))}), f(1)}));
+        wf(mad(f(0), u2f(m_.c_u32(in.literal)), f(1)));
         return;
     case Op::V_MADAK_F32:  // src0 * vsrc1 + K
-        wf(m_.op_r(OpFAdd, tf_, {m_.op_r(OpFMul, tf_, {f(0), f(1)}), u2f(m_.c_u32(in.literal))}));
+        wf(mad(f(0), f(1), u2f(m_.c_u32(in.literal))));
         return;
     case Op::V_MIN_F32: case Op::V_MIN_LEGACY_F32: wf(m_.ext(tf_, GlslNMin, {f(0), f(1)})); return;
     case Op::V_MAX_F32: case Op::V_MAX_LEGACY_F32: wf(m_.ext(tf_, GlslNMax, {f(0), f(1)})); return;
@@ -838,6 +854,7 @@ void Recompiler::emit_vop(const Inst& in) {
         const Id r = m_.ext(tf_, GlslInverseSqrt, {f(0)});
         const Id big = m_.op_r(OpSelect, tf_, {m_.op_r(OpFOrdGreaterThan, tbool_, {r, m_.c_f32(0.0f)}), m_.c_f32(3.40282347e38f), m_.c_f32(-3.40282347e38f)});
         wf(m_.op_r(OpSelect, tf_, {m_.op_r(OpIsInf, tbool_, {r}), big, r}));
+        if (mode_ != Pred::Select && !in.omod) finite_[in.dst.vgpr() & 255] = m_.blocks() + 1;
         return;
     }
     case Op::V_SQRT_F32: wf(m_.ext(tf_, GlslSqrt, {f(0)})); return;
@@ -847,6 +864,7 @@ void Recompiler::emit_vop(const Inst& in) {
     case Op::V_CVT_F32_U32: wf(m_.op_r(OpConvertUToF, tf_, {u(0)})); return;
     case Op::V_CVT_I32_F32: {
         const Id x = f(0);
+        if (d_.stage == Stage::Pixel) return wu(i2u(m_.op_r(OpConvertFToS, ti_, {x})));  // (the GPU's own conversion does the same; it is most of a texture read's cost)
         const Id c = m_.ext(tf_, GlslNClamp, {x, m_.c_f32(-2147483648.0f), m_.c_f32(2147483520.0f)});
         wu(i2u(m_.op_r(OpSelect, ti_, {m_.op_r(OpIsNan, tbool_, {x}), m_.c_i32(0), m_.op_r(OpConvertFToS, ti_, {c})})));
         return;
@@ -855,16 +873,20 @@ void Recompiler::emit_vop(const Inst& in) {
         wu(m_.op_r(OpConvertFToU, tu_, {m_.ext(tf_, GlslNClamp, {f(0), m_.c_f32(0.0f), m_.c_f32(4294967040.0f)})}));
         return;
     case Op::V_CVT_PKRTZ_F16_F32: {
-        // two halves. The hardware rounds toward zero, so a finite value past the half range becomes +-65504,
-        // never infinity (an infinity in an HDR target spreads as NaN): finite values are clamped to +-65504
-        // first. In range, packHalf2x16 rounds to nearest: at most one half ulp from the hardware's result.
+        // two halves. The hardware rounds toward zero, so a value past the half range becomes +-65504 (an infinity in
+        // an HDR target spreads as NaN: those too). In range, packHalf2x16 rounds to nearest: at most one half ulp from
+        // the hardware's result.
         auto clamp_half = [&](Id x) {
             const Id big = m_.c_f32(65504.0f), neg_big = m_.c_f32(-65504.0f);
-            const Id finite = m_.op_r(OpLogicalNot, tbool_, {m_.op_r(OpIsInf, tbool_, {x})});
-            const Id over = m_.op_r(OpLogicalAnd, tbool_, {finite, m_.op_r(OpFOrdGreaterThan, tbool_, {x, big})});
-            const Id under = m_.op_r(OpLogicalAnd, tbool_, {finite, m_.op_r(OpFOrdLessThan, tbool_, {x, neg_big})});
+            const Id over = m_.op_r(OpFOrdGreaterThan, tbool_, {x, big}), under = m_.op_r(OpFOrdLessThan, tbool_, {x, neg_big});
             return m_.op_r(OpSelect, tf_, {over, big, m_.op_r(OpSelect, tf_, {under, neg_big, x})});  // (NaN stays NaN)
         };
+        if (d_.stage == Stage::Pixel)  // (an export takes them as they are: packed_here)
+            for (int i = 0; i < 2; ++i) {
+                Id& half = halves_[in.dst.vgpr()][i];
+                if (!half) half = m_.function_variable(m_.t_ptr(SCFunction, tf_), m_.c_f32(0.0f));
+                st(half, clamp_half(f(i)));
+            }
         wu(m_.ext(tu_, GlslPackHalf2x16, {m_.op_r(OpCompositeConstruct, tv2f_, {clamp_half(f(0)), clamp_half(f(1))})}));
         return;
     }
@@ -983,11 +1005,29 @@ void Recompiler::emit_interp(const Inst& in) {
     write_v(uint32_t(in.dst.vgpr()), f2u(m_.op_r(OpCompositeExtract, tf_, {v, chan})));
 }
 
+// Whether v_cvt_pkrtz gave the register what it holds at this instruction, on every way there.
+bool Recompiler::packed_here(uint32_t vgpr, size_t index) const {
+    const auto& I = prog_.insts;
+    for (size_t k = index; k-- > 0;) {
+        for (const Inst& j : I)
+            if (is_branch(j.op) && branch_target(j) == I[k + 1].pc) return false;
+        const Inst& in = I[k];
+        if (is_branch(in.op) || in.enc == Enc::MIMG || in.enc == Enc::MUBUF || in.enc == Enc::MTBUF || in.enc == Enc::DS) return false;
+        if (in.enc != Enc::EXP && in.dst.is_vgpr() && in.dst.vgpr() == vgpr) return in.op == Op::V_CVT_PKRTZ_F16_F32 && halves_.count(vgpr);
+    }
+    return false;
+}
+
 void Recompiler::emit_exp(const Inst& in) {
     const uint32_t t = in.exp_target;
     auto src_f = [&](int k) { return u2f(ld(vreg(in.exp_src[k]), tu_)); };
     auto vec4 = [&]() {
         if (in.exp_compr) {  // two packed half2 registers
+            const size_t index = size_t(&in - prog_.insts.data());
+            if (d_.stage == Stage::Pixel && packed_here(in.exp_src[0], index) && packed_here(in.exp_src[1], index)) {
+                const auto &a = halves_[in.exp_src[0]], &b = halves_[in.exp_src[1]];  // (the target has its own rounding)
+                return m_.op_r(OpCompositeConstruct, tv4f_, {ld(a[0], tf_), ld(a[1], tf_), ld(b[0], tf_), ld(b[1], tf_)});
+            }
             const Id a = m_.op_r(OpExtInst, tv2f_, {m_.glsl(), 62 /*UnpackHalf2x16*/, ld(vreg(in.exp_src[0]), tu_)});
             const Id b = m_.op_r(OpExtInst, tv2f_, {m_.glsl(), 62, ld(vreg(in.exp_src[1]), tu_)});
             return m_.op_r(OpVectorShuffle, tv4f_, {a, b, 0, 1, 2, 3});
@@ -2166,10 +2206,17 @@ Result recompile_control_point(const ShaderDesc& d, uint32_t stride) {
     return r;
 }
 
+// A pixel shader's v_mad is one step of the GPU, rounded once. Not in one that cuts holes or writes depth (known when it is
+// done), and never in a vertex shader: what they compute must come out the same, to the last bit, in every pass that draws
+// the same surface, whichever way each of its shaders writes the sum.
 Result recompile(const ShaderDesc& d) {
+    const bool pixel = d.stage == Stage::Pixel;
     Result r;
-    Recompiler t(d, r);
-    t.run();
+    Recompiler(d, r, 0, pixel).run();
+    if (pixel && (r.discards || r.writes_depth)) {
+        r = {};
+        Recompiler(d, r).run();
+    }
     return r;
 }
 

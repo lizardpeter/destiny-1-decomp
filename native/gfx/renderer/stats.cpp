@@ -92,9 +92,9 @@ void print_stats() {
             p[0], p[1] - p[0], p[2], p[3]);
     }
     if (const double f = double(s.frames - s.t_frames); f > 0)
-        log("native renderer: new images per frame: vkCreateImage %.2f ms, memory %.2f ms (%.0f free ranges scanned, %llu new blocks), bind %.2f ms, view %.2f ms",
-            double(s.t_vkimg) / f / 1e6, double(s.t_heap) / f / 1e6, double(g->heap.scans) / f, (unsigned long long)g->heap.blocks_made, double(s.t_bind) / f / 1e6, double(s.t_view) / f / 1e6);
-    s.t_bind = s.t_view = 0;
+        log("native renderer: new images per frame: vkCreateImage %.2f ms, memory %.2f ms (%.0f free ranges scanned, %llu new blocks), bind %.2f ms",
+            double(s.t_vkimg) / f / 1e6, double(s.t_heap) / f / 1e6, double(g->heap.scans) / f, (unsigned long long)g->heap.blocks_made, double(s.t_bind) / f / 1e6);
+    s.t_bind = 0;
     if (const double f = double(s.frames - s.t_frames); f > 0) {
         log("native renderer: geometry outside the engine's buffers (BLOCKER, draws skipped): %llu draws | index ranges outside their buffer %.0f per frame",
             (unsigned long long)s.geo_unowned, double(s.why_ib_range) / f);

@@ -25,18 +25,20 @@ void Renderer::recording_targets(ListRecording& L, const uint32_t* color_refs, u
 
 // The render pass of the list's targets, begun or gone on with, for a draw or clear, and what follows from the pass
 // due (the viewport, the depth state, the pipeline's formats).
-void Renderer::open_pass(ListRecording& L) {
+bool Renderer::open_pass(ListRecording& L, const PassClear* clear) {
+    bool cleared;
     {
         ListScope sc(*this, L);
         for (Image* x : L.colors)
             if (x) x->last_used = L.R.submit_no;
         if (L.depth) L.depth->last_used = L.R.submit_no;
-        begin_pass(L);
+        cleared = begin_pass(L, clear);
     }
     L.pass_open = true, L.pass_key = L.R.pass_key;
     L.color_sig = color_format_signature(L.colors), L.depth_sig = depth_format_signature(L.depth);
     L.R.dstate.pipe_dirty = true, L.written = 0;
     recording_bind(L, kBindFixed | kBindViewport);
+    return cleared;
 }
 
 // What a setter changed, due on the list's command buffer (slots: the streams' declaration elements; constants:
@@ -59,11 +61,12 @@ void Renderer::recording_clear(ListRecording& L, const Bound& d, uint32_t mask, 
         ListScope sc(*this, L);
         end_pass(), L.pass_open = false;
     }
-    if (!L.pass_open || R.cur == UINT32_MAX || !R.in_pass || R.pass_key != L.pass_key) open_pass(L);
+    const PassClear first{mask, v, d.vp};
+    const bool done = (!L.pass_open || R.cur == UINT32_MAX || !R.in_pass || R.pass_key != L.pass_key) && open_pass(L, &first);
     Recorder* const prev_tr = tr;
     tr = &R;
     R.sync.worked_outside();
-    clear_into(d, mask, v, L.colors, L.depth);
+    clear_into(d, mask, v, L.colors, L.depth, done);
     tr = prev_tr;
     ++lr_clears_at_call;
 }

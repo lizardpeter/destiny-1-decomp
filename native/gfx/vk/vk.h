@@ -43,7 +43,7 @@ typedef VkResult(VKAPI_PTR* PFN_vkReleaseFullScreenExclusiveModeEXT)(VkDevice, V
     X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDraw) \
     X(vkCmdDrawIndexed) X(vkCmdDrawIndexedIndirect) X(vkCmdExecuteCommands) X(vkCmdDispatch) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdCopyBuffer) \
     X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdClearColorImage) \
-    X(vkCmdClearDepthStencilImage) X(vkCmdSetStencilReference) X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthBiasEnable) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdPushConstants) X(vkCmdPushDescriptorSet) X(vkCmdClearAttachments) \
+    X(vkCmdClearDepthStencilImage) X(vkCmdSetStencilReference) X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthBiasEnable) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdPushConstants) X(vkCmdPushDescriptorSet) X(vkCmdClearAttachments) \
     X(vkCmdSetDepthBias) X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkResetDescriptorPool) \
     X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCmdBindDescriptorSets) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdCopyImage) X(vkCmdBindVertexBuffers2) \
     X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) X(vkAcquireNextImageKHR) \
@@ -94,6 +94,8 @@ struct Context {
     uint64_t host_import_alignment = 0;  // minImportedHostPointerAlignment
     std::string pipeline_caps;  // what this GPU offers for building pipelines (logged; decides the shader-compile design)
     bool multi_draw_indirect = false;
+    bool depth_bounds = false;           // the depth bounds test
+    bool unified_layouts = false;        // VK_KHR_unified_image_layouts
     bool occlusion_precise = false;      // exact sample counts from occlusion queries
     char name[256] = {};
 };

@@ -68,10 +68,11 @@ uint32_t Renderer::run_writes(const Bound& dr) {
     return b.writes = w;
 }
 
-// The render pass of a list's targets, gone on with if it is the open one.
-void Renderer::begin_pass(const ListRecording& L) {
+// The render pass of a list's targets, gone on with if it is the open one. True when it started with the clear: one of the
+// whole of its targets is how they are loaded (for a GPU nearly free, and what lets it keep them compressed).
+bool Renderer::begin_pass(const ListRecording& L, const PassClear* clear) {
     const uint64_t key = L.key();
-    if (rc().in_pass && key == rc().pass_key) return;
+    if (rc().in_pass && key == rc().pass_key) return false;
     Image* const* const colors = L.colors;
     Image* const depth = L.depth;
     end_pass();
@@ -97,7 +98,7 @@ void Renderer::begin_pass(const ListRecording& L) {
         ca[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         if (colors[i]) {
             n = i + 1;
-            ca[i].imageView = attachment_view(colors[i], L.slice(i));
+            ca[i].imageView = images.attachment_view(*colors[i], L.slice(i));
             ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
             ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             ca[i].storeOp = read_only(colors[i]) ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
@@ -108,7 +109,7 @@ void Renderer::begin_pass(const ListRecording& L) {
     VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     VkRenderingAttachmentInfo sa{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};  // (the same view: its stencil aspect)
     if (depth) {
-        da.imageView = attachment_view(depth);
+        da.imageView = images.attachment_view(*depth);
         da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         sa = da;
@@ -117,6 +118,19 @@ void Renderer::begin_pass(const ListRecording& L) {
         w = std::min(w, depth->w), h = std::min(h, depth->h);
     }
     if (w == UINT32_MAX) w = h = 1;
+    if (clear && (!rc().pass_ro.empty() || !rc().pass_ro_depth.empty() || clear->vp[0] > 0 || clear->vp[1] > 0 ||
+                  (clear->vp[2] > 0 && uint32_t(clear->vp[2]) < w) || (clear->vp[3] > 0 && uint32_t(clear->vp[3]) < h)))
+        clear = nullptr;
+    if (clear) {
+        for (uint32_t i = 0; i < 4; ++i)
+            if (clear->mask >> (2 + i) & 1) {
+                ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                std::memcpy(ca[i].clearValue.color.float32, clear->v.color, 16);
+            }
+        da.clearValue.depthStencil = sa.clearValue.depthStencil = {clear->v.depth, clear->v.stencil};
+        if (clear->mask & 0x40) da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        if ((clear->mask & 0x80) && clear->v.stencil_write_mask == 0xFF) sa.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    }
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea = {{0, 0}, {w, h}};
     ri.layerCount = 1;
@@ -145,10 +159,11 @@ void Renderer::begin_pass(const ListRecording& L) {
     }
     q_begin();
     rc().pass_key = key, rc().pass_w = w, rc().pass_h = h;
+    return clear != nullptr;
 }
 
-// The clear itself, inside the pass of its targets.
-void Renderer::clear_into(const Bound& dr, uint32_t mask, const NativeClearValues& v, Image* const* colors, Image* depth) {
+// The clear itself, inside the pass of its targets (done: which began with it).
+void Renderer::clear_into(const Bound& dr, uint32_t mask, const NativeClearValues& v, Image* const* colors, Image* depth, bool done) {
     VkClearAttachment att[6];
     uint32_t n = 0;
     for (uint32_t i = 0; i < 4; ++i)
@@ -181,7 +196,7 @@ void Renderer::clear_into(const Bound& dr, uint32_t mask, const NativeClearValue
     // An explicit clear changes the starting contents for following draws.
     rc().snaps.clear();
     VkClearRect r{{{x, y}, {w, h}}, 0, 1};
-    if (n) vkCmdClearAttachments(rc().cmd, n, att, 1, &r);
+    if (n && !done) vkCmdClearAttachments(rc().cmd, n, att, 1, &r);
     if (masked_stencil && stencil_wm) masked_stencil_clear(depth, v.stencil, stencil_wm, r.rect);
     ++st.clears;
 }

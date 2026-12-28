@@ -28,6 +28,8 @@ bool Renderer::init(const Options& o) {
         log("native renderer: %s", err);
         return false;
     }
+    nb::DynamicState::has_depth_bounds = ctx.depth_bounds;
+    log("native renderer: depth bounds test %s, unified image layouts %s", ctx.depth_bounds ? "yes" : "no (each shadow cascade covers the screen)", ctx.unified_layouts ? "yes" : "no");
     heap.video.init(ctx);
     nb::low_latency().open(ctx);
     if (const char* v = std::getenv("D1_NG_GPU_TIMING"); v && std::atoi(v)) {

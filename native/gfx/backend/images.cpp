@@ -66,8 +66,8 @@ bool Images::create(Image& img_, const ImageDesc& desc, VkCommandBuffer cmd, Ima
     img->format = f, img->w = w, img->h = h, img->d = d, img->layers = layers, img->levels = levels;
     img->cube = cube, img->is3d = is3d, img->depth = depth, img->stencil = stencil;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    ici.flags = (cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0) | VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT |
-                (is3d ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0);
+    // (every view has the image's own format: said to be mutable, a target would lose its compression on most GPUs)
+    ici.flags = (cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0) | (is3d ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0);
     ici.imageType = is3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     ici.format = f;
     ici.extent = {w, h, is3d ? d : 1};
@@ -163,6 +163,16 @@ void Images::destroy(Image& img) {
     if (img.image) vkDestroyImage(ctx_->device, img.image, nullptr);
     img.image = VK_NULL_HANDLE;
     memory_->free(img.mem);
+}
+
+VkImageView Images::attachment_view(Image& img, uint32_t slice) {
+    VkImageView& view = img.is3d ? img.slice_attachments[slice] : img.attachment;
+    if (view || !(img.is3d || img.att_aspect)) return view;
+    VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vci.image = img.image, vci.viewType = VK_IMAGE_VIEW_TYPE_2D, vci.format = img.format;
+    vci.subresourceRange = {img.is3d ? VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT) : img.att_aspect, 0, 1, img.is3d ? slice : 0, 1};
+    vkCreateImageView(ctx_->device, &vci, nullptr, &view);
+    return view;
 }
 
 ViewHandle Images::sampled_view(Image& img_, VkImageViewType type, VkComponentMapping comp, uint32_t base_level,

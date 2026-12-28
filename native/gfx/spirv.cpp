@@ -195,14 +195,15 @@ void Module::end_function() {
     put(body_, OpFunctionEnd, {});
 }
 Id Module::label() { return id(); }
-void Module::place_label(Id l) { put(body_, OpLabel, {l}); }
+void Module::place_label(Id l) { put(body_, OpLabel, {l}), ++blocks_; }
 void Module::op(Opcode o, std::initializer_list<uint32_t> words) { put(body_, o, words); }
 void Module::op_v(Opcode o, const std::vector<uint32_t>& words) { put(body_, o, words); }
 // Float arithmetic is NoContraction: GCN rounds every v_mul / v_add / v_mad result (v_mad_f32
 // is not fused), so a GPU compiler must not fuse a multiply and an add into an FMA. Without
 // it, two shaders computing the same position (a depth pre-pass and the colour pass) can be
 // compiled differently and disagree in the last bit - depth-equal tests then fail at random
-// (flickering sky, lights and decals on GPUs whose compilers fuse, e.g. Intel's).
+// (flickering sky, lights and decals on GPUs whose compilers fuse, e.g. Intel's). Where that cannot
+// happen, the recompiler asks for the fused form by name (recompile()).
 static bool exact_float(Opcode o) { return o == OpFAdd || o == OpFSub || o == OpFMul || o == OpFDiv; }
 Id Module::op_r(Opcode o, Id type, std::initializer_list<uint32_t> operands) {
     const Id r = id();
@@ -223,6 +224,7 @@ Id Module::op_rv(Opcode o, Id type, const std::vector<uint32_t>& operands) {
 Id Module::ext(Id type, Glsl inst, std::initializer_list<Id> args) {
     const Id r = id();
     std::vector<uint32_t> w{type, r, glsl(), inst};
+    if (inst == GlslFma) decorate(r, DecNoContraction);
     w.insert(w.end(), args.begin(), args.end());
     put(body_, OpExtInst, w);
     return r;

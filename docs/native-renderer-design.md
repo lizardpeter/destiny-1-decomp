@@ -355,7 +355,14 @@ and thread-count dependence found these (lavapipe forgives all of them):
   Compare is never enabled now.
 - **FMA contraction.** Float add, sub, mul and div are `NoContraction` (GCN rounds every
   result), and `gl_Position` is `Invariant`. A depth pre-pass and a colour pass of the same
-  geometry now agree exactly (depth-equal tests: sky, Earth, decals).
+  geometry now agree exactly (depth-equal tests: sky, Earth, decals). A pixel shader that neither
+  discards nor writes depth has nothing to agree on: its `v_mad` is one `Fma` (`recompile()`).
+- **Depth bounds.** The engine's `set_depth_bounds` (007de710) reached no Vulkan state, so each shadow
+  cascade was drawn over the whole screen (B0370). It is dynamic state now (`backend/dynamic_state.h`).
+- **Clears.** A clear of a pass's whole targets, before anything is drawn in it, is how the pass loads
+  them (`begin_pass`); the others are `vkCmdClearAttachments`.
+- **Images** are never of a mutable format (each view has the image's own), and `VK_KHR_unified_image_layouts`
+  is asked for where offered: both let a driver keep a target compressed in the one layout, GENERAL.
 - **End-of-pipe labels.** EOP label writes (32/64-bit and GPU-clock) and the EOP interrupt used
   to happen at submission, before readbacks and occlusion counts reached memory. They now run
   on a completion thread (`ng::after_gpu`) once the timeline semaphore passes the submission.

@@ -163,7 +163,7 @@ struct Stats {
     uint64_t mips_filled = 0;                 // geometry cache uploads
     // CPU time per phase (ns): targets+textures pre-pass, the setters' state bound, the draw calls' pipelines and
     // commands; frames counted for averages
-    uint64_t predicated = 0, zpass_dumps = 0, t_bind = 0, t_view = 0, t_vkimg = 0, t_heap = 0, t_tex_load = 0, t_pipe = 0, t_set = 0, t_cmd = 0, binds = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0;
+    uint64_t predicated = 0, zpass_dumps = 0, t_bind = 0, t_vkimg = 0, t_heap = 0, t_tex_load = 0, t_pipe = 0, t_set = 0, t_cmd = 0, binds = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0;
     uint64_t t_wait = 0, t_submit = 0;  // waiting for the GPU (fences), vkQueueSubmit2
     // CPU time (ns) spent translating shaders and building pipelines, on whatever thread did it
     std::atomic<uint64_t> t_translate{0}, t_pipeline_build{0};
@@ -641,7 +641,8 @@ struct Renderer {
     void recording_open(ListRecording& L);
     void recording_sync(ListRecording& L, const uint32_t* refs, uint8_t mask);
     void recording_targets(ListRecording& L, const uint32_t* color_refs, uint32_t depth_ref);
-    void open_pass(ListRecording& L);
+    struct PassClear { uint32_t mask; const NativeClearValues& v; const int32_t* vp; };  // a clear that opens a pass
+    bool open_pass(ListRecording& L, const PassClear* clear = nullptr);
     static void recording_bind(ListRecording& L, unsigned what, uint32_t slots = ~0u);
     void recording_clear(ListRecording& L, const Bound& d, uint32_t mask, const NativeClearValues& v);
     void recording_copy(ListRecording& L, uint32_t src, uint32_t dst, const uint32_t* rect);
@@ -711,7 +712,6 @@ struct Renderer {
     void before_upload(Image* img);
     void flush_uploads();
     Image* color_target(uint32_t ref);  // ref: the record fill it is (kNoFill: none)
-    VkImageView attachment_view(Image* img, uint32_t slice = 0);
     Image* depth_target(uint32_t ref);  // ref: the record fill (kNoFill: none)
     // stencil clears that keep some bits (the engine clears stencil with a draw that honours the
     // write mask; vkCmdClearAttachments cannot)
@@ -824,7 +824,7 @@ struct Renderer {
         return f;
     }
     Pipeline* pipeline_resolve(const Bound& dr, Image* const* colors, Image* depth);
-    void begin_pass(const ListRecording& L);
+    bool begin_pass(const ListRecording& L, const PassClear* clear);
     uint64_t par_draws = 0;
     void end_pass();
     void order(Image* const* imgs, size_t n);
@@ -921,7 +921,7 @@ struct Renderer {
     // not on the command buffer yet (emit), then the draw command. False: skipped (a logged reason).
     void emit(ListRecording& L, const Bound& d);
     bool draw_call(ListRecording& L, const Bound& d, const DrawCall& call);
-    void clear_into(const Bound& dr, uint32_t mask, const NativeClearValues& v, Image* const* colors, Image* depth);
+    void clear_into(const Bound& dr, uint32_t mask, const NativeClearValues& v, Image* const* colors, Image* depth, bool done);
     void copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* rect);
     uint64_t target_copies = 0, target_read_backs = 0;
     // presentation

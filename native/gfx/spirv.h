@@ -122,6 +122,7 @@ public:
     void end_function();
     Id label();                                   // new block label id (not yet emitted)
     void place_label(Id l);                       // start a block
+    uint32_t blocks() const { return blocks_; }   // started so far
     void op(Opcode o, std::initializer_list<uint32_t> words);  // no result
     void op_v(Opcode o, const std::vector<uint32_t>& words);   // no result, variable length
     Id op_r(Opcode o, Id type, std::initializer_list<uint32_t> operands);  // with result type and id
@@ -141,6 +142,7 @@ private:
     std::vector<uint32_t> caps_, exts_, imports_, entry_, modes_, debug_, annot_, types_, body_, fn_vars_;
     std::map<std::vector<uint32_t>, Id> type_cache_, const_cache_;
     std::map<uint32_t, bool> caps_seen_;
+    uint32_t blocks_ = 0;
     size_t fn_entry_pos_ = 0;  // where the entry block's variables are inserted into body_
 };
 

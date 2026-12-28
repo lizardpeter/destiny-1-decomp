@@ -204,6 +204,7 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     ef.features.geometryShader = f.features.geometryShader;  // GCN rect lists
     ef.features.robustBufferAccess = f.features.robustBufferAccess;  // GCN buffer reads are bounds-checked too
     ef.features.depthBiasClamp = f.features.depthBiasClamp;
+    ef.features.depthBounds = ctx.depth_bounds = f.features.depthBounds;  // (the shadow cascades')
     ef.features.fillModeNonSolid = f.features.fillModeNonSolid;
     ef.features.textureCompressionBC = f.features.textureCompressionBC;
     ef.features.fragmentStoresAndAtomics = f.features.fragmentStoresAndAtomics;
@@ -273,6 +274,18 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     }
     erb.pNext = e14.pNext;
     e14.pNext = &erb;
+
+    // Images stay in the GENERAL layout: a driver with this extension promises it costs nothing (compression, fast clears).
+    VkPhysicalDeviceUnifiedImageLayoutsFeaturesKHR layouts{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFIED_IMAGE_LAYOUTS_FEATURES_KHR};
+    if (has_extension(exts, VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &layouts};
+        vkGetPhysicalDeviceFeatures2(pick, &q);
+        layouts.unifiedImageLayoutsVideo = VK_FALSE;
+    }
+    if (layouts.unifiedImageLayouts) {
+        dev_exts.push_back(VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME);
+        layouts.pNext = e14.pNext, e14.pNext = &layouts, ctx.unified_layouts = true;
+    }
 
     // The vendors' low latency modes (backend/low_latency.h).
     VkPhysicalDevicePresentIdFeaturesKHR present_id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};

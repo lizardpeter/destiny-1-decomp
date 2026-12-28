@@ -56,6 +56,8 @@ public:
     // placeholder of its binding when the driver or the table refuses it.
     ViewHandle sampled_view(Image& img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level,
                             bool depth_aspect, bool stencil_aspect);
+    // What a pass draws into: img's first level, of a 3D image one slice. Made once.
+    VkImageView attachment_view(Image& img, uint32_t slice = 0);
     uint64_t view_create_failed = 0;  // (statistics)
 
 private:

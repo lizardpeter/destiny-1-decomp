@@ -146,6 +146,12 @@ void native_ctx_raster(uint64_t device, uint32_t preset) {
 void native_ctx_fixed(uint64_t device, const NativeFixedState* state) {
     if (auto& c = context(device); std::memcmp(&c.fixed, state, sizeof *state) != 0) c.fixed = *state, c.changed(ng::kBindFixed);
 }
+void native_ctx_depth_bounds(uint64_t device, float lo, float hi) {
+    auto& c = context(device);
+    if (c.bound.depth_bounds[0] == lo && c.bound.depth_bounds[1] == hi) return;
+    c.bound.depth_bounds[0] = lo, c.bound.depth_bounds[1] = hi;
+    c.changed(ng::kBindFixed);
+}
 void native_ctx_draws_on(uint64_t device, uint8_t on) { context(device).draws_on = on; }
 void native_ctx_context(uint64_t device, const void* c) { context(device).engine_context = uint64_t(c); }
 bool native_engine_texture_described(const void* object) { return nb::engine_texture_id(object) != 0; }
