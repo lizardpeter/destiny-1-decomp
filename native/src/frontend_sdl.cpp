@@ -957,6 +957,19 @@ bool open(int width, int height, Mode mode, int refresh_rate) {
         g_window = nullptr;
         return false;
     }
+#ifndef _WIN32
+    // Windows takes its class icon directly from the executable. X11 needs _NET_WM_ICON.
+    static Uint32 icon_pixels[] = {
+#include "window_icon.inc"
+    };
+    static_assert(sizeof(icon_pixels) == 128 * 128 * 4);
+    if (auto* icon = SDL_CreateRGBSurfaceWithFormatFrom(icon_pixels, 128, 128, 32, 128 * 4, SDL_PIXELFORMAT_ARGB8888)) {
+        SDL_SetWindowIcon(g_window, icon);
+        SDL_FreeSurface(icon);
+    } else {
+        d1::log("window: could not create icon: %s", SDL_GetError());
+    }
+#endif
     // The keyboard and mouse: raw input on a thread of its own (Windows). No fallback to cursor input.
 #ifndef D1_DX12
     d1::input::watch_mouse([](int32_t x, int32_t y) { d1::nb::camera_latch().mouse(x, y); });

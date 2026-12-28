@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(d1_native C CXX)
 if(WIN32)
-  enable_language(RC)  # application manifest (UTF-8 code page)
+  enable_language(RC)  # application manifest and icon
 endif()
 
 if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
@@ -232,6 +232,8 @@ else()
 endif()
 if(WIN32)
   target_sources(d1-native PRIVATE src/os_win.cpp src/os_win_text.cpp src/audio_wasapi.cpp src/voice_wasapi.cpp win/d1-native.rc)
+  set_property(SOURCE win/d1-native.rc APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/D1.ico" "${CMAKE_CURRENT_SOURCE_DIR}/win/d1-native.manifest")
   # One self-contained .exe: C/C++ runtime and winpthreads linked in statically.
   target_link_libraries(d1-native PRIVATE ws2_32 winmm dwmapi ole32 avrt ksuser ksguid -static)
   target_compile_definitions(d1-native PRIVATE _FILE_OFFSET_BITS=64 _WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -269,6 +271,12 @@ if(D1_NATIVE_WINDOW)
   if(WIN32)
     target_link_libraries(d1-native PRIVATE SDL2::SDL2-static)
   else()
+    # X11 needs window pixels. Reuse the icon in the Windows resource without a runtime file.
+    add_custom_command(OUTPUT window_icon.inc
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_window_icon.py
+              ${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/D1.ico ${CMAKE_CURRENT_BINARY_DIR}/window_icon.inc
+      DEPENDS branding/icons/D1.ico tools/gen_window_icon.py VERBATIM)
+    target_sources(d1-native PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/window_icon.inc)
     target_link_libraries(d1-native PRIVATE SDL2::SDL2)
   endif()
 else()

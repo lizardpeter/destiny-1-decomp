@@ -1,2 +1,5 @@
 #include <winuser.h>
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "d1-native.manifest"
+
+// Explorer and SDL2 both use the first icon group. Windows selects the size for the display.
+1 ICON "../branding/icons/D1.ico"

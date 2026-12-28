@@ -30,6 +30,17 @@ or point `game_dir` in `d1-native.cfg` at it, and start `d1-native`. It starts `
 from the same folder by itself (`backend = local`). **The game folder is only read**: writes
 under `/app0` are refused (EROFS, as on the console) and `data/` must be a separate, non-nested directory. All retail filesystem paths now pass through native asset/data containment and mount-boundary validation.
 
+### Game icon
+
+Both Windows game executables embed [the Tricorn](branding/icons/D1.ico) in 11 sizes
+from 16 to 256 pixels. Create shortcuts to the executable to inherit its icon. SDL2
+uses that resource for the Windows game window. On Linux the build embeds the 128 px
+image for the X11 window. No loose artwork is needed at runtime.
+
+[branding/](branding/) contains the three editable SVGs. After changing the standalone
+`D1-Tricorn.svg`, run `native/branding/make-icon.sh` with Inkscape and ImageMagick 7
+and commit the updated ICO. The script adds a white edge for dark desktops.
+
 ### Windows (cross-compiled from Linux with llvm-mingw)
 
 
