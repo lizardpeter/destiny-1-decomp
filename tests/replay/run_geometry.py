@@ -31,6 +31,7 @@ STRESS_CASES = {
     "havok_transform": 1_000_000,
     "havok_support": 500_000,
     "mesh_visibility": 100_000,
+    "instance_flags": 200_000,
     "bone_chain": 100_000,
     "object_bounds": 500_000,
     "sphere_segment": 500_000,

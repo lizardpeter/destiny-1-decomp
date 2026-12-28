@@ -5,7 +5,7 @@ occupies four bytes. The first two select a byte in a table and the third select
 A miss means none of the selected bits are set. Both helpers mask the previous instance flag first.
 
 - `00844d00` sets bit 7 on a miss. Mesh draw supplies `0xffffff7f`, so a hit clears the old bit.
-  The other caller, `00844f90`, passes `0xffffffff` to preserve old flags.
+  The other caller, `00844f90` ([instance flags](instance-flags.md)), passes `0xffffffff` to preserve old flags.
 - `00844e40` raises the masked flag to at least 8 on a miss. Mesh draw calls this helper when
   occlusion data is present on pass 0 or 12.
 

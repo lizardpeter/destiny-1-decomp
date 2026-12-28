@@ -13,7 +13,7 @@ The engine reads package data through a device at `01ac4be0` (names made up; the
 - Each of the four slots reads one block (state 1 issue, 2 reading). It then takes one of the device's
   compressed read buffers and runs the decompress and hash jobs (state 3, `00081800`), completes its
   requests (4), and finishes (5). A finished slot is retired only when it is the ring's head. There are
-  two read buffers for the four slots.
+  two read buffers for the four slots. The hash is SHA-1 ([block-hash.md](block-hash.md)).
 - The thread wakes on its event: file operation completions (`000802e0`), job completions, and new
   requests from some callers. The reads and their completions are the engine's platform file layer, which
   on the PC calls the PC file device directly (P0077, [native-platform-inventory.md](native-platform-inventory.md#files-and-io)). Releasing a read buffer does not wake it.
