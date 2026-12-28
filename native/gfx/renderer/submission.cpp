@@ -7,7 +7,7 @@ std::atomic<uint64_t> g_queue_lock_wait_ns{0};  // (statistics: slow-frame repor
 
 void Renderer::clean_slot(Sub& sb) {
     for (VkDescriptorPool p : sb.pools) vkResetDescriptorPool(ctx.device, p, 0);
-    sb.pool = 0;
+    sb.pool = 0, sb.constant_sets.give_back(constant_sets);
     vkResetCommandPool(ctx.device, sb.cpool, 0);
     sb.clean = true;
 }

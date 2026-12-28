@@ -3091,3 +3091,12 @@ driver that take no time (2.3 GHz server core, microseconds a frame, one run eac
   f60 half as long again. 13, 16 and 17 were not tried alone.
 - Letting go of a render target told the native context every one of the 224 texture and sampler slots again; now those it was in.
 - A lock nobody else holds is taken without reading the clock twice.
+
+## 2026-12-28: constants in ordinary descriptor sets (B0368)
+
+- The Arc PC flickers with each of the eight tests, and with the constants' memory imported as a host-cached type. What none of them replaced
+  is how a draw names its constants: `vkCmdPushDescriptorSet`, 32 uniform buffers, since 2026-12-13. B0366 (text boxes gone) was that
+  driver losing part of a push, and lavapipe crashed twice while replaying one. Now each change of constants takes a set and binds it.
+- A store per submission slot, never given back, ran lavapipe out of memory mappings in Earth patrol (one per set, 65,530 a process): each slot
+  kept as many as its busiest list ever took. One store for all, in blocks of 64, returned when the GPU is done.
+- Cost, Earth patrol with a GPU and driver that take no time, 40 s each, twice: 5.60 and 5.47 ms a frame before, 5.81 and 5.72 after (about 0.2 more, runs vary by some 5%).

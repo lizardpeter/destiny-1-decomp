@@ -327,7 +327,7 @@ Where to pick up. Keep this list current, and remove a step when it's done.
        in `v_fract` and `v_rsq_clamp`, fixed), and vertex shaders use no subgroup operations (each
        vertex is a wave of one lane), which Vulkan allows only in the stages a device lists. The tool
        also builds for Windows, so the check runs on the owner's GPUs.
-     - Done: constant buffers are uniform buffers at the shaders' own slots, pushed per draw, and
+     - Done: constant buffers are uniform buffers at the shaders' own slots, bound per draw, and
        texture and sampler indices come from push constants: the per-draw table in the ring and its
        dependent loads are gone (native-shaders.md, "Binding model").
      - Next: textures as descriptors of their own, from the engine's setters (with "Draws" below);
@@ -516,7 +516,7 @@ deletes; nothing is done until the deleted code is gone and the game has been ru
    render pass on the targets' images at their call (`recording_targets`), clears are recorded into it at
    theirs (`recording_clear`). Each engine setter then binds its part on the list's command buffer at its
    call (`ng::recording_bind`, `Renderer::emit`): vertex streams (layout, set_vertex_stream), the index
-   buffer, constant buffers (push descriptors), texture and sampler indices (push constants), the
+   buffer, constant buffers (a descriptor set each time they change), texture and sampler indices (push constants), the
    dynamic fixed-function state (the enhanced fixed-function setters hand their `NativeFixedState` over at
    each change, P0084) and the viewport. A setter that sets what is already set binds nothing; state set
    while no pass is open is bound when the next pass begins (`pass_begun`). A draw call is

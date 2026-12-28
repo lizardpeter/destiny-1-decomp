@@ -37,8 +37,7 @@ inline void Renderer::emit(ListRecording& L, const Bound& d) {
     DrawState& b = R.dstate;
     const VkCommandBuffer cmd = R.cmd;
     const uint64_t t0 = L.run.clock();
-    // A pipeline is given all it reads, and a kind of state that changes goes whole: Intel's driver (Arc, 101.9261) has
-    // been seen to lose what a partial push leaves out, which the spec keeps (B0366, B0368).
+    // (a pipeline is given all it reads: the set of its constants names no others, B0366)
     const bool fresh = b.cb_pipe != b.pipe;
     if (fresh) b.cb_pipe = b.pipe, b.dyn_key = ~0ull, b.dynamic = {}, b.vp = {}, b.sc = {}, b.ib = VK_NULL_HANDLE, b.words_set = false;
     const uint32_t cbs = b.due_cb & b.p->cb_read;
@@ -79,9 +78,10 @@ inline void Renderer::emit(ListRecording& L, const Bound& d) {
         }
     }
     if (what & kBindConstants) {
-        // uniform buffers pushed with the pipeline layout (set 1): each the range bound of the game's own
+        // uniform buffers in a set of their own (set 1): each the range bound of the game's own
         // constant memory, read in place (the engine allocates constants in kConstChunk chunks and nothing it
         // binds lies past its chunk; ctx_alloc aligns them for uniform buffers); none bound reads zeros
+        const VkDescriptorSet set = subs[R.cur].constant_sets.take(constant_sets);
         VkDescriptorBufferInfo bi[32];
         VkWriteDescriptorSet w[32];
         uint32_t n = 0;
@@ -105,11 +105,12 @@ inline void Renderer::emit(ListRecording& L, const Bound& d) {
                 }
             }
             w[n] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w[n].dstBinding = i, w[n].descriptorCount = 1;
+            w[n].dstSet = set, w[n].dstBinding = i, w[n].descriptorCount = 1;
             w[n].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, w[n].pBufferInfo = &bi[n];
             ++n;
         }
-        if (n) vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, gcn::kConstBufferSet, n, w);
+        vkUpdateDescriptorSets(ctx.device, set ? n : 0, w, 0, nullptr);
+        if (set) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, gcn::kConstBufferSet, 1, &set, 0, nullptr);
     }
     if (what & kBindTextures) {
         // per slot: the texture's bindless view | its sampler << 16, the sampler forced to nearest filtering

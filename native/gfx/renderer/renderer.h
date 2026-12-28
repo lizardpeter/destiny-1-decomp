@@ -20,6 +20,7 @@
 #include "../backend/dynamic_state.h"
 #include "../backend/engine_shaders.h"
 #include "../backend/gpu_memory.h"
+#include "../backend/constant_sets.h"
 #include "../backend/images.h"
 #include "../backend/low_latency.h"
 #include "../backend/render_sync.h"
@@ -192,6 +193,7 @@ struct Sub {
     std::vector<Buffer> staging;
     std::vector<uint64_t> lt_refs;  // (D1_NG_CHECK_LIFETIME) geometry allocations its draws bind: block << 40 | offset
     std::vector<VkDescriptorPool> pools;            // descriptor sets of this submission's draws
+    nb::ConstantSets constant_sets;
     size_t pool = 0;                                // the pool being allocated from
     // its command and descriptor memory is empty: the completion thread empties it once the GPU is done (clean_slot),
     // so that a list starting has nothing to free while it holds the renderer's lock
@@ -285,7 +287,7 @@ struct Renderer {
     std::unique_ptr<Image> dummy[4][3];  // per (TexDim, tex_kind)
     VkImageView dummy_views[gcn::kBindlessImageBindings] = {};
     VkSampler dummy_sampler = VK_NULL_HANDLE;
-    VkDescriptorSetLayout cb_layout = VK_NULL_HANDLE;  // set 1: the constant buffers, pushed per draw
+    nb::ConstantSetStore constant_sets;  // set 1: the draws' constant buffers
     Buffer cb_zero;                                  // (what an unbound constant buffer reads)
     static constexpr uint32_t kQuadIndexQuads = 0x4000;  // (draw_quads' list ends at vertex 0xFFFF)
     Buffer quad_ib;                                  // a quad list's triangles, by quad (draw: 4. Indices)

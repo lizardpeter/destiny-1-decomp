@@ -146,7 +146,7 @@ present
 
 ## Descriptors
 
-Push descriptors (core in Vulkan 1.4), set 0 for the VS and set 1 for the PS:
+(The first design; native-shaders.md, "Binding model", has what is built.) Push descriptors (core in Vulkan 1.4), set 0 for the VS and set 1 for the PS:
 - binding = texture slot;
 - 16 + sampler slot;
 - 32 + constant buffer slot.

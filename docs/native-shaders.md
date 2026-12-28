@@ -89,7 +89,7 @@ the same check runs on any GPU:
   as the shader object's usage slots place them (T#, S#, V#, resource tables, extended user data) and
   decoded by the interpreter.
 - **The recompiled shader** runs on the Vulkan device, bound as the renderer binds it (constant buffers
-  as pushed uniform buffers, bindless arrays, push constants), drawing a 16 x 16 target: four 8 x 8
+  as uniform buffers, bindless arrays, push constants), drawing a 16 x 16 target: four 8 x 8
   waves.
 - **Vertex programs**: one wave of 64 vertices. Each attribute the fetch shader loads gets random values
   (dyadic floats, small integers for integer formats): the interpreter's fetch call (`s_swappc`) puts them
@@ -216,11 +216,9 @@ A recompiled shader declares exactly what it reads:
   being element i / 4, component i % 4; at most 64 KiB). A
   read at an immediate or literal offset (99.9% of scalar constant reads in the corpus) indexes it with a
   constant, so the driver sees a fixed offset: on NVIDIA, an operand from the constant cache. The
-  renderer pushes them with the draw (`vkCmdPushDescriptorSet`); each is a copy, in the ring, of the
-  range the engine bound, made when the recording is submitted (the engine may write its constants
-  until then). The game's constant buffers are at most 64 KiB, but 74% are aligned to only 16 bytes,
-  below NVIDIA's 64-byte uniform-buffer offset alignment: hence the copy, not a binding into the
-  engine's memory.
+  renderer writes a descriptor set with all of them when one changes (`backend/constant_sets.h`; pushed with
+  the draw until 2026-12-28, B0368), each the range the engine bound, read in place: the engine allocates its
+  constants aligned for the GPU.
   The slots share one block type, decorated once: SPIR-V array types are de-duplicated, and declaring
   the block per slot gave a shader reading two slots a doubled `ArrayStride`, invalid SPIR-V that the
   validation layer caught in the game (the corpus's shaders read one slot each).

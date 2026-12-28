@@ -101,15 +101,8 @@ bool Renderer::init(const Options& o) {
     samplers.init(ctx, bindless);
     {
         const VkShaderStageFlags stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        // set 1: the draw's constant buffers, pushed with the draw (the vertex stage's API slots at bindings
-        // 0-15, the pixel stage's at 16-31: recompile.h)
-        VkDescriptorSetLayoutBinding cbb[32]{};
-        for (uint32_t b = 0; b < 32; ++b)
-            cbb[b] = {b, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, b < 16 ? VkShaderStageFlags(VK_SHADER_STAGE_VERTEX_BIT) : VkShaderStageFlags(VK_SHADER_STAGE_FRAGMENT_BIT), nullptr};
-        VkDescriptorSetLayoutCreateInfo cbl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        cbl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT;
-        cbl.bindingCount = 32, cbl.pBindings = cbb;
-        if (vkCreateDescriptorSetLayout(ctx.device, &cbl, nullptr, &cb_layout) != VK_SUCCESS) {
+        // set 1: the draw's constant buffers (the vertex stage's slots at bindings 0-15, the pixel stage's at 16-31: recompile.h)
+        if (!constant_sets.init(ctx.device)) {
             log("native renderer: failed to create the constant-buffer descriptor set layout");
             return false;
         }
@@ -123,7 +116,7 @@ bool Renderer::init(const Options& o) {
             log("native renderer: failed to create the input-attachment descriptor set layout");
             return false;
         }
-        const VkDescriptorSetLayout set_layouts[3] = {bindless.layout(), cb_layout, ia_layout};
+        const VkDescriptorSetLayout set_layouts[3] = {bindless.layout(), constant_sets.layout(), ia_layout};
         VkPushConstantRange pcr{stages, 0, gcn::kSlotWordsBytes};
         VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         plci.setLayoutCount = 3;
