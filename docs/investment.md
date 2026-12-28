@@ -842,7 +842,7 @@ by it, and the Abandoned Quest Kiosk (vendor 34) then sells a quest's step for n
 
 **Kills.** The body of a kill's incident is `0x80803021`: a header (the place, the bubble, the damage type: 1 Void, 2 Arc, 3 Solar), the
 killer, the victim, up to 9 that helped, and three lists of tags: of the damage, the killer, the victim. A tag is the FNV-1 hash of a
-word. A scout rifle's kill of a Dreg: `scout_rifle primary direct hunter female human` / `hunter female human` / `dreg` and one unnamed. All
+word (some words are not known; those of the weapon types are named by us). A scout rifle's kill of a Dreg: scout rifle, primary, `direct hunter female human` / `hunter female human` / `dreg` and one unnamed. All
 225 tags are in `80aacb82`, 91 with a name found. `1864` and the like in the chain after `kill` are kinds of kill, each with a
 rule over those tags in the incident registry (`81656598`). `tools/packages/kill_rules.py` reads the ones quests need from there
 (`kill_tags.tsv`). Seen in runs: Arc, Solar, grenade, scout rifle, primary, Dreg, Vandal. Void's number, `fusion_rifle` and `special` are inferred.
