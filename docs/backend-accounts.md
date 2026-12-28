@@ -198,10 +198,25 @@ backend used to invent, which the imported items do not have: the shader's 2544 
 client passes it without the backend's help). The account's client state starts with every one-time screen
 seen.
 
-**Not imported.** The backpack, the vault and currencies need a signed-in API call and are not in the saved
-responses. Grimoire cards have no known place in the families. Quest steps and the unlock counters the
+**The signed-in account's own.** Bungie.net gives the vault (`MyAccount/Vault/`, saved as `vault.json`), what is not worn and
+the amounts of the currencies only to the account that signs in. With `vault.json` in the folder the import has them all:
+
+| Bungie.net | Stored as |
+|---|---|
+| the character's inventory, every bucket | its items; stacks of one item, which Bungie.net lists per entry, are one item. `locked` is mark 1 |
+| bucket 215593132 (`BUCKET_RECOVERY`) | Lost Items |
+| `objectives[].progress` | the item's goals, in the item's order |
+| a quest's step | also its line's counter, at the step's value: without it the vendor would offer the quest again |
+| `vault.json` | the account's vault |
+| `currencies` | Glimmer, Legendary Marks and Silver, as entries of the account's list |
+
+An item that Bungie.net says can be equipped (`canEquip`) sets the unlock flags of its slot and its requirements like a worn one.
+Checked on one account with 427 items: every attack, defense, Intellect, Discipline and Strength is the client's own formula's, the amount of
+each of 346 kinds of item is Bungie.net's, and every item has a place in the client's lists.
+
+**Not imported.** Grimoire cards have no known place in the families. Quest lines that are finished, and the unlock counters the
 Director's expressions also test (e.g. counter 951 for the Dreadnaught patrol, 1473 for the Iron Temple) are
-in no public response. So an imported character has its equipped gear and nothing else to switch to.
+in no response, but for the lines whose step is carried.
 
 **The Director with the imported completions** (Warlock, headless, `D1_TRACE_DIRECTOR=1`, no
 `D1B_ALL_ACTIVITIES`): of 252 nodes 94 are hidden (state 0), 4 locked (2), 27 in state 3 and 127 in state 4;

@@ -352,6 +352,11 @@ pub fn happened(event: Option<&Event>) {
     }
 }
 
+/// The quest counter that a carried item stands for, and its value: the step the item is.
+pub fn carried(item: &crate::account::Item) -> Option<(i32, i32)> {
+    step_of(index_of(item)).map(|(line, n)| (line.counter, line.steps[n].0))
+}
+
 /// A step's item came back from the kiosk: the quest goes on from there.
 pub fn reclaimed(ch: &mut Character, item: usize) {
     let of = lines().values().find_map(|l| l.steps.iter().find(|s| s.1 == item).map(|s| (l, s.0)));

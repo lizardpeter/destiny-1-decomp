@@ -22,9 +22,10 @@
 //! opening story, invest::VETERAN_FLAGS). The account's client state starts with every one-time
 //! screen seen (invest::seen_everything_state).
 //!
-//! Not in the public responses, so not imported: the backpack and the vault (signed-in calls
-//! only), currencies (reported as 0 without sign-in). Not carried by the families yet: grimoire
-//! cards (docs/backend-accounts.md).
+//! Only given to the account that signs in, and imported where `vault.json` is there: the vault, the
+//! backpack with Lost Items, quests and bounties and how far their goals are, and the currencies
+//! (reported as 0 without sign-in). Not carried by the families yet: grimoire cards
+//! (docs/backend-accounts.md).
 
 use crate::account::{Account, Character, Item, Reported};
 use crate::appearance::{creation_request, Look};
@@ -133,7 +134,7 @@ fn item(it: &Json, index: &HashMap<u32, usize>) -> Result<Item, String> {
         return Err(format!("item {hash}: invalid stackSize {quantity}"));
     }
     Ok(Item {
-        progress: vec![],
+        progress: list(it, "objectives", |o| optional(o, "progress"))?,
         marks: optional::<bool>(it, "locked")? as u8,
         id,
         hash,
@@ -160,14 +161,61 @@ fn item(it: &Json, index: &HashMap<u32, usize>) -> Result<Item, String> {
 
 /// Every bucket must be readable, including those with no items. Silently skipping a malformed
 /// group can drop a whole character's equipment from a seemingly successful import.
-fn inventory_items(inventory: &Json) -> Result<Vec<&Json>, String> {
+/// Each comes with the hash of the bucket it is in. (The vault's buckets are not in groups.)
+fn inventory_items(inventory: &Json) -> Result<Vec<(u64, &Json)>, String> {
+    let groups: Vec<(&str, &Json)> = match &inventory["buckets"] {
+        Json::Object(m) => m.iter().map(|(name, group)| (name.as_str(), group)).collect(),
+        list @ Json::Array(_) => vec![("vault", list)],
+        _ => return Err("no buckets".into()),
+    };
     let mut items = Vec::new();
-    for (name, group) in inventory["buckets"].as_object().ok_or("no buckets")? {
+    for (name, group) in groups {
         for bucket in group.as_array().ok_or_else(|| format!("invalid bucket group {name}"))? {
-            items.extend(bucket["items"].as_array().ok_or_else(|| format!("{name}: no items array"))?);
+            let hash = bucket["bucketHash"].as_u64().unwrap_or(0);
+            items.extend(bucket["items"].as_array().ok_or_else(|| format!("{name}: no items array"))?.iter().map(|it| (hash, it)));
         }
     }
     Ok(items)
+}
+
+/// The postmaster's Lost Items (BUCKET_RECOVERY in Bungie's manifest).
+const LOST_ITEMS: u64 = 215593132;
+
+/// An item of the account, made to show the numbers Bungie.net gives; what could not be kept is noted for `who`.
+fn owned(it: &Json, index: &HashMap<u32, usize>, instances: &mut HashSet<i64>, pages: &Path, who: &str, notes: &mut Vec<String>) -> Result<Item, String> {
+    let mut it = item(it, index)?;
+    if it.id != 0 && !instances.insert(it.id) {
+        return Err(format!("duplicate itemInstanceId {}", it.id));
+    }
+    // the item's own page, where the account has it: what its nodes still cost
+    if let (Ok(page), Some(rep)) = (read(&pages.join(format!("{}.json", it.id))), it.reported.as_mut()) {
+        rep.materials = materials(&page["talentNodes"]);
+    }
+    let Some(row) = crate::gear::by_hash(it.hash) else {
+        notes.push(format!("{who}: item {} is not in the client's item table (kept, not served)", it.hash));
+        return Ok(it);
+    };
+    if let Some(e) = settle_quality(row, &mut it) {
+        notes.push(format!("{who}: item {}: {e}", it.hash));
+    }
+    // the node states must be those of the grid the client gives the item
+    if let Some(e) = grid_problem(row, it.reported.as_ref()) {
+        notes.push(format!("{who}: item {}: {e}", it.hash));
+    } else if let (Some(g), Some(rep)) = (row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)), it.reported.as_ref()) {
+        if let Err(e) = crate::gear::material_choice(g, &rep.materials) {
+            notes.push(format!("{who}: item {}: {e} (served without a material choice)", it.hash));
+        }
+    }
+    Ok(it)
+}
+
+/// Units that stack are kept as one item whatever entries Bungie.net shows them in: the lists are filled by the
+/// client's own stack sizes (inventory::entries).
+fn put(items: &mut Vec<Item>, it: Item) {
+    match items.iter_mut().find(|other| it.id == 0 && other.id == 0 && other.hash == it.hash) {
+        Some(other) => other.quantity += it.quantity,
+        None => items.push(it),
+    }
 }
 
 /// (node index, [(material item hash, count)]) of the nodes an item page says still cost anything.
@@ -247,6 +295,7 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
         return Err("summary.json: too many characters".into());
     }
     let mut instances = HashSet::new();
+    let mut currencies: Option<Vec<(u32, i32)>> = None;
     for c in characters {
         let base = &c["characterBase"];
         let id = id_of(&base["characterId"], "characterId")?;
@@ -312,36 +361,22 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
         }
         let inventory = read(&folder.join("inventory.json"))?;
         let invalid_inventory = |e: String| format!("character {id}: inventory.json: {e}");
-        for it in inventory_items(&inventory).map_err(invalid_inventory)? {
-            let mut it = item(it, &index).map_err(invalid_inventory)?;
-            if it.id != 0 && !instances.insert(it.id) {
-                return Err(invalid_inventory(format!("duplicate itemInstanceId {}", it.id)));
-            }
-            // the item's own page, where the account has it: what its nodes still cost
-            if let (Ok(page), Some(rep)) = (read(&folder.join("items").join(format!("{}.json", it.id))), it.reported.as_mut()) {
-                rep.materials = materials(&page["talentNodes"]);
-            }
-            match crate::gear::by_hash(it.hash) {
-                None => notes.push(format!("character {id}: item {} is not in the client's item table (kept, not served)", it.hash)),
-                // the node states must be those of the grid the client gives the item
-                Some(row) => {
-                    if let Some(e) = settle_quality(row, &mut it) {
-                        notes.push(format!("character {id}: item {}: {e}", it.hash));
-                    }
-                    if let Some(e) = grid_problem(row, it.reported.as_ref()) {
-                        notes.push(format!("character {id}: item {}: {e}", it.hash));
-                    } else if let (Some(g), Some(rep)) = (row.talent_grid.and_then(|g| crate::gear::grids().get(g as usize)), it.reported.as_ref()) {
-                        if let Err(e) = crate::gear::material_choice(g, &rep.materials) {
-                            notes.push(format!("character {id}: item {}: {e} (served without a material choice)", it.hash));
-                        }
-                    }
-                }
-            }
-            // Bungie.net has the item equipped, so its servers found the slot unlocked and the
-            // item's requirements met: the flags those name are true. A flag is kept where the
+        // the account's (Glimmer, Legendary Marks, Silver), the same in every character's inventory
+        if currencies.is_none() {
+            currencies = Some(list(&inventory, "currencies", |c| Ok((field(c, "itemHash")?, optional(c, "value")?))).map_err(invalid_inventory)?
+                .into_iter().filter(|c| c.1 > 0).collect());
+        }
+        let (lost, own): (Vec<_>, Vec<_>) = inventory_items(&inventory).map_err(invalid_inventory)?.into_iter().partition(|(bucket, _)| *bucket == LOST_ITEMS);
+        let lost = lost.into_iter().map(|(_, it)| it);
+        for (_, it) in own {
+            // equipped, or could be: its servers found the item's requirements met
+            let usable = field(it, "isEquipped").map_err(invalid_inventory)? || optional(it, "canEquip").map_err(invalid_inventory)?;
+            let it = owned(it, &index, &mut instances, &folder.join("items"), &format!("character {id}"), &mut notes).map_err(invalid_inventory)?;
+            // Bungie.net has the item equipped, or says it can be, so its servers found the slot unlocked
+            // and the item's requirements met: the flags those name are true. A flag is kept where the
             // client stores it (the account's or the character's list); one with no stored
             // slot is derived (the class, the weapon types) and not ours to keep.
-            if let Some(row) = crate::gear::by_hash(it.hash).filter(|_| it.equipped) {
+            if let Some(row) = crate::gear::by_hash(it.hash).filter(|_| usable) {
                 for f in crate::gear::equip_flags(row).0 {
                     match crate::invest::flag_slot(f as i64) {
                         Some(crate::invest::FlagSlot::Character(_)) => drop(ch.flags.insert(f, 2)),
@@ -350,7 +385,18 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
                     }
                 }
             }
-            ch.items.push(it);
+            // a quest is at the step whose item is carried
+            if let Some((counter, value)) = crate::quests::carried(&it) {
+                ch.counters.insert(counter, value);
+            }
+            put(&mut ch.items, it);
+        }
+        for it in lost {
+            let it = owned(it, &index, &mut instances, &folder.join("items"), &format!("character {id}: Lost Items"), &mut notes).map_err(invalid_inventory)?;
+            put(&mut ch.lost_items, it);
+        }
+        for e in crate::inventory::character_entries(&ch.items, &ch.lost_items).1 {
+            notes.push(format!("character {id}: {e} (not shown)"));
         }
         if !ch.items.iter().any(|it| it.equipped) {
             return Err(invalid_inventory("no equipped items".into()));
@@ -383,7 +429,25 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
         }
         account.characters.push(ch);
     }
-    notes.push("not imported: backpack, vault and currencies (signed-in API calls only); grimoire cards (no known place in the families)".into());
+    // The vault is given to the account that signs in, and only then does the inventory hold the backpack and the
+    // currencies their amounts.
+    if let Ok(vault) = read(&dir.join("vault.json")) {
+        let invalid = |e: String| format!("vault.json: {e}");
+        for (_, it) in inventory_items(&vault).map_err(invalid)? {
+            put(&mut account.vault, owned(it, &index, &mut instances, &dir.join("items"), "vault", &mut notes).map_err(invalid)?);
+        }
+        if let Some(c) = currencies {
+            for (hash, value) in c {
+                put(&mut account.vault, Item { id: 0, hash, quantity: value, equipped: false, primary: None, record: None, reported: None, progress: vec![], marks: 0 });
+            }
+        }
+        for e in crate::inventory::account_entries(&account.vault, account.characters.iter().flat_map(|c| &c.items)).1 {
+            notes.push(format!("vault: {e} (not shown)"));
+        }
+    } else {
+        notes.push("not imported: backpack, vault and currencies (only given to the account that signs in)".into());
+    }
+    notes.push("not imported: grimoire cards (no known place in the families)".into());
     Ok((account, notes))
 }
 
@@ -497,10 +561,61 @@ pub mod tests {
         fs::write(path, json!({"Response":{"data":inventory}}).to_string()).unwrap();
         let (account, notes) = import(&dir).unwrap();
         let items = &account.characters[0].items;
-        assert_eq!(items.iter().filter(|i| i.id == 0 && i.quantity == 2).count(), 2);
+        assert_eq!(items.iter().filter(|i| i.id == 0).map(|i| i.quantity).collect::<Vec<_>>(), [4], "one stack");
         assert!(items.iter().any(|i| i.id == 1 && i.hash == u32::MAX));
         assert!(notes.iter().any(|n| n.contains("no activity completions")));
         assert!(notes.iter().any(|n| n.contains("kept, not served")));
+        fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).unwrap();
+    }
+
+    /// What only the account that signs in is given: the vault, the backpack, Lost Items, goals and currencies.
+    #[test]
+    fn signed_in_account_has_its_vault() {
+        use serde_json::json;
+        use std::fs;
+        let _store = crate::account::test_store();
+        let dir = dattowatto("signed_in");
+        let folder = dir.join("character-2305843009215854418");
+        let path = folder.join("inventory.json");
+        let answer = |data: Json| json!({"ErrorCode": 1, "Response": {"data": data}}).to_string();
+        let mut inventory = read(&path).unwrap();
+        // a weapon that is not worn (a copy of the worn one, locked), a stack in two entries, a quest's step, a bounty
+        let weapon = inventory_items(&inventory).unwrap().into_iter().map(|(_, it)| it.clone())
+            .find(|it| it["itemHash"].as_u64().and_then(|h| crate::gear::by_hash(h as u32)).is_some_and(|r| r.bucket == 2)).expect("a primary weapon");
+        let copy = |id: &str| {
+            let mut it = weapon.clone();
+            (it["itemInstanceId"], it["isEquipped"], it["locked"]) = (json!(id), json!(false), json!(true));
+            it
+        };
+        let hash_of = |index: usize| crate::gear::items().iter().find(|r| r.index == index as i64).expect("an item").hash;
+        let line = crate::quests::lines().values().find(|l| l.steps.len() > 2).expect("a quest");
+        let (value, step) = line.steps[1];
+        let stack = |hash: u32, n: i32| json!({"itemInstanceId": "0", "itemHash": hash, "isEquipped": false, "stackSize": n});
+        const SPINMETAL: u32 = 2882093969;
+        inventory["buckets"]["Item"] = json!([
+            {"bucketHash": 1, "items": [stack(SPINMETAL, 200), stack(SPINMETAL, 5), copy("71")]},
+            {"bucketHash": 2, "items": [{"itemInstanceId": "72", "itemHash": hash_of(step), "isEquipped": false, "stackSize": 1,
+                                         "objectives": [{"progress": 3}]}]},
+            {"bucketHash": LOST_ITEMS, "items": [copy("73")]}]);
+        inventory["currencies"] = json!([{"itemHash": crate::rewards::GLIMMER, "value": 18061}, {"itemHash": 2534352370u32, "value": 0}]);
+        fs::write(&path, answer(inventory)).unwrap();
+        let without = import(&dir).unwrap();
+        assert!(without.0.vault.is_empty() && without.1.iter().any(|n| n.contains("backpack, vault and currencies")));
+        fs::write(dir.join("vault.json"), answer(json!({"buckets": [{"bucketHash": 3, "items": [copy("74"), stack(SPINMETAL, 200)]}]}))).unwrap();
+        let (account, notes) = import(&dir).unwrap();
+        assert!(!notes.iter().any(|n| n.contains(": item ") || n.contains("not shown") || n.contains("vault")), "{notes:?}");
+        let ch = &account.characters.iter().find(|c| c.id == 2305843009215854418).unwrap();
+        let by_id = |items: &[Item], id: i64| items.iter().find(|i| i.id == id).cloned();
+        assert_eq!(ch.items.iter().filter(|i| i.hash == SPINMETAL).map(|i| i.quantity).collect::<Vec<_>>(), [205]);
+        assert_eq!(by_id(&ch.items, 71).map(|i| (i.marks, i.equipped)), Some((1, false)));
+        assert_eq!(by_id(&ch.items, 72).map(|i| i.progress), Some(vec![3]));
+        assert_eq!(ch.counters.get(&line.counter), Some(&value), "the quest is at the step it carries");
+        assert_eq!(ch.lost_items.iter().map(|i| i.id).collect::<Vec<_>>(), [73]);
+        assert_eq!(account.vault.iter().map(|i| (i.id, i.quantity)).collect::<Vec<_>>(), [(74, 1), (0, 200), (0, 18061)]);
+        assert_eq!(account.vault[2].hash, crate::rewards::GLIMMER);
+        // an id in two places is not two items
+        fs::write(dir.join("vault.json"), answer(json!({"buckets": [{"items": [copy("71")]}]}))).unwrap();
+        assert!(import(&dir).err().unwrap().contains("duplicate itemInstanceId 71"));
         fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).unwrap();
     }
 
@@ -665,7 +780,7 @@ pub mod tests {
         assert_eq!(used(11), vec![929, 930, 935]);
         assert_eq!(used(8), vec![722, 1005, 687, 460, 66, 795, 1003, 717, 796, 1004, 719, 810]);
         // nothing but the standing note: every progression and item is one the client has
-        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes.len(), 2, "{notes:?}");
         // Light 400 among the 13 stats Bungie.net computed
         assert_eq!(a.characters[0].stats.len(), 13);
         assert!(a.characters.iter().all(|c| c.stats.contains(&(crate::gear::LIGHT_STAT, 400))));
