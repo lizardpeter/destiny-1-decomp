@@ -807,6 +807,23 @@ A row's position in its list is the flag's storage slot. The backend reads the e
 `backend/data/unlock_flag_slots.json`, which had been dumped from a running client; the two lists agree entry for
 entry.
 
+**Unlock counters** are kept likewise: tag `80a5ffce` (root `+0x548`), rows of the same form. Its second list (`+0x18`, slot
+`+0x2c8` -> `0025fc30`, 190 counters) gives each one's place in the active character's member 12 (`+0x5dc0`, 1,024 i32;
+`0028bc60`, scope 7).
+
+## Quests
+
+A quest line is an item whose definition has a block at `+0x40`: its steps (`{i32 value, u32 item index}`), the unlock counter that
+holds the value of the step the character is at, and the flag of a line that was declined or abandoned. The step's item is
+carried in the Quests section (37). A vendor's conversations are the list at `+0x38` of its definition: a condition, and
+answers that name a reward bundle each (a table retail clients do not have). The client sends the answer as `0x388` `0x808019EE {i8
+vendor, i16 conversation, i16 answer, i32 sale}`. `tools/packages/quests.py` writes both (`quests.tsv`, 130 lines;
+`quest_offers.tsv`, the 107 conversations that are up while a line's counter is 0).
+
+The backend (`backend/src/quests.rs`): the first answer puts the counter at the first step and gives its item; the second puts it
+there and sets the flag, and then the Abandoned Quest Kiosk (vendor 34) sells the step's item for nothing. That is
+inferred from those conditions. Left: what moves a quest to its next step, and handing one in (what it pays is not known).
+
 ## Activities
 
 The activity table is tag `80a63a73` (root `+0x48`, class `80801915`): a TagArray at `+0x08` of 653 rows of 16

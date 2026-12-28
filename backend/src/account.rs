@@ -128,6 +128,9 @@ pub struct Character {
     /// Until when (server time, seconds) each timer of a used item runs: its effect, or the wait before the next (crate::trade).
     #[serde(default)]
     pub timers: std::collections::BTreeMap<usize, i64>,
+    /// unlock counters kept for this character (index -> value), e.g. the step each quest is at (crate::quests)
+    #[serde(default)]
+    pub counters: BTreeMap<i32, i32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -330,6 +333,30 @@ pub fn init(dir: Option<PathBuf>) -> io::Result<()> {
     let s = Store::open(dir)?;
     info!("account: {} players known; first account {} characters", s.slots.len(), s.accounts[&0].lock().unwrap().account.characters.len());
     *STORE.lock().unwrap() = Some(s);
+    Ok(())
+}
+
+/// The name the player of this PC goes by. The first account is theirs: when they take another name, it goes with them
+/// (players are told apart by name only, so it began an empty account before: B0381). A name another player of
+/// this backend has stays that player's.
+pub fn set_owner(name: &str) -> io::Result<()> {
+    check_name(name)?;
+    let mut guard = STORE.lock().unwrap();
+    let s = guard.as_mut().expect("account store initialized");
+    if s.slots.is_empty() {
+        return s.add_name(name);
+    }
+    if s.slots[0] == name || s.slots.iter().skip(1).any(|n| n.eq_ignore_ascii_case(name)) {
+        return Ok(());
+    }
+    let before = std::mem::replace(&mut s.slots[0], name.to_owned());
+    if let Some(file) = &mut s.players {
+        if let Err(e) = save(file, &s.slots, true) {
+            s.slots[0] = before;
+            return Err(e);
+        }
+    }
+    info!("account: the first player goes by {name:?} now (was {before:?})");
     Ok(())
 }
 
@@ -564,6 +591,21 @@ mod tests {
             assert!(read(|a| a.versions.is_empty()));
             assert_eq!(read(|a| a.grimoire), 7);
         });
+    }
+
+    #[test]
+    fn the_first_account_goes_with_its_players_name() {
+        let _guard = test_store();
+        set_owner("Guardian1").unwrap();
+        as_player("Guardian1", || with(|a| a.grimoire = 7)).unwrap();
+        as_player("Bob", || with(|a| a.grimoire = 8)).unwrap();
+        set_owner("Ann").unwrap();
+        assert_eq!(players(), ["Ann", "Bob"]);
+        assert_eq!(as_player("Ann", || (id_offset(), read(|a| a.grimoire))).unwrap(), (0, 7));
+        // another player's name stays theirs, and so does the first account
+        set_owner("Bob").unwrap();
+        assert_eq!(players(), ["Ann", "Bob"]);
+        assert!(set_owner("a b").is_err());
     }
 
     #[test]

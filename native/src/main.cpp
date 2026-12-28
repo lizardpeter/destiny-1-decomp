@@ -198,7 +198,8 @@ int main(int argc, char** argv) {
             os::spawn_child(backend_exe,
                             "--packages-dir \"" + app0 + "/packages\" --data-dir \"" + data + "/backend" +
                                 (st.account.empty() ? std::string("\"")
-                                                    : "-" + st.account + "\" --starter-account \"" + folder + "/accounts/" + st.account + "\""),
+                                                    : "-" + st.account + "\" --starter-account \"" + folder + "/accounts/" + st.account + "\"") +
+                                " --owner " + st.name,
                             folder + "/backend.log")) {
             log("backend: started %s", backend_exe.c_str());
             set_env("D1_BACKEND", "127.0.0.1");

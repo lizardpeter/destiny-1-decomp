@@ -5,7 +5,7 @@
 //! What a sale is and costs is the client's own data: analysis/ps4-0133/investment/vendor_sales.tsv. D1 Reimagined found
 //! the requests and what a purchase, an equip and a dismantle do to the profile, with this game on a PS4.
 
-use crate::{account::{Account, Item}, gear, inventory, inventory::List, invest, progression::Unlocks};
+use crate::{account::{Account, Item}, gear, inventory, inventory::List, invest, progression::Unlocks, quests};
 
 /// {i8 vendor, i16 sale, i64 the client's time}
 pub const BUY: u16 = 0x385;
@@ -363,7 +363,18 @@ pub fn answer(id: u16, body: &invest::Value) -> Result<String, String> {
                 let (vendor, n) = (int(0)?, int(1)?);
                 let sale = sale(vendor, n).ok_or_else(|| format!("vendor {vendor} has no sale {n}"))?;
                 let row = on.buy(sale).map_err(|e| format!("vendor {vendor} sale {n}: {e}"))?;
+                quests::reclaimed(&mut on.a.characters[k], sale.item);
                 format!("bought {} x{} of vendor {vendor} (sale {n}) for {:?}", named(row), sale.quantity, sale.price)
+            }
+            quests::ANSWER => {
+                let (vendor, conversation, reply) = (int(0)?, int(1)?, int(2)?);
+                match quests::answer(&mut on.a.characters[k], vendor, conversation, reply)? {
+                    Some(item) => {
+                        on.receive(item, 1, 0, 0)?;
+                        format!("took the quest {} (vendor {vendor}, conversation {conversation})", named(row(item)?))
+                    }
+                    None => format!("declined the quest of vendor {vendor}, conversation {conversation}"),
+                }
             }
             EQUIP => format!("wears {}", named(put_on(&mut work.characters[k], int(0)?)?)),
             UNEQUIP => format!("took off {}", named(take_off(&mut work.characters[k], int(0)?)?)),
@@ -418,6 +429,30 @@ mod tests {
     fn buy(vendor: i64, sale: i64) -> Result<String, String> {
         answer(BUY, &Struct(vec![Some(Int(vendor)), Some(Int(sale)), Some(Int(0xB11))]))
     }
+    fn reply(vendor: i64, conversation: i64, reply: i64) -> Result<String, String> {
+        answer(quests::ANSWER, &Struct(vec![Some(Int(vendor)), Some(Int(conversation)), Some(Int(reply)), Some(Int(-1))]))
+    }
+
+    #[test]
+    fn a_quest_is_taken_or_declined_and_reclaimed() {
+        let state = || crate::account::read(|a| (a.characters[0].counters.get(&747).copied(), a.characters[0].flags.get(&7597).copied()));
+        player("Ann", &[], 0, || {
+            assert!(reply(7, 1, 2).is_err());
+            assert!(reply(7, 1, 0).unwrap().contains("1656880294"));  // Complete a Bounty
+            assert_eq!((state(), have(7822)), ((Some(100), Some(1)), 1));
+            // clicked again before the profile arrived: once
+            assert!(reply(7, 1, 0).is_err() && reply(7, 1, 1).is_err());
+            assert_eq!((state(), have(7822)), ((Some(100), Some(1)), 1));
+        });
+        player("Bob", &[], 0, || {
+            reply(7, 1, 1).unwrap();
+            assert_eq!((state(), have(7822)), ((Some(100), Some(2)), 0));
+            // the Abandoned Quest Kiosk's first sale
+            buy(34, 0).unwrap();
+            assert_eq!((state(), have(7822)), ((Some(100), Some(1)), 1));
+        });
+    }
+
     fn id_of(index: usize) -> i64 {
         crate::account::characters()[0].items.iter().find(|i| i.hash == hash(index)).expect("carried").id
     }

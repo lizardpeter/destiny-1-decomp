@@ -757,6 +757,7 @@ pub fn add_character(a: &mut crate::account::Account, offset: i64, creation: Str
         loot: vec![],
         loot_received: vec![],
         timers: Default::default(),
+        counters: Default::default(),
     });
     starting_state(a, offset, a.characters.len() - 1);
     a.activity = None;
@@ -1042,6 +1043,14 @@ pub(crate) fn flag_slot(flag: i64) -> Option<FlagSlot> {
     .copied()
 }
 
+/// Where a character keeps an unlock counter: its place in the counter storage tag's second list (root +0x548, 80a5ffce;
+/// definitions manager +0x2C8), which is the counter's place at active character +0x5DC0 (0028bc60, scope 7).
+pub(crate) fn counter_slot(counter: i32) -> Option<usize> {
+    static M: OnceLock<HashMap<i64, usize>> = OnceLock::new();
+    M.get_or_init(|| storage_list(crate::progression::tag(0x548), 0x18).into_iter().enumerate().map(|(i, c)| (c, i)).collect())
+        .get(&(counter as i64)).copied()
+}
+
 /// Write this account's flag settings that have a storage slot of the kind `pick` selects.
 fn set_slots(flags: &mut Value, ch: Option<&crate::account::Character>, pick: impl Fn(FlagSlot) -> Option<usize>) {
     if let Value::Array(a) = flags {
@@ -1178,11 +1187,19 @@ pub(crate) fn level(ch: &crate::account::Character) -> (i64, f32) {
 /// 0x80801923 {f32, i32, i16} (summary member 5, peer character member 4, active character
 /// member 17 +8): the nameplate's progress bar towards the next level (0..1), the grimoire
 /// score (the stacked-cards number under the level on the character screen: 0x266520 sums
-/// the scores of the unlocked grimoire cards) and an index the game sets itself (-1 none).
+/// the scores of the unlocked grimoire cards) and the emblem worn, by item table row (-1 none; the
+/// player card draws it, 0x00a2f8a0).
 fn level_value(ch: &crate::account::Character) -> Value {
     use Value::*;
     let grimoire = crate::account::read(|a| a.grimoire) as i64;
-    Struct(vec![Some(Float(level(ch).1)), Some(Int(grimoire)), Some(Int(-1))])
+    Struct(vec![Some(Float(level(ch).1)), Some(Int(grimoire)), Some(Int(crate::gear::emblem(&ch.items)))])
+}
+
+/// 0x808016F8 {i32 level, i32 light, 0x80801923}: active character member 17, activity status member 4.
+fn standing_value(ch: &crate::account::Character) -> Value {
+    use Value::*;
+    let light = character_stats(ch).iter().find(|s| s.0 == 0).map_or(0, |s| s.1 as i64);
+    Struct(vec![Some(Int(level(ch).0)), Some(Int(light)), Some(level_value(ch))])
 }
 
 /// Character creation (0x1F5): store it and return its id.
@@ -1280,6 +1297,14 @@ pub fn profile_baseline() -> FamilyUpdate {
         let mut flags = unlock_flags(2560);
         set_slots(&mut flags, Some(&ch), |s| match s { FlagSlot::Character(i) => Some(i), _ => None });
         c[11] = Some(flags);
+        // member 12 (+0x5DC0): the character's unlock counters
+        let mut counters = vec![Some(Int(0)); 1024];
+        for (&counter, &value) in &ch.counters {
+            if let Some(i) = counter_slot(counter) {
+                counters[i] = Some(Int(value as i64));
+            }
+        }
+        c[12] = Some(Array(counters));
         // +0x6FD0 (0x808018BB) +0x84: up to 20 {flag, state} overrides for flags kept
         // nowhere else (applied by 0x28BC60 scope 0, after the stored lists; e.g. 836, which
         // gates the prologue)
@@ -1316,8 +1341,7 @@ pub fn profile_baseline() -> FamilyUpdate {
         // member 17 0x808016F8 {i32 level, i32 light, 0x80801923 {f32 progress, ...}}:
         // recomputed by the game (0x265C50: level from the progression above, Light by
         // 002661e0 from the equipped items' instance data); sent as what those come to
-        let light = character_stats(&ch).iter().find(|s| s.0 == 0).map_or(0, |s| s.1 as i64);
-        c[17] = Some(Struct(vec![Some(Int(level(&ch).0)), Some(Int(light)), Some(level_value(&ch))]));
+        c[17] = Some(standing_value(&ch));
         let mut st = vec![None; 8];
         st[5] = Some(Struct(vec![Some(Int(overrides.len() as i64)), Some(Array(overrides))]));
         // member 7 (+0x714C): every activity passes its requirement checks (0x2648D0: the
@@ -1415,33 +1439,33 @@ pub fn session_baseline() -> FamilyUpdate {
 }
 
 /// Family 2: the player's activity status (read by a friend's join manager, 0x580840 /
-/// 0x57A970). Slot 0 0x808018B7 {soid, id of the slot-1 object, ...}; slot 1 0x80801810
-/// {u64, i16 @8, i16 @10 (activity indices the join checks when set), i8, 0x808016F8 @16,
-/// 0x808018DB @36 (fireteam limits and privacy)}. For now both indices are -1 (unknown), which
-/// the join check skips, and the fireteam is open with room for three.
+/// 0x57A970) and by the player cards of the orbit and the roster (0x00a3f1c0). Slot 0 0x808018B7 {soid, id of the
+/// character played, ...}; slot 1 0x80801810 {the character's id, i16 @8, i16 @10 (activity indices the join checks when
+/// set), i8, 0x808016F8 @16 (level, Light, emblem), 0x808018DB @36 (fireteam limits and privacy)}. The card looks the
+/// same id up among the peers' characters (family 0) and shows that one's level, Light and emblem, or without it the ones
+/// here: with an id of no character it read level 0 and no emblem (B0380). For now both indices are -1 (unknown),
+/// which the join check skips, and the fireteam is open with room for three. No character chosen: nothing to join.
 pub const FAMILY_STATUS: u32 = 2;
 
 pub fn status_baseline() -> FamilyUpdate {
     use Value::*;
-    let status_soid = account_id() + 2;
-    let objects = vec![
-        Object { ty: "0x808018b7", soid: account_id(), value: Struct(vec![Some(Int(account_id())), Some(Int(status_soid))]) },
+    let active = active_character();
+    let mut objects = vec![Object {
+        ty: "0x808018b7",
+        soid: account_id(),
+        value: Struct(vec![Some(Int(account_id())), active.as_ref().map(|c| Int(c.id))]),
+    }];
+    if let Some(ch) = active {
         // +36 0x808018DB.+0 0x808018E5 {max fireteam size, max size in an activity with a
         // limit, privacy (0 open, 1 friends, 2 invite, 3 closed), flags}: what a friend's join
         // check (0x955EF0) compares with its fireteam (bits 0x4/0x10000/0x1000/0x2000/0x8..).
-        Object {
+        let limits = Struct(vec![Some(Struct(vec![Some(Int(3)), Some(Int(3)), Some(Int(0)), Some(Int(0))])), None, None]);
+        objects.push(Object {
             ty: "0x80801810",
-            soid: status_soid,
-            value: Struct(vec![
-                Some(Int(status_soid)),
-                Some(Int(-1)),
-                Some(Int(-1)),
-                None,
-                None,
-                Some(Struct(vec![Some(Struct(vec![Some(Int(3)), Some(Int(3)), Some(Int(0)), Some(Int(0))])), None, None])),
-            ]),
-        },
-    ];
+            soid: ch.id,
+            value: Struct(vec![Some(Int(ch.id)), Some(Int(-1)), Some(Int(-1)), None, Some(standing_value(&ch)), Some(limits)]),
+        });
+    }
     FamilyUpdate { family: FAMILY_STATUS, root: account_id(), version: crate::account::next_version(FAMILY_STATUS), flags: 1, objects }
 }
 
@@ -1617,7 +1641,7 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
             empty_response(req.id)
         }
         // buying, wearing, dismantling (crate::trade); the caller then pushes the profile and the peer view
-        id @ (crate::trade::BUY | crate::trade::EQUIP | crate::trade::UNEQUIP | crate::trade::ACTION) => {
+        id @ (crate::quests::ANSWER | crate::trade::BUY | crate::trade::EQUIP | crate::trade::UNEQUIP | crate::trade::ACTION) => {
             match crate::trade::answer(id, req.body.as_ref().unwrap_or(&Struct(vec![]))) {
                 Ok(said) => tracing::info!("trade: {said}"),
                 Err(e) => tracing::warn!("trade: {id:#x}: {e}"),
@@ -1750,6 +1774,7 @@ mod tests {
                 loot: vec![],
                 loot_received: vec![],
                 timers: Default::default(),
+                counters: Default::default(),
             };
             crate::account::with(|a| {
                 a.characters = vec![make(71, 346000), make(72, 900)];

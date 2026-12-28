@@ -53,6 +53,8 @@ order must stay fixed. Names use ASCII letters, digits, `-` and `_` (1–16 char
 3–16 in the native settings). Use the same capitalization each time. Two names differing only in case
 would share a file on Windows. The backend rejects such collisions and Windows device names, including
 `CON`, `NUL`, `PRN`, `AUX`, `COM1`–`COM9` and `LPT1`–`LPT9`.
+The first account is the player's at this PC: the game starts the backend with `--owner <name>`, and a new name there renames
+slot 0 unless another player of the backend has it (B0381).
 
 BAP messages 23 and 24 translate between platform names and account ids. The request (`0055b220`) starts
 with a big-endian count and the source and destination types. The reply (`0055b620`, `0055b9a0`) echoes
@@ -95,6 +97,7 @@ Only one backend process may use a data directory at once. The operating system 
 | 4: inventory item member 2 `{level, required level, quality}` | the instance's reported level and quality (0 for an item the backend made) |
 | 4: inventory item member 5 (instance data) | the item's own record, its talent grid row, node bytes from the reported node states, roll bytes that give the reported variants and stats ([investment.md](investment.md), "An item's other stats, and its rolls") |
 | 4: active character member 5 (equipment) | equipped item ids in equipment slot order |
+| 2: activity status 0x80801810 | the character's id (the player cards look the character up by it), level, Light, emblem |
 | 4: active character member 8 (progressions) | the character's records (at most 127) |
 | 4: active character member 17 | level (the level record walked, `00274af0`), Light (the stored stat) |
 | 4: inventory item objects 0x80801732 | every item instance of the active character; instance data member 0 is the item's own record |

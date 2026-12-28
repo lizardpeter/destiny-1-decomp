@@ -274,6 +274,8 @@ the native spawn stand-ins (task 9, the fireteam publish) off.
   from D1 Reimagined's tables.
 - `D1B_SENSOR_CLIENTS=<file>` (research) still replaces the derived list with one read from the
   client (`GROUP KIND INDEX HAS_A HAS_B` per line, e.g. from `D1_TRACE_PENDING_ALL`).
+- Which lifetime: the activity's own group's kind-16 row. The world's global bundle (0x4786C0E0) declares one too, which the
+  client does not read; it was taken wherever its group sorts first, and nobody spawned on Mars or Venus (B0382).
 - Lifetime: pregame (1) at the join, active (3) when the client sends a sense frame with entries
   after its first one (D1 Reimagined's readiness rule; the live host copied the player bundle's
   sense into its auth about 0.6 s after the first senses).

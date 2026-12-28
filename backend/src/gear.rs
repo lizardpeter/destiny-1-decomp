@@ -790,6 +790,11 @@ pub fn abilities(items: &[crate::account::Item]) -> Abilities {
     (each, own)
 }
 
+/// The emblem worn (equipment slot code 25), by item table row; -1 for none.
+pub fn emblem(items: &[crate::account::Item]) -> i64 {
+    equipped(items).into_iter().find(|(_, row)| row.slot == Some(25)).map_or(-1, |(_, row)| row.index)
+}
+
 /// A loadout value (0x80801855) with the character's equipped items, in equipment slot order;
 /// each entry names its inventory item by instance id (item_values).
 pub fn loadout_value(items: &[crate::account::Item], level: i64, stats: &[(i8, i32)]) -> Value {

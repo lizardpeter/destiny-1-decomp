@@ -280,6 +280,7 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
             loot: vec![],
             loot_received: vec![],
             timers: Default::default(),
+            counters: Default::default(),
         };
         let folder = dir.join(format!("character-{id}"));
         let progression = read(&folder.join("progression.json"))?;

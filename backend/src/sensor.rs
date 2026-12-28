@@ -527,12 +527,12 @@ impl RowTable {
     pub fn new(gen: u8, declared: &[Declared], activity_group: u32) -> Self {
         let mut rows = BTreeMap::new();
         let mut held = Vec::new();
-        let mut lifetime_row = None;
+        // the activity's own lifetime, which is the one the client reads; a world's global bundle declares one too, and the
+        // first by name was that one on Mars and Venus: their players never spawned (B0382)
+        let lifetimes = || declared.iter().filter(|d| d.key.kind == kind::LIFETIME && d.has_a).map(|d| d.key);
+        let lifetime_row = lifetimes().find(|k| k.group == activity_group).or_else(|| lifetimes().next());
         for d in declared {
             let k = d.key;
-            if k.kind == kind::LIFETIME && lifetime_row.is_none() && d.has_a {
-                lifetime_row = Some(k);
-            }
             if a_tag(k.kind).is_none() {
                 held.push(k);
             }
@@ -1409,6 +1409,23 @@ pub(crate) mod tests {
         }
         // a kind nothing is known of is not said to be sent
         assert!(!t.set_value(row(8, 1), Value::Struct(Vec::new())));
+    }
+
+    #[test]
+    fn an_activity_has_its_own_lifetime() {
+        let t = world_tables().expect("world tables");
+        // the patrols of the Cosmodrome, Mars, the Moon and Venus, and the Tower
+        for index in [93, 95, 96, 97, 1] {
+            let (world, start, group) = t.activity(index).unwrap();
+            for set in [start, 0] {
+                let rows = t.rows(world, set, group);
+                if rows.is_empty() {
+                    continue;  // (the Moon has no set 0)
+                }
+                let table = RowTable::new(0, &rows, group);
+                assert_eq!(table.lifetime_row.map(|k| k.group), Some(group), "{world} {set}");
+            }
+        }
     }
 
     #[test]

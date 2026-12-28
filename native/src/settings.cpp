@@ -33,7 +33,8 @@ game_dir = game                # [D1_GAME_DIR]
 # F2 lets go of the mouse (and takes it again), F3 the stats overlay, F11 or Alt+Enter
 # fullscreen or a window.
 
-# Your name in the game (PSN online id): 3-16 letters, digits, - or _.
+# Your name in the game (PSN online id): 3-16 letters, digits, - or _. Your characters stay yours when you change it.
+# Left at Guardian (or Guardian and a number) with an account below, you go by the account's name.
 name = Guardian                # [D1_NAME]
 
 # The game's language: auto (the one Windows is in), or english, japanese, german, french, spanish, mexican,
@@ -240,7 +241,14 @@ static void apply_setting(const std::string& key, const std::string& v) {
     if (key == "game_dir") s.game_dir = v;
     else if (key == "backend") s.backend = v;
     else if (key == "account") s.account = v;
-    else if (key == "bypass") s.bypass = v;
+    else if (key == "bypass") {
+        // Older files have "spawn", from before the backend placed the player: it lets loading end without one, and a
+        // place that fails to spawn you is then a black world. For research it is still in D1_BYPASS.
+        s.bypass.clear();
+        std::istringstream each(v);
+        for (std::string b; std::getline(each, b, ',');)
+            if (b != "spawn") s.bypass += (s.bypass.empty() ? "" : ",") + b;
+    }
     else if (key == "render_resolution") std::sscanf(v.c_str(), "%dx%d", &s.render_width, &s.render_height);
     else if (key == "window_width") s.window_width = std::atoi(v.c_str());
     else if (key == "window_height") s.window_height = std::atoi(v.c_str());
@@ -406,6 +414,8 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_DISCORD")) s.discord = truthy(v);
     if (const char* v = getenv("D1_DISCORD_APP_ID")) s.discord_app_id = v;
     if (const char* v = getenv("D1_NAME")) s.name = v;
+    else if (!s.account.empty() && s.name.rfind("Guardian", 0) == 0 && s.name.find_first_not_of("0123456789", 8) == std::string::npos)
+        s.name = s.account;  // (nobody chose that name: the account's own)
     if (const char* v = getenv("D1_LANGUAGE")) s.language = v;
     if (const char* v = getenv("D1_PROMPTS")) s.prompts = v;
     if (const char* v = getenv("D1_AIM")) s.aim_toggle = std::string(v) == "toggle";

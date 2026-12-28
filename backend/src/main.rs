@@ -29,6 +29,7 @@ mod npwebapi;
 mod objectives;
 mod pb;
 mod progression;
+mod quests;
 mod rewards;
 mod saved;
 mod psn;
@@ -76,6 +77,9 @@ struct Args {
     /// the first player with when --data-dir holds no characters for them yet.
     #[arg(long, env = "D1B_STARTER_ACCOUNT")]
     starter_account: Option<std::path::PathBuf>,
+    /// The name (PSN online id) the player of this PC goes by: the first account is theirs, whatever name it had.
+    #[arg(long, env = "D1B_OWNER")]
+    owner: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -206,6 +210,9 @@ async fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    if let Some(Err(e)) = args.owner.as_deref().map(account::set_owner) {
+        warn!("account: the first player keeps their name: {e}");
     }
     if let Some(dir) = &args.starter_account {
         if account::read(|a| a.characters.is_empty()) {

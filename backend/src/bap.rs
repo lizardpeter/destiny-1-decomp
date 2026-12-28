@@ -281,6 +281,9 @@ async fn send(sock: &mut (impl AsyncWriteExt + Unpin), chan: &mut Option<Channel
 async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
     let mut chan: Option<Channel> = None;
     let mut notify_seq: u32 = 0;
+    // the families this client asked for: it cannot take one it did not (the activity status, sent as soon as a
+    // character was chosen, crashed it)
+    let mut subscribed = std::collections::HashSet::<(u32, i64)>::new();
     let mut ah_state = ah::Host::default();
     let mut ah_id = AH_HOST_ID;
     // Envelopes are read in their own task (read_exact is not cancel-safe) so the loop can
@@ -397,6 +400,7 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                 let family = payload.first().copied().unwrap_or(0xff);
                 let root = payload.get(1..9).map(|b| i64::from_be_bytes(b.try_into().unwrap())).unwrap_or(0);
                 info!("bap: subscribe family {family} root {root:#x} (seq {sequence})");
+                subscribed.insert((family as u32, root));
                 send(&mut sock, &mut chan, &response(kind + 1, sequence, STATUS_OK, &[])).await?;
                 match invest::family_baseline(family as u32, root) {
                     Some(u) => {
@@ -574,15 +578,15 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                     info!("bap: request {:#x} changed the profile; pushed it ({} bytes)", req.id, n.len());
                 }
                 // an item picked up, bought, put on or gone: the character's own view, and the one of what it holds
-                let items = matches!(req.id, crate::loot::CLAIM | crate::trade::BUY | crate::trade::EQUIP | crate::trade::UNEQUIP | crate::trade::ACTION);
+                let items = matches!(req.id, crate::loot::CLAIM | crate::trade::BUY | crate::trade::EQUIP | crate::trade::UNEQUIP | crate::trade::ACTION | crate::quests::ANSWER);
                 if items && invest::take_profile_dirty() {
-                    let n = invest::queuez_update(&[invest::profile_baseline(), invest::peer_baseline()]);
+                    let n = invest::queuez_update(&own_view(&subscribed));
                     notify_seq += 1;
                     send(&mut sock, &mut chan, &notification(MSG_QUEUEZ_UPDATE_NOTIFICATION, notify_seq, &n)).await?;
                     info!("bap: pushed profile and peer view after request {:#x} ({} bytes)", req.id, n.len());
                 }
                 if req.id == 0x1f8 {
-                    let n = invest::queuez_update(&[invest::profile_baseline(), invest::peer_baseline()]);
+                    let n = invest::queuez_update(&own_view(&subscribed));
                     notify_seq += 1;
                     send(&mut sock, &mut chan, &notification(MSG_QUEUEZ_UPDATE_NOTIFICATION, notify_seq, &n)).await?;
                     info!("bap: character chosen; pushed profile and peer view ({} bytes)", n.len());
@@ -630,6 +634,15 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
             }
         }
     }
+}
+
+/// What changes with the character: its owner's profile, and the peers' view of it and its status where asked for.
+fn own_view(subscribed: &std::collections::HashSet<(u32, i64)>) -> Vec<invest::FamilyUpdate> {
+    let asked = |family| subscribed.contains(&(family, invest::account_id()));
+    let mut updates = vec![invest::profile_baseline()];
+    updates.extend(asked(invest::FAMILY_PEER).then(invest::peer_baseline));
+    updates.extend(asked(invest::FAMILY_STATUS).then(invest::status_baseline));
+    updates
 }
 
 /// UDP side of the same port (logged only; the client has not used it so far).
