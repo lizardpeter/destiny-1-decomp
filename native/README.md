@@ -67,6 +67,17 @@ How the Windows port works (`src/os_win.cpp`, `src/os.h`):
   reports. Whatever it lets pass is logged too when nothing handles it (an unhandled exception
   filter), as are `std::terminate` and `abort()`, so a crash always leaves its reason in the log. `scePthreadExit` returns to the thread's start without unwinding game frames.
 
+### Icon
+
+`res/icon.ico` is the program's icon, our own drawing: `res/icon.svg`, and `res/icon-small.svg` for 16 to 24 pixels.
+`win/d1-native.rc` puts it into `d1-native.exe` and `d1-dx12.exe` with the version details and the manifest; SDL gives the
+window the executable's first icon. On Linux the window gets the 64-pixel picture (`tools/gen_window_icon.py`, at build
+time). The `.ico` is committed, so building needs no image tools. To change the icon, edit the drawings or bring another:
+
+```bash
+python3 tools/icon.py --svg my.svg --preview sheet.png   # from the repo's root; needs rsvg-convert and Pillow
+```
+
 ### Linux
 
 ```bash

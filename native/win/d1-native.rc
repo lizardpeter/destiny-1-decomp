@@ -1,2 +1,45 @@
+// The Windows resources of d1-native.exe and d1-dx12.exe: the icon, the version details and the manifest.
 #include <winuser.h>
+#include <winver.h>
+
+// Explorer and SDL's window class both take the first icon there is, so this one keeps the lowest id.
+1 ICON "../res/icon.ico"
+
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "d1-native.manifest"
+
+#ifdef D1_DX12
+#define D1_EXE "d1-dx12"
+#define D1_DESCRIPTION "Destiny 1 unofficial PC port (Direct3D 12)"
+#else
+#define D1_EXE "d1-native"
+#define D1_DESCRIPTION "Destiny 1 unofficial PC port"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"  // US English, UTF-16
+    BEGIN
+      VALUE "CompanyName", "destiny-1-decomp project"
+      VALUE "FileDescription", D1_DESCRIPTION
+      VALUE "FileVersion", "0.1.0"
+      VALUE "InternalName", D1_EXE
+      VALUE "OriginalFilename", D1_EXE ".exe"
+      VALUE "ProductName", "destiny-1-decomp"
+      VALUE "ProductVersion", "0.1.0"
+      VALUE "Comments", "Unofficial. Not made or endorsed by the game's developer or publishers."
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

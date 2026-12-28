@@ -157,7 +157,7 @@ backend/             AUTHORED d1-backend: stands in for Bungie's servers
 tests/replay/        native replay tests: the original and the src/ reconstruction side by side in one process
                      (docs/verification.md); CI: .github/workflows/replay.yml
 docs/<topic>.md      method notes and findings. Topic names, never dates.
-tools/               pipeline scripts (ghidra/, model.py, status.py, fetch_originals.py, translation_ratchet.py; archive/: the Bungie.net downloader)
+tools/               pipeline scripts (ghidra/, model.py, status.py, fetch_originals.py, translation_ratchet.py, icon.py; archive/: the Bungie.net downloader)
 ```
 
 Folder and file names describe *what*, never *when*. Dates belong in commit messages.

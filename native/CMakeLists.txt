@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(d1_native C CXX)
 if(WIN32)
-  enable_language(RC)  # application manifest (UTF-8 code page)
+  enable_language(RC)  # icon, version details, application manifest (win/d1-native.rc)
 endif()
 
 if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
@@ -232,6 +232,9 @@ else()
 endif()
 if(WIN32)
   target_sources(d1-native PRIVATE src/os_win.cpp src/os_win_text.cpp src/audio_wasapi.cpp src/voice_wasapi.cpp win/d1-native.rc)
+  # (the resource compiler does not report the files it reads)
+  set_source_files_properties(win/d1-native.rc PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico;${CMAKE_CURRENT_SOURCE_DIR}/win/d1-native.manifest")
   # One self-contained .exe: C/C++ runtime and winpthreads linked in statically.
   target_link_libraries(d1-native PRIVATE ws2_32 winmm dwmapi ole32 avrt ksuser ksguid -static)
   target_compile_definitions(d1-native PRIVATE _FILE_OFFSET_BITS=64 _WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -270,6 +273,13 @@ if(D1_NATIVE_WINDOW)
     target_link_libraries(d1-native PRIVATE SDL2::SDL2-static)
   else()
     target_link_libraries(d1-native PRIVATE SDL2::SDL2)
+    # The window's icon (on Windows SDL takes the executable's own).
+    set(WINDOW_ICON ${CMAKE_CURRENT_BINARY_DIR}/window_icon.inc)
+    add_custom_command(
+      OUTPUT ${WINDOW_ICON}
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_window_icon.py ${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico ${WINDOW_ICON}
+      DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/res/icon.ico ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_window_icon.py)
+    target_sources(d1-native PRIVATE ${WINDOW_ICON})
   endif()
 else()
   target_sources(d1-native PRIVATE src/frontend_headless.cpp)

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- icon.svg for 16 to 24 pixels: flat colours, no border, shapes on whole pixels at 16. -->
+  <clipPath id="tile"><rect width="16" height="16" rx="3"/></clipPath>
+  <g clip-path="url(#tile)">
+    <rect width="16" height="16" fill="#34507f"/>
+    <circle cx="8" cy="7" r="5" fill="#f4f7fc"/>
+    <circle cx="8" cy="27.5" r="17.5" fill="#ffc23d"/>
+    <circle cx="8" cy="29.5" r="17.5" fill="#18213f"/>
+  </g>
+</svg>

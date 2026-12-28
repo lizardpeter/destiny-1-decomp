@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- d1-native's icon: a pale moon rising behind a dark world whose edge catches a gold dawn. Our own drawing.
+       Used from 32 pixels up; icon-small.svg is the same picture for fewer pixels. Built into icon.ico by tools/icon.py. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#131a35"/>
+      <stop offset="0.5" stop-color="#2b4474"/>
+      <stop offset="0.78" stop-color="#5f7aa6"/>
+    </linearGradient>
+    <radialGradient id="moon" cx="0.36" cy="0.30" r="0.80">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.55" stop-color="#e6ebf3"/>
+      <stop offset="1" stop-color="#94a5c2"/>
+    </radialGradient>
+    <linearGradient id="ground" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#222d52"/>
+      <stop offset="0.35" stop-color="#10162b"/>
+    </linearGradient>
+    <linearGradient id="dawn" gradientUnits="userSpaceOnUse" x1="8" y1="0" x2="248" y2="0">
+      <stop offset="0" stop-color="#d98a1f"/>
+      <stop offset="0.5" stop-color="#ffd670"/>
+      <stop offset="1" stop-color="#d98a1f"/>
+    </linearGradient>
+    <clipPath id="tile"><rect x="8" y="8" width="240" height="240" rx="50"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="256" height="256" fill="url(#sky)"/>
+    <circle cx="128" cy="112" r="70" fill="url(#moon)"/>
+    <circle cx="128" cy="378" r="220" fill="url(#ground)"/>
+    <circle cx="128" cy="378" r="220" fill="none" stroke="url(#dawn)" stroke-width="12"/>
+  </g>
+  <rect x="10.5" y="10.5" width="235" height="235" rx="47.5" fill="none" stroke="#8fa6cf" stroke-opacity="0.55" stroke-width="5"/>
+</svg>

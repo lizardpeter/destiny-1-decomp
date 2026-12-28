@@ -41,6 +41,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <dwmapi.h>
+#else
+#include "window_icon.inc"  // kWindowIcon (tools/gen_window_icon.py)
 #endif
 
 namespace d1 {
@@ -950,6 +952,14 @@ bool open(int width, int height, Mode mode, int refresh_rate) {
         d1::log("window: SDL_CreateWindow failed: %s", SDL_GetError());
         return false;
     }
+#ifndef _WIN32
+    // (on Windows SDL's window class has the executable's first icon: win/d1-native.rc)
+    if (SDL_Surface* icon = SDL_CreateRGBSurfaceWithFormatFrom(const_cast<unsigned char*>(kWindowIcon), kWindowIconSize, kWindowIconSize, 32,
+                                                               kWindowIconSize * 4, SDL_PIXELFORMAT_BGRA32)) {
+        SDL_SetWindowIcon(g_window, icon);
+        SDL_FreeSurface(icon);
+    }
+#endif
     Handles h;
     if (!handles(h)) {
         d1::log("window: unsupported window system");
