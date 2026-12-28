@@ -7,7 +7,7 @@ set -euo pipefail
 find "$3" -maxdepth 1 -name '*.hlsl' -print0 |
     xargs -0 -r -P "${DX12_JOBS:-4}" -n1 bash -ec '
         stem=${0%.hlsl}
-        dxc -E main -T "${stem##*.}_6_0" -Fo "$stem.dxil" "$0"
+        dxc -Gis -E main -T "${stem##*.}_6_0" -Fo "$stem.dxil" "$0"
         if command -v dxv >/dev/null && [[ -x "$(command -v dxv)" ]]; then
             dxv "$stem.dxil" >/dev/null
         fi

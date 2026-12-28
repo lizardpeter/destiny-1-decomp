@@ -156,7 +156,7 @@ The device layer already skips redundant binds; we push only what changed before
 ## Milestones
 
 1. **Vulkan bootstrap.** Our own loader, instance and device (1.4; dynamic rendering, sync2,
-   push descriptors, maintenance5), plus the swapchain in the existing window. The null GPU
+   maintenance5), plus the swapchain in the existing window. The null GPU
    keeps the game running.
 2. **Clears and present.** The render-target / clear passes and the flip go to native images,
    so a solid frame reaches the window.

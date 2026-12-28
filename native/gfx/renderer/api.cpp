@@ -13,7 +13,7 @@ bool init(const Options& opt) {
     return true;
 }
 bool active() { return g != nullptr; }
-uint64_t constant_memory(void* base, uint64_t size) { return g ? g->constant_memory(base, size) : 0; }
+uint8_t* constant_memory(uint64_t size) { return g ? g->open_constant_memory(size) : nullptr; }
 uint64_t record_serial() { return g ? g->submit_seq.load() : 0; }
 
 uint32_t constant_alignment() {

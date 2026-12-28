@@ -1,12 +1,13 @@
 // The GPU's late latch (gfx/backend/camera_latch.h) on whatever Vulkan device there is (skipped without one): the turn
-// comes from the mouse's totals at that time, within the scene's limits, once a frame; the rows become the constants, in
-// both halves of the constant memory; with no turn nothing is written.
+// comes from the mouse's totals at that time, within the scene's limits, once a frame; the rows become the constants in
+// place, up to the end of the constant memory; with no turn nothing is written.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
 #include "backend/camera_latch.h"
+#include "backend/constant_memory.h"
 #include "vk/vk.h"
 
 namespace d1 {
@@ -29,21 +30,16 @@ int main() {
     if (!vk::create_context(ctx, -1, nullptr, 0, error, sizeof error)) return std::printf("skipped: %s\n", error), 0;
     nb::GpuMemory memory;
     memory.init(ctx);
-    constexpr uint64_t kSize = 160ull << 20;  // (more than the 128 MiB a storage buffer may be limited to)
-    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size = kSize, bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    VkBuffer buffer = VK_NULL_HANDLE;
-    vkCreateBuffer(ctx.device, &bi, nullptr, &buffer);
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(ctx.device, buffer, &req);
-    const VkDeviceMemory mem = memory.allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
-    void* mapped = nullptr;
-    if (!mem || vkBindBufferMemory(ctx.device, buffer, mem, 0) || vkMapMemory(ctx.device, mem, 0, VK_WHOLE_SIZE, 0, &mapped))
-        return std::printf("skipped: no memory\n"), 0;
-    float* const constants = static_cast<float*>(mapped);
+    constexpr uint64_t kSize = 128ull << 20;  // (what the game has: the most every GPU can bind as one storage buffer)
+    static nb::ConstantMemory memory_of_constants;
+    float* const constants = reinterpret_cast<float*>(memory_of_constants.open(ctx, memory, kSize));
+    if (!constants) return std::printf("FAILED: no memory\n"), 1;
+    const uint64_t at = memory_of_constants.base();
+    expect(memory_of_constants.offset(at + kSize - 16, 16) == kSize - 16 && memory_of_constants.offset(at + kSize - 16, 32) == UINT64_MAX &&
+           memory_of_constants.offset(at - 16, 16) == UINT64_MAX && memory_of_constants.offset(16, 16) == UINT64_MAX, "what is in it");
 
     static nb::CameraLatch latch;
-    if (!latch.open(ctx, memory, buffer, uint64_t(constants), kSize)) return std::printf("FAILED: open\n"), 1;
+    if (!latch.open(ctx, memory, memory_of_constants.buffer(), at, kSize)) return std::printf("FAILED: open\n"), 1;
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.queueFamilyIndex = ctx.queue_family;
     VkCommandPool pool;
@@ -88,7 +84,7 @@ int main() {
         return constants[(at + n) * 4] == 0;  // (and nothing after them)
     };
 
-    constexpr size_t kEarly = 1000, kLate = (150ull << 20) / 16;  // one place in each half
+    constexpr size_t kEarly = 1000, kLate = (127ull << 20) / 16;  // one place near each end
     int list_a, list_b;
     // counts across the wrap; the totals move between the camera and the GPU's look, and again between two submissions
     latch.mouse(INT32_MAX - 9, 100);
@@ -101,7 +97,7 @@ int main() {
     latch.mouse(5000, 5000);
     submit({8});
     expect(turned(kEarly, 130, -0.04, 0.02), "the turn is what the mouse did");
-    expect(turned(kLate, 3, -0.04, 0.02), "one turn a frame, and the second half of the memory");
+    expect(turned(kLate, 3, -0.04, 0.02), "one turn a frame, and the memory's end");
     expect(!latch.due({7, 8}), "done with");
     // limits
     latch.mouse(1000000, -1000000);

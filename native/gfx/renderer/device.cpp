@@ -29,6 +29,8 @@ bool Renderer::init(const Options& o) {
         return false;
     }
     nb::DynamicState::has_depth_bounds = ctx.depth_bounds;
+    gcn::g_keeps_special_floats = ctx.special_floats;
+    log("native renderer: exact infinities and NaN in shaders: %s", ctx.special_floats ? "yes" : "NO, the driver has no such mode: shaders may differ from the console's");
     log("native renderer: depth bounds test %s, unified image layouts %s", ctx.depth_bounds ? "yes" : "no (each shadow cascade covers the screen)", ctx.unified_layouts ? "yes" : "no");
     heap.video.init(ctx);
     nb::low_latency().open(ctx);
@@ -191,52 +193,12 @@ bool Renderer::init(const Options& o) {
     return true;
 }
 
-// The game's constant memory, imported so the GPU reads it in place (see cmem_base). A GPU without
-// VK_EXT_external_memory_host, or one that refuses this memory, cannot run the game: 0 (a blocker).
-uint64_t Renderer::constant_memory(void* base, uint64_t size) {
+uint8_t* Renderer::open_constant_memory(uint64_t size) {
     std::lock_guard lk(m);
-    if (cmem_size) return 0;
-    auto refuse = [&](const char* why) {
-        log("native renderer: BLOCKER: the GPU cannot read the game's constant memory in place: %s", why);
-        return uint64_t(0);
-    };
-    if (!ctx.host_memory_import) return refuse("no VK_EXT_external_memory_host");
-    const uint64_t a = std::max<uint64_t>(ctx.host_import_alignment, 1);
-    if ((uint64_t(base) | size) & (a - 1)) return refuse("not aligned to the import alignment");
-    VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    if (vkGetMemoryHostPointerPropertiesEXT(ctx.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, base, &hp) != VK_SUCCESS)
-        return refuse("vkGetMemoryHostPointerPropertiesEXT failed");
-    VkExternalMemoryBufferCreateInfo ebi{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-    ebi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &ebi};
-    bci.size = size;
-    bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(ctx.device, &bci, nullptr, &cmem_buf) != VK_SUCCESS) return refuse("vkCreateBuffer failed");
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(ctx.device, cmem_buf, &req);
-    const uint32_t bits = req.memoryTypeBits & hp.memoryTypeBits;
-    uint32_t type = heap.import_type(bits);  // (B0368)
-    if (type == UINT32_MAX) {
-        vkDestroyBuffer(ctx.device, cmem_buf, nullptr), cmem_buf = VK_NULL_HANDLE;
-        return refuse("no host-coherent memory type for it");
-    }
-    VkImportMemoryHostPointerInfoEXT imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
-    imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-    imp.pHostPointer = base;
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp};
-    mai.allocationSize = size;
-    mai.memoryTypeIndex = type;
-    if (vkAllocateMemory(ctx.device, &mai, nullptr, &cmem_mem) != VK_SUCCESS || vkBindBufferMemory(ctx.device, cmem_buf, cmem_mem, 0) != VK_SUCCESS) {
-        if (cmem_mem) vkFreeMemory(ctx.device, cmem_mem, nullptr), cmem_mem = VK_NULL_HANDLE;
-        vkDestroyBuffer(ctx.device, cmem_buf, nullptr), cmem_buf = VK_NULL_HANDLE;
-        return refuse("importing it failed");
-    }
-    cmem_base = uint64_t(base), cmem_size = size;
-    nb::camera_latch().open(ctx, heap, cmem_buf, cmem_base, size);
-    log("native renderer: game constant memory at %p (%llu MiB) imported (memory type %u): draws read their constants in place",
-        base, (unsigned long long)(size >> 20), type);
-    return size;
+    if (constant_memory.size()) return nullptr;
+    uint8_t* const at = constant_memory.open(ctx, heap, size);
+    if (at) nb::camera_latch().open(ctx, heap, constant_memory.buffer(), constant_memory.base(), size);
+    return at;
 }
 
 Buffer Renderer::make_native_buffer(uint64_t size, VkBufferUsageFlags usage, VkMemoryPropertyFlags required,

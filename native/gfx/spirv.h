@@ -68,11 +68,11 @@ enum BuiltIn : uint32_t {
     BuiltInFragDepth = 22, BuiltInVertexIndex = 42, BuiltInInstanceIndex = 43, BuiltInSampleId = 18,
 };
 enum ExecutionModel : uint32_t { ExecVertex = 0, ExecFragment = 4, ExecGLCompute = 5 };
-enum ExecutionMode : uint32_t { ModeOriginUpperLeft = 7, ModeDepthReplacing = 12, ModeLocalSize = 17 };
+enum ExecutionMode : uint32_t { ModeOriginUpperLeft = 7, ModeDepthReplacing = 12, ModeLocalSize = 17, ModeSignedZeroInfNanPreserve = 4461 };
 enum Capability : uint32_t {
     CapShader = 1, CapImageGatherExtended = 25, CapSampledImageArrayDynamicIndexing = 29, CapStorageBufferArrayDynamicIndexing = 30, CapImageQuery = 50,
     CapDerivativeControl = 51, CapGroupNonUniform = 61, CapGroupNonUniformVote = 62, CapGroupNonUniformBallot = 64, CapGroupNonUniformShuffle = 65, CapGroupNonUniformQuad = 68,
-    CapInputAttachment = 40, CapDemoteToHelperInvocation = 5379,
+    CapInputAttachment = 40, CapSignedZeroInfNanPreserve = 4466, CapDemoteToHelperInvocation = 5379,
 };
 enum Dim : uint32_t { Dim1D = 0, Dim2D = 1, Dim3D = 2, DimCube = 3, DimBuffer = 5, DimSubpassData = 6 };
 

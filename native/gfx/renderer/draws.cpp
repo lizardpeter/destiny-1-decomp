@@ -91,8 +91,8 @@ inline void Renderer::emit(ListRecording& L, const Bound& d) {
             const uint32_t size = std::min<uint32_t>(std::max(16u, (c.size + 15) & ~15u), gcn::kConstBufferBytes);
             bi[n] = {cb_zero.buf, 0, size};
             if (c.addr >= 0x10000) {
-                const uint64_t src = c.addr - cmem_base, chunk_end = (src | (kConstChunk - 1)) + 1;
-                if (c.addr < cmem_base || src + size > cmem_size) {
+                const uint64_t src = constant_memory.offset(c.addr, size), chunk_end = (src | (kConstChunk - 1)) + 1;
+                if (src == UINT64_MAX) {
                     if (cmem_outside++ < 8)
                         log("native renderer: BLOCKER: constant buffer %#llx (%u bytes) is outside the game's constant memory",
                             (unsigned long long)c.addr, c.size);
@@ -101,7 +101,7 @@ inline void Renderer::emit(ListRecording& L, const Bound& d) {
                         log("native renderer: BLOCKER: constant buffer %#llx is bound off the GPU's uniform-buffer alignment",
                             (unsigned long long)c.addr);
                 } else {
-                    bi[n] = {cmem_buf, src, std::min<uint64_t>(size, chunk_end - src)};
+                    bi[n] = {constant_memory.buffer(), src, std::min<uint64_t>(size, chunk_end - src)};
                 }
             }
             w[n] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};

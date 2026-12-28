@@ -193,7 +193,7 @@ void widen(Matrix& projection, float most) {
     }
 }
 
-__attribute__((target("avx2"))) void constants(RenderContext* context, const StageProgram* program, float* out) {
+__attribute__((target("avx2"))) void constants(RenderContext* context, const StageProgram* program, const float* values, float* out) {
     const float* const view_block = context->block[kViewBlock];
     if (!view_block || !out) return;
     Scene* const s = scene_of(context->renderer, view_block);
@@ -238,7 +238,7 @@ __attribute__((target("avx2"))) void constants(RenderContext* context, const Sta
     uint32_t rows = 0;
     const __m128i exponent = _mm_set1_epi32(0x7f800000);
     for (size_t i = 0; i < n && rows < 256; ++i) {
-        const __m128i was = _mm_loadu_si128(reinterpret_cast<const __m128i*>(out + i * 4));
+        const __m128i was = _mm_loadu_si128(reinterpret_cast<const __m128i*>(values + i * 4));
         __m128i same = _mm_set1_epi32(-1), endless = _mm_cmpeq_epi32(_mm_and_si128(was, exponent), exponent);
         for (int k = 0; k < kTurns; ++k) {
             const __m128i r = _mm_loadu_si128(reinterpret_cast<const __m128i*>(results + (size_t(k) * n + i) * 4));
@@ -254,9 +254,10 @@ __attribute__((target("avx2"))) void constants(RenderContext* context, const Sta
     const double h = s->most;
     const __m256d first = _mm256_set1_pd(1 / (2 * h)), second = _mm256_set1_pd(1 / (h * h)), half = _mm256_set1_pd(0.5), twice = _mm256_set1_pd(2 * (1 / (2 * h)));
     for (uint32_t j = 0; j < rows; ++j) {
-        const float* const at = results + (which[j] - out);
+        const size_t place = size_t(which[j] - out);
+        const float* const at = results + place;
         const auto r = [&](int k) __attribute__((target("avx2"))) { return _mm256_cvtps_pd(_mm_loadu_ps(at + size_t(k) * n * 4)); };
-        const __m256d f = _mm256_cvtps_pd(_mm_loadu_ps(which[j])), r0 = r(0), r1 = r(1), r2 = r(2), r3 = r(3);
+        const __m256d f = _mm256_cvtps_pd(_mm_loadu_ps(values + place)), r0 = r(0), r1 = r(1), r2 = r(2), r3 = r(3);
         const __m256d yaw = _mm256_mul_pd(_mm256_sub_pd(r0, r1), first), pitch = _mm256_mul_pd(_mm256_sub_pd(r2, r3), first);
         const __m256d yaw2 = _mm256_mul_pd(_mm256_sub_pd(_mm256_mul_pd(_mm256_add_pd(r0, r1), half), f), second);
         const __m256d pitch2 = _mm256_mul_pd(_mm256_sub_pd(_mm256_mul_pd(_mm256_add_pd(r2, r3), half), f), second);

@@ -140,6 +140,10 @@ struct Result {
     std::vector<std::string> problems;  // anything not translated exactly
 };
 
+// Whether shaders may ask for exact infinities, NaN and signed zeros (vk::Context::special_floats). Set before the first
+// conversion; offline ones ask for it.
+inline bool g_keeps_special_floats = true;
+
 Result recompile(const ShaderDesc& d);
 // Offline local shader conversion. Vertex attributes feed the hull stage.
 Result recompile_control_point(const ShaderDesc& d, uint32_t stride);

@@ -172,13 +172,10 @@ inline std::unique_ptr<ng::cbm::Pool> g_cbm_pool;
 inline std::array<uint32_t,ng::cbm::slot_count*2> g_cbm_table{};
 inline uint64_t g_cbm_base=0,g_cbm_manager=0;
 
-// The command-buffer arena: the memory the device contexts allocate constants from (s_alloc). As on
-// the console, the GPU reads it in place: the renderer imports it (ng::constant_memory,
-// VK_EXT_external_memory_host) and every draw binds the range the engine bound, so the GPU sees the
-// game's own writes, including writes made after the draw call. Allocations are aligned to the GPU's
-// uniform-buffer offset alignment (ng::constant_alignment).
-constexpr uint64_t kArenaChunk = ng::kConstChunk, kArenaReserve = 256ull << 20;  // (peak use measured 36 MiB)
-inline uint64_t g_arena_size = 0;  // the part the GPU imported (chunks are handed out only from it)
+// The memory the device contexts allocate constants from: the graphics driver's (ng::constant_memory), which every draw
+// binds the ranges of that the engine bound, so the GPU sees the game's own writes, those made after the draw call too.
+// Allocations are aligned to the GPU's uniform-buffer offset alignment (ng::constant_alignment).
+constexpr uint64_t kArenaChunk = ng::kConstChunk, kArenaSize = 128ull << 20;  // (peak use measured 36 MiB)
 inline std::mutex g_arena_m;
 inline uint8_t* g_arena = nullptr;
 inline std::vector<uint32_t> g_arena_free;

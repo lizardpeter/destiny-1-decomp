@@ -9,7 +9,7 @@
 //  - the GCN interpreter (gcn_interp.h), through the descriptors the engine's shader object says it
 //    reads (usage slots: T#, S#, V#, tables, extended user data), built in simulated memory;
 //  - the recompiled shader on the Vulkan device, bound as the renderer binds it (constant buffers as
-//    pushed uniform buffers, textures and samplers through the bindless arrays and the push constants),
+//    uniform buffers of a descriptor set, textures and samplers through the bindless arrays and the push constants),
 //    drawing a 16 x 16 target (four 8 x 8 waves).
 // Every pixel's outputs, and whether it was discarded, must agree.
 //
@@ -95,7 +95,7 @@ struct Gpu {
     VkDescriptorSetLayout dsl = VK_NULL_HANDLE, cbl = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
-    VkDescriptorSet set = VK_NULL_HANDLE;
+    VkDescriptorSet set = VK_NULL_HANDLE, cbset = VK_NULL_HANDLE;
     VkCommandPool cpool = VK_NULL_HANDLE;
     VkCommandBuffer cb = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
@@ -149,7 +149,7 @@ struct Gpu {
     bool init(char* err, size_t n) {
         if (!create_context(ctx, -1, nullptr, 0, err, n)) return false;
         // set 0 as the renderer declares it (renderer/device.cpp): image arrays, sampler array; set 1: the constant
-        // buffers, pushed
+        // buffers
         VkDescriptorSetLayoutBinding b[13]{};
         VkDescriptorBindingFlags bf[13]{};
         const VkShaderStageFlags st = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -165,7 +165,7 @@ struct Gpu {
         VkDescriptorSetLayoutBinding cbb[32]{};
         for (uint32_t i = 0; i < 32; ++i) cbb[i] = {i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr};
         VkDescriptorSetLayoutCreateInfo cli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        cli.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT, cli.bindingCount = 32, cli.pBindings = cbb;
+        cli.bindingCount = 32, cli.pBindings = cbb;
         if (vkCreateDescriptorSetLayout(ctx.device, &cli, nullptr, &cbl) != VK_SUCCESS) return false;
         const VkDescriptorSetLayout sets[2] = {dsl, cbl};
         VkPushConstantRange pcr{st, 0, kSlotWordsBytes};
@@ -204,6 +204,19 @@ struct Gpu {
         wr[0].dstSet = set, wr[0].dstBinding = 0, wr[0].descriptorCount = 16, wr[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, wr[0].pImageInfo = ii.data();
         wr[1].dstSet = set, wr[1].dstBinding = kBindlessSamplerBinding, wr[1].descriptorCount = 16, wr[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER, wr[1].pImageInfo = si2.data();
         vkUpdateDescriptorSets(ctx.device, 2, wr, 0, nullptr);
+        // each stage's constant buffer c (bindings c and 16 + c): the ring's part c, always
+        const VkDescriptorPoolSize cbs{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 32};
+        VkDescriptorPoolCreateInfo cbp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        cbp.maxSets = 1, cbp.poolSizeCount = 1, cbp.pPoolSizes = &cbs;
+        VkDescriptorPool cbpool = VK_NULL_HANDLE;
+        vkCreateDescriptorPool(ctx.device, &cbp, nullptr, &cbpool);
+        ai.descriptorPool = cbpool, ai.pSetLayouts = &cbl;
+        if (vkAllocateDescriptorSets(ctx.device, &ai, &cbset) != VK_SUCCESS) return false;
+        VkDescriptorBufferInfo cbd[32];
+        VkWriteDescriptorSet cbw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        for (uint32_t i = 0; i < 32; ++i) cbd[i] = {ring.b, VkDeviceSize(i % 16) * kCbDwords * 4, kConstBufferBytes};
+        cbw.dstSet = cbset, cbw.descriptorCount = 32, cbw.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, cbw.pBufferInfo = cbd;
+        vkUpdateDescriptorSets(ctx.device, 1, &cbw, 0, nullptr);
         // vertex programs: needs geometry shaders that store
         VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
         vkGetPhysicalDeviceFeatures2(ctx.gpu, &f2);
@@ -472,18 +485,7 @@ public:
         uint32_t pc[32] = {};  // the pixel stage's slots (16..31): view and sampler = API slot
         for (uint32_t c = 0; c < 16; ++c) pc[16 + c] = c | c << 16;
         vkCmdPushConstants(g.cb, g.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, kSlotWordsBytes, pc);
-        VkDescriptorBufferInfo cbd[16];
-        VkWriteDescriptorSet cbw[16];
-        uint32_t ncb = 0;
-        for (uint32_t c = 0; c < 16; ++c) {  // the pixel stage's constant buffers: bindings 16 + slot
-            if (!(r.cb_mask >> c & 1)) continue;
-            cbd[ncb] = {g.ring.b, VkDeviceSize(c) * kCbDwords * 4, kConstBufferBytes};
-            cbw[ncb] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            cbw[ncb].dstBinding = 16 + c, cbw[ncb].descriptorCount = 1, cbw[ncb].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-            cbw[ncb].pBufferInfo = &cbd[ncb];
-            ++ncb;
-        }
-        if (ncb) vkCmdPushDescriptorSet(g.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, kConstBufferSet, ncb, cbw);
+        vkCmdBindDescriptorSets(g.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g.layout, kConstBufferSet, 1, &g.cbset, 0, nullptr);
         vkCmdDraw(g.cb, 3, 1, 0, 0);
         vkCmdEndRendering(g.cb);
         for (uint32_t a = 0; a < ncol; ++a) {
@@ -630,18 +632,7 @@ private:
         uint32_t pc[32] = {};  // the vertex stage's slots (0..15): view and sampler = API slot
         for (uint32_t c = 0; c < 16; ++c) pc[c] = c | c << 16;
         vkCmdPushConstants(g.cb, g.vlayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, kSlotWordsBytes, pc);
-        VkDescriptorBufferInfo cbd[16];
-        VkWriteDescriptorSet cbw[16];
-        uint32_t ncb = 0;
-        for (uint32_t c = 0; c < 16; ++c) {  // the vertex stage's constant buffers: bindings 0 + slot
-            if (!(r.cb_mask >> c & 1)) continue;
-            cbd[ncb] = {g.ring.b, VkDeviceSize(c) * kCbDwords * 4, kConstBufferBytes};
-            cbw[ncb] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            cbw[ncb].dstBinding = c, cbw[ncb].descriptorCount = 1, cbw[ncb].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-            cbw[ncb].pBufferInfo = &cbd[ncb];
-            ++ncb;
-        }
-        if (ncb) vkCmdPushDescriptorSet(g.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g.vlayout, kConstBufferSet, ncb, cbw);
+        vkCmdBindDescriptorSets(g.cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g.vlayout, kConstBufferSet, 1, &g.cbset, 0, nullptr);
         for (size_t i = 0; i < r.attribs.size(); ++i) {
             const VkDeviceSize off = VkDeviceSize(i) * Gpu::kVerts * 16;
             vkCmdBindVertexBuffers(g.cb, uint32_t(i), 1, &g.verts.b, &off);

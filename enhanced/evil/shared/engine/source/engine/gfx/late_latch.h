@@ -13,7 +13,7 @@ bool scene(const RenderView& view, const void* renderer, float& most);
 // A projection that sees `most` radians further on every side.
 void widen(Matrix& projection, float most);
 // Whether this stage's constants depend on a scene's camera that may turn, and then what they become (after the
-// program has run for the camera as it is: `constants`).
-void constants(RenderContext* context, const StageProgram* program, float* constants);
+// program has run for the camera as it is: `values`, which go to `constants`, where the GPU reads them).
+void constants(RenderContext* context, const StageProgram* program, const float* values, float* constants);
 
 }  // namespace d1::engine::gfx::late_latch

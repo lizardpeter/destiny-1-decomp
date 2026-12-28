@@ -1886,6 +1886,12 @@ void Recompiler::run() {
     } else {
         m_.entry_point(ExecVertex, fn, "main", iface);
     }
+    // Infinities, NaN and signed zeros mean what they mean on the console. Without this a driver may take it that there
+    // are none: a normalised null vector, or a pixel kept because its value is no number, comes out wrong (B0371).
+    if (g_keeps_special_floats) {
+        m_.capability(CapSignedZeroInfNanPreserve);
+        m_.execution_mode(fn, ModeSignedZeroInfNanPreserve, {32});
+    }
     r_.spirv = m_.binary();
 }
 
@@ -2191,7 +2197,7 @@ void Recompiler::build() {
 }  // namespace
 
 std::string recompiler_build_id() {
-    return D1_RECOMPILER_HASH;  // content hash of the translator sources (CMakeLists.txt)
+    return g_keeps_special_floats ? D1_RECOMPILER_HASH : D1_RECOMPILER_HASH "-loose";  // content hash of the translator sources (CMakeLists.txt)
 }
 
 Result recompile_control_point(const ShaderDesc& d, uint32_t stride) {

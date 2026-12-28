@@ -12,8 +12,7 @@ namespace {
 const uint32_t kShader[] = {
 #include "camera_latch_cs.inc"
 };
-constexpr uint64_t kHalf = 128ull << 20;  // (camera_latch.comp's)
-constexpr uint32_t kBindings = 6;
+constexpr uint32_t kBindings = 5;
 struct Push { uint32_t frame, first, count; };
 static_assert(sizeof(LatchRow) == 112 && sizeof(LatchFrame) == 32);
 
@@ -31,9 +30,9 @@ CameraLatch& camera_latch() {
 }
 
 bool CameraLatch::open(const Context& ctx, GpuMemory& memory, VkBuffer constants, uint64_t base, uint64_t size) {
-    ctx_ = &ctx, constants_ = constants, base_ = base, size_ = size;
+    base_ = base, size_ = size;
     const auto refuse = [](const char* what) { return log("native renderer: no late latch on the GPU: %s", what), false; };
-    if (size > 2 * kHalf) return refuse("the constant memory is larger than two storage buffers");
+    if (size > ctx.props.limits.maxStorageBufferRange) return refuse("the constant memory is larger than a storage buffer");
     const uint64_t a = std::max<uint64_t>(ctx.props.limits.minStorageBufferOffsetAlignment, 256);
     const auto up = [a](uint64_t v) { return (v + a - 1) / a * a; };
     frames_at_ = up(64), rows_at_ = up(frames_at_ + kSlots * sizeof(LatchFrame));
@@ -58,8 +57,29 @@ bool CameraLatch::open(const Context& ctx, GpuMemory& memory, VkBuffer constants
     VkDescriptorSetLayoutBinding b[kBindings]{};
     for (uint32_t i = 0; i < kBindings; ++i) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    si.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT, si.bindingCount = kBindings, si.pBindings = b;
+    si.bindingCount = kBindings, si.pBindings = b;
     if (vkCreateDescriptorSetLayout(ctx.device, &si, nullptr, &set_) != VK_SUCCESS) return refuse("its layout");
+    // A set for each scene slot, written once: what it names stays.
+    const VkDescriptorPoolSize room{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSlots * kBindings};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = kSlots, pi.poolSizeCount = 1, pi.pPoolSizes = &room;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    if (vkCreateDescriptorPool(ctx.device, &pi, nullptr, &pool) != VK_SUCCESS) return refuse("its descriptor pool");
+    VkDescriptorSetLayout layouts[kSlots];
+    std::fill(layouts, layouts + kSlots, set_);
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = pool, ai.descriptorSetCount = kSlots, ai.pSetLayouts = layouts;
+    if (vkAllocateDescriptorSets(ctx.device, &ai, sets_) != VK_SUCCESS) return refuse("its descriptor sets");
+    for (uint32_t slot = 0; slot < kSlots; ++slot) {
+        const VkDescriptorBufferInfo bi[kBindings] = {{shared_, 0, 8}, {shared_, frames_at_, kSlots * sizeof(LatchFrame)}, {turns_, 0, VK_WHOLE_SIZE},
+                                                      {shared_, rows_at_ + slot * kSlotBytes, kSlotBytes}, {constants, 0, size}};
+        VkWriteDescriptorSet w[kBindings];
+        for (uint32_t i = 0; i < kBindings; ++i) {
+            w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w[i].dstSet = sets_[slot], w[i].dstBinding = i, w[i].descriptorCount = 1, w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[i].pBufferInfo = &bi[i];
+        }
+        vkUpdateDescriptorSets(ctx.device, kBindings, w, 0, nullptr);
+    }
     const VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Push)};
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     li.setLayoutCount = 1, li.pSetLayouts = &set_, li.pushConstantRangeCount = 1, li.pPushConstantRanges = &range;
@@ -129,15 +149,7 @@ bool CameraLatch::due(const std::vector<uint32_t>& handles) {
 }
 
 void CameraLatch::dispatch(VkCommandBuffer cmd, uint32_t slot, uint32_t first, uint32_t count) const {
-    const uint64_t low = std::min(size_, kHalf);
-    const VkDescriptorBufferInfo bi[kBindings] = {{shared_, 0, 8}, {shared_, frames_at_, kSlots * sizeof(LatchFrame)}, {turns_, 0, VK_WHOLE_SIZE},
-                                          {shared_, rows_at_ + slot * kSlotBytes, kSlotBytes}, {constants_, 0, low}, {constants_, size_ > kHalf ? kHalf : 0, size_ > kHalf ? size_ - kHalf : low}};
-    VkWriteDescriptorSet w[kBindings];
-    for (uint32_t i = 0; i < kBindings; ++i) {
-        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w[i].dstBinding = i, w[i].descriptorCount = 1, w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[i].pBufferInfo = &bi[i];
-    }
-    vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, kBindings, w);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &sets_[slot], 0, nullptr);
     const Push push{slot, first, count};
     vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
     vkCmdDispatch(cmd, std::max(1u, (count + 63) / 64), 1, 1);

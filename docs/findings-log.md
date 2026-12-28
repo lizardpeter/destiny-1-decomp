@@ -3100,3 +3100,17 @@ driver that take no time (2.3 GHz server core, microseconds a frame, one run eac
 - A store per submission slot, never given back, ran lavapipe out of memory mappings in Earth patrol (one per set, 65,530 a process): each slot
   kept as many as its busiest list ever took. One store for all, in blocks of 64, returned when the GPU is done.
 - Cost, Earth patrol with a GPU and driver that take no time, 40 s each, twice: 5.60 and 5.47 ms a frame before, 5.81 and 5.72 after (about 0.2 more, runs vary by some 5%).
+
+## 2026-12-28: the constants' memory is the driver's (P0225), and exact floats (B0371)
+
+- Who reads the constants on the CPU, by page traps in Earth patrol for a minute with a GPU that does nothing: before, about 114,000 reads to
+  some 1.4 million writes, nearly all in the late latch, which looked at what the program had just written; the engine's
+  expression machine 238. Now 408, all two floats of `own_pixel_slot`. So write-combined memory is right for it, and a
+  high address is too: nothing kept 40 bits of it.
+- `VK_EXT_external_memory_host` and push descriptors are gone from the program: the late latch has a set for each scene slot, the shader check one set.
+- The laptop logs of 2026-12-27 name seven of the shaders that differ on the Arc (B0364). All seven match on lavapipe. The programs did not
+  ask for exact infinities and NaN; now they do. Folding `OpIsNan` and `OpIsInf` to false and the compares to their unordered
+  forms, as a driver might, changed neither those seven nor the look of Earth patrol here, so that is not shown to be the flicker.
+- Timed with a GPU that takes no time, the same machine and hour, alternating: 7.7 to 8.4 ms a frame before the descriptor sets (`81b828ce`), 8.6 to 9.3 with all of
+  this. By function, 2.1 ms of processor time (all threads) of that is lavapipe writing the sets, which the stand-in skips for pushes and not for sets: not a
+  measure of a real driver. The late latch and stage_bind cost 0.05 ms more.

@@ -48,10 +48,6 @@ static_assert(offsetof(RenderContext, renderer) == 0x15c8);
 // 0082bd10: a stage's constants (allocated and bound, copied, worked out) and its resources. True.
 D1_GAME_ABI bool stage_bind(RenderContext* context, uint32_t stage, const StageProgram* program);
 
-// The same, with a look at the constants once they are worked out (the enhanced one's; null: none).
-bool stage_bind_with(RenderContext* context, uint32_t stage, const StageProgram* program,
-                         void (*worked_out)(RenderContext* context, const StageProgram* program, float* constants));
-
 inline void run_program(RenderContext* context, const StageProgram* program, float* constants) {
     const uint8_t* samplers = program->samplers_at ? reinterpret_cast<const uint8_t*>(&program->samplers_at) + program->samplers_at + 0x10 : nullptr;
     game_function<D1_GAME_ABI void(RenderContext*, const TagArray*, float*, const uint8_t*)>(0x00829300)(context, &program->code, constants, samplers);

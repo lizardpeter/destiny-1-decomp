@@ -20,6 +20,7 @@
 #include "../backend/dynamic_state.h"
 #include "../backend/engine_shaders.h"
 #include "../backend/gpu_memory.h"
+#include "../backend/constant_memory.h"
 #include "../backend/constant_sets.h"
 #include "../backend/images.h"
 #include "../backend/low_latency.h"
@@ -236,13 +237,7 @@ struct Renderer {
     std::mutex m;
     std::condition_variable submitted;  // [m] recorded lists went to the GPU (their slots come free next)
     Buffer ring;
-    // The game's constant memory: the device contexts' command-buffer arena, where the engine writes
-    // constants. As on the console the GPU reads it where it is: the arena is imported as Vulkan memory
-    // (VK_EXT_external_memory_host, coherent) and a draw's constant buffers are uniform-buffer ranges of
-    // it. The engine writes them until the list runs; its chunks are reused only once the GPU is done.
-    uint64_t cmem_base = 0, cmem_size = 0;
-    VkBuffer cmem_buf = VK_NULL_HANDLE;
-    VkDeviceMemory cmem_mem = VK_NULL_HANDLE;
+    nb::ConstantMemory constant_memory;  // (its chunks are reused only once the GPU is done with them)
     uint64_t cmem_misaligned = 0;  // constant buffers bound off the uniform-buffer alignment (draws skipped)
     // The uniform-buffer alignment constants are allocated and bound with: the GPU's, or a larger power of
     // two from D1_NG_CB_ALIGN (to check, on a GPU with a small one, that the game binds only what it
@@ -254,7 +249,7 @@ struct Renderer {
     }
     uint64_t cmem_outside = 0;  // constant buffers bound outside it (draws skipped)
     std::atomic<uint64_t> records_floor{0};  // min_live_submit() when last computed
-    uint64_t constant_memory(void* base, uint64_t size);
+    uint8_t* open_constant_memory(uint64_t size);
     void publish_records_floor();
     uint64_t ring_head = 0;                 // absolute position of the next ring allocation
     std::vector<Sub> subs;

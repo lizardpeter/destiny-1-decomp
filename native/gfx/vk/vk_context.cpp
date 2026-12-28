@@ -124,10 +124,13 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     ctx.gpu = pick;
 
     VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+    VkPhysicalDeviceFloatControlsProperties floats{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
+    subgroup.pNext = &floats;
     VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &subgroup};
     vkGetPhysicalDeviceProperties2(pick, &props);
     ctx.props = props.properties;
     ctx.api_version = props.properties.apiVersion;
+    ctx.special_floats = floats.shaderSignedZeroInfNanPreserveFloat32;
     std::snprintf(ctx.name, sizeof ctx.name, "%s", props.properties.deviceName);
     vkGetPhysicalDeviceMemoryProperties(pick, &ctx.memory);
     if (props.properties.apiVersion < VK_API_VERSION_1_4) return fail("%s supports only Vulkan %u.%u", ctx.name,
@@ -159,7 +162,6 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     else if (!f12.descriptorBindingSampledImageUpdateAfterBind) missing = "descriptorBindingSampledImageUpdateAfterBind";
     else if (!f12.descriptorBindingUpdateUnusedWhilePending) missing = "descriptorBindingUpdateUnusedWhilePending";
     else if (!f14.maintenance5) missing = "maintenance5";
-    else if (!f14.pushDescriptor) missing = "pushDescriptor";                       // constant buffers, per draw
     else if (!f14.dynamicRenderingLocalRead) missing = "dynamicRenderingLocalRead";  // attachments read in place (Vulkan 1.4 requires it)
     else if (!f.features.shaderImageGatherExtended) missing = "shaderImageGatherExtended";
     else if (!f.features.shaderSampledImageArrayDynamicIndexing) missing = "shaderSampledImageArrayDynamicIndexing";
@@ -176,7 +178,6 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     // enable exactly what we use
     VkPhysicalDeviceVulkan14Features e14{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES};
     e14.maintenance5 = VK_TRUE;
-    e14.pushDescriptor = VK_TRUE;
     e14.maintenance6 = f14.maintenance6;
     e14.hostImageCopy = f14.hostImageCopy;
     e14.dynamicRenderingLocalRead = f14.dynamicRenderingLocalRead;
@@ -308,15 +309,6 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     }
 
     if (has_extension(exts, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) dev_exts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME), ctx.memory_budget = true;
-    // The game's constant memory is read by the GPU in place (imported host memory).
-    if (has_extension(exts, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)) {
-        dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
-        VkPhysicalDeviceExternalMemoryHostPropertiesEXT hp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
-        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &hp};
-        vkGetPhysicalDeviceProperties2(pick, &p2);
-        ctx.host_import_alignment = hp.minImportedHostPointerAlignment;
-        ctx.host_memory_import = true;
-    }
 
     // Pipelines are built in parts: each shader stage is compiled once into a library and the parts are
     // linked per state (fast), with the optimised pipeline built in the background.
@@ -358,7 +350,7 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     dci.ppEnabledExtensionNames = dev_exts.data();
     if (vkCreateDevice(pick, &dci, nullptr, &ctx.device) != VK_SUCCESS) return fail("vkCreateDevice failed on %s", ctx.name);
     // core names first, then the extension names they were promoted from (older loaders and
-    // layers, e.g. Wine's, only know vkCmdPushDescriptorSetKHR)
+    // layers, e.g. Wine's, only know those)
     auto device_fn = [&](const char* name) {
         PFN_vkVoidFunction f = vkGetDeviceProcAddr(ctx.device, name);
         for (const char* suffix : {"KHR", "EXT"}) {
@@ -381,7 +373,6 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     D1_VK_OPTIONAL_DEVICE_FUNCS(D1_VK_LOAD_OPT)
 #undef D1_VK_LOAD_OPT
     if (!vkCmdBeginConditionalRenderingEXT || !vkCmdEndConditionalRenderingEXT) ctx.conditional_rendering = false;
-    if (!vkGetMemoryHostPointerPropertiesEXT) ctx.host_memory_import = false;
     if (!vkAcquireFullScreenExclusiveModeEXT || !vkReleaseFullScreenExclusiveModeEXT) ctx.exclusive_fullscreen = false;
     if (!vkSetLatencySleepModeNV || !vkLatencySleepNV || !vkSetLatencyMarkerNV) ctx.reflex = false;
     if (!vkAntiLagUpdateAMD) ctx.anti_lag = false;

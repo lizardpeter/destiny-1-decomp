@@ -64,10 +64,12 @@ R uint32_t r7e2c90(uint32_t stage) { note("hardware %u;", stage); return stage *
 R void* r7df630(void* device, uint32_t stage, uint32_t slot, uint32_t bytes) { note("allocate %p %u %u %u;", device, stage, slot, bytes); return g_constants; }
 R void r82be10(void* context, uint32_t stage, const void* program) { note("resources %p %u %p %08x;", context, stage, program, sum(g_constants, sizeof g_constants)); }
 // The expression machine: a program that gives what of the camera's blocks the engine's own programs do.
-bool g_machine;
+bool g_machine, g_apart;
 R void r829300(RenderContext* c, const TagArray* code, float* out, const uint8_t* samplers) {
     if (!g_machine) {
-        note("run %p %p %d %p %08x;", (void*)c, (const void*)code, out ? int((uint8_t*)out - (uint8_t*)g_constants) : -1, (const void*)samplers, sum(g_constants, sizeof g_constants));
+        // (the enhanced one works them out apart: the GPU's memory is only written, P0225)
+        const auto* const p = reinterpret_cast<const StageProgram*>(reinterpret_cast<const uint8_t*>(code) - offsetof(StageProgram, code));
+        note("run %p %p %d %p %08x;", (void*)c, (const void*)code, !out ? -1 : (out == g_constants[0]) != g_apart, (const void*)samplers, out ? sum(out, size_t(p->constants.count) * 16) : 0);
         if (out) out[0] += 1;
         return;
     }
@@ -205,7 +207,10 @@ uint64_t probe_stages(uint64_t original, uint64_t seed, uint64_t cases) {
         };
         const std::string a = run(reinterpret_cast<R bool (*)(RenderContext*, uint32_t, const StageProgram*)>(original)), b = run(stage_bind);
         if (a != b) return fail(c, "stage_bind: %.180s / %.180s", a.c_str(), b.c_str());
-        if (run(stage_bind_enhanced) != a) return fail(c, "stage_bind, enhanced, with no camera");
+        g_apart = true;
+        const std::string e = run(stage_bind_enhanced);
+        g_apart = false;
+        if (e != a) return fail(c, "stage_bind, enhanced, with no camera");
     }
     return 0;
 }

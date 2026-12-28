@@ -69,9 +69,16 @@ std::vector<uint32_t> loaded(bool integer) {
     return c;
 }
 Result converted(const std::vector<uint32_t>& code) { return recompile(shader_desc(program(code), false, {}, true, nullptr)); }
+// Whether a module asks for exact infinities, NaN and signed zeros in 32-bit floats (B0371).
+bool keeps_special_floats(const std::vector<uint32_t>& m) {
+    for (size_t i = 5; i < m.size() && m[i] >> 16; i += m[i] >> 16)
+        if (m[i] == (4u << 16 | 16u /*OpExecutionMode*/) && m[i + 2] == 4461 && m[i + 3] == 32) return true;
+    return false;
+}
 }  // namespace
 
 int main() {
+    CHECK(keeps_special_floats(converted(sampled(false, false)).spirv));
     CHECK(TexDim(converted(sampled(false, false)).tex_shapes[0]) == TexDim::Tex2D);
     CHECK(TexDim(converted(sampled(true, false)).tex_shapes[0]) == TexDim::Tex3D);  // a value made for the read alone
     CHECK(TexDim(converted(sampled(true, true)).tex_shapes[0]) == TexDim::Tex2D);   // a value with another use

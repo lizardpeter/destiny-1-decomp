@@ -15,7 +15,6 @@ toward) while that happens.
   uses its features directly:
   - dynamic rendering and dynamic rendering local read;
   - synchronization2;
-  - push descriptors (core in 1.4; only the camera's late update uses them, draws do not: B0368);
   - maintenance5/6;
   - host image copy where the device exposes it.
 

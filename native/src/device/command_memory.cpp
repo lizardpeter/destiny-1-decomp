@@ -1,4 +1,4 @@
-// The memory the engine's contexts write constants into (read by the GPU where it is), and its command-buffer manager.
+// The memory the engine's contexts write constants into (the graphics driver's, read by the GPU where it is), and its command-buffer manager.
 #include "device.h"
 
 namespace d1 {
@@ -149,17 +149,10 @@ D1_SYSV void h_cbm_destroy(uint64_t cbm){
 }
 
 bool arena_init() {
-    for (uint64_t at : {0xF80000000ull, 0xF00000000ull, 0xE80000000ull, 0xE00000000ull, 0xD00000000ull}) {
-        void* p = os::alloc(at, kArenaReserve, os::kRead | os::kWrite, true);
-        if (p == reinterpret_cast<void*>(at)) { g_arena = static_cast<uint8_t*>(p); break; }
-        if (p) os::release(p, kArenaReserve);
-    }
-    if (!g_arena) { log("nd: no command-buffer arena below 1 TiB"); return false; }
-    g_arena_size = ng::constant_memory(g_arena, kArenaReserve) / kArenaChunk * kArenaChunk;
-    if (!g_arena_size) { log("nd: the GPU cannot read the command-buffer arena"); return false; }
-    register_native_host_region(uint64_t(g_arena), g_arena_size);
-    for (uint32_t i = uint32_t(g_arena_size / kArenaChunk); i-- > 0;) g_arena_free.push_back(i);
-    log("nd: command-buffer arena at %p (%llu MiB, GPU-visible)", (void*)g_arena, (unsigned long long)(g_arena_size >> 20));
+    g_arena = ng::constant_memory(kArenaSize);
+    if (!g_arena) return false;
+    register_native_host_region(uint64_t(g_arena), kArenaSize);
+    for (uint32_t i = uint32_t(kArenaSize / kArenaChunk); i-- > 0;) g_arena_free.push_back(i);
     return true;
 }
 
@@ -167,7 +160,7 @@ static uint8_t* arena_chunk() {
     std::lock_guard lk(g_arena_m);
     if (g_arena_free.empty()) {
         static bool once = false;
-        if (!once) once = true, log("nd: the command-buffer arena is exhausted (%llu MiB)", (unsigned long long)(g_arena_size >> 20));
+        if (!once) once = true, log("nd: the command-buffer arena is exhausted (%llu MiB)", (unsigned long long)(kArenaSize >> 20));
         return nullptr;
     }
     const uint32_t i = g_arena_free.back();

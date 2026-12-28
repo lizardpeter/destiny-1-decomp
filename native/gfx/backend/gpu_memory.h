@@ -25,10 +25,6 @@ public:
     // ones tried first (type: the one taken). next: a pNext chain (dedicated allocation info).
     VkDeviceMemory allocate(VkMemoryRequirements req, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred,
                             const void* next = nullptr, uint32_t* type = nullptr);
-    // The type to import the process's own memory as (of bits: what the driver takes for the pointer), or UINT32_MAX:
-    // host-coherent, and host-cached where one is offered. The CPU caches those pages; an integrated GPU told that they
-    // are not cached may read them past the CPU's cache, and get what was there before the last writes. Logs the choice.
-    uint32_t import_type(uint32_t bits) const;
     // Device-local memory for an image (not thread-safe: the caller's lock).
     Alloc image_memory(VkMemoryRequirements req, VkImage image, bool requires_dedicated, bool prefers_dedicated);
     void free(Alloc& a);

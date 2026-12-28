@@ -131,6 +131,10 @@ a legacy multiply (0 * infinity = 0) is a plain one where an operand cannot be i
 `v_rsq_clamp` wrote in the block); `v_cvt_i32_f32` is the GPU's own. Instructions times pixels of one Cosmodrome frame,
 compiled by Mesa's drivers: 27% fewer on Intel Arc, 24% on Radeon.
 
+Infinities, NaN and signed zeros mean what they do on the console: every program asks for it (`SignedZeroInfNanPreserve`;
+`-Gis` where DXC compiles the DX12 ones). Without that a driver may assume there are none, and drop the very tests
+below for them (B0371). The log says if a driver has no such mode.
+
 What the check found, all fixed:
 
 - **Constants at literal offsets were read from garbage.** `s_buffer_load` / `s_load` with an offset
@@ -191,7 +195,8 @@ own device, so the check is not for a session one means to play.
 
 Of about 3,500 programs checked there before that, eight differed: two only in the last bits, one on a NaN,
 one vertex program wholly (package 370, entry 508) and four pixel programs that discard pixels the original
-draws (their hashes and first differences are in the log of that day; causes not found yet).
+draws (their hashes and first differences are in the log of that day). Not explained: since B0371 programs ask for exact
+infinities and NaN (one of the eight had 0 where a NaN belongs); the check has not run there since.
 
 Measured in the game on lavapipe (character screen, one set of inputs per program): every one of the
 26,765 programs in the packages read, 25,497 checked, all match (vertex 7,554, pixel 17,943), 1,268

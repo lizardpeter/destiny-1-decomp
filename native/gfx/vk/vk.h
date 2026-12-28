@@ -43,7 +43,7 @@ typedef VkResult(VKAPI_PTR* PFN_vkReleaseFullScreenExclusiveModeEXT)(VkDevice, V
     X(vkCmdBindVertexBuffers) X(vkCmdBindIndexBuffer) X(vkCmdDraw) \
     X(vkCmdDrawIndexed) X(vkCmdDrawIndexedIndirect) X(vkCmdExecuteCommands) X(vkCmdDispatch) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdCopyBuffer) \
     X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdClearColorImage) \
-    X(vkCmdClearDepthStencilImage) X(vkCmdSetStencilReference) X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthBiasEnable) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdPushConstants) X(vkCmdPushDescriptorSet) X(vkCmdClearAttachments) \
+    X(vkCmdClearDepthStencilImage) X(vkCmdSetStencilReference) X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthBiasEnable) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdPushConstants) X(vkCmdClearAttachments) \
     X(vkCmdSetDepthBias) X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkResetDescriptorPool) \
     X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCmdBindDescriptorSets) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdCopyImage) X(vkCmdBindVertexBuffers2) \
     X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkGetSwapchainImagesKHR) X(vkAcquireNextImageKHR) \
@@ -51,11 +51,11 @@ typedef VkResult(VKAPI_PTR* PFN_vkReleaseFullScreenExclusiveModeEXT)(VkDevice, V
     X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdResetQueryPool) \
     X(vkGetQueryPoolResults) X(vkCmdCopyQueryPoolResults) X(vkCmdFillBuffer) X(vkCmdWriteTimestamp2)
 
-// optional (VK_EXT_conditional_rendering: GCN draw predication; VK_EXT_external_memory_host: the GPU reads
-// the game's constant memory in place; VK_EXT_full_screen_exclusive: Windows' exclusive fullscreen;
+// optional (VK_EXT_conditional_rendering: GCN draw predication;
+// VK_EXT_full_screen_exclusive: Windows' exclusive fullscreen;
 // VK_NV_low_latency2: NVIDIA Reflex; VK_AMD_anti_lag: AMD Radeon Anti-Lag 2)
 #define D1_VK_OPTIONAL_DEVICE_FUNCS(X) X(vkCmdBeginConditionalRenderingEXT) X(vkCmdEndConditionalRenderingEXT) \
-    X(vkGetMemoryHostPointerPropertiesEXT) X(vkAcquireFullScreenExclusiveModeEXT) X(vkReleaseFullScreenExclusiveModeEXT) \
+    X(vkAcquireFullScreenExclusiveModeEXT) X(vkReleaseFullScreenExclusiveModeEXT) \
     X(vkSetLatencySleepModeNV) X(vkLatencySleepNV) X(vkSetLatencyMarkerNV) X(vkAntiLagUpdateAMD)
 
 // The functions belong to one instance and one device: whoever opens another beside the game's (the shader check,
@@ -86,14 +86,13 @@ struct Context {
     float max_anisotropy = 0;         // samplerAnisotropy's maxSamplerAnisotropy; 0 without the feature
     bool conditional_rendering = false;  // VK_EXT_conditional_rendering
     bool memory_budget = false;          // VK_EXT_memory_budget
-    bool host_memory_import = false;     // VK_EXT_external_memory_host
     bool exclusive_fullscreen = false;   // VK_EXT_full_screen_exclusive (Windows)
     bool reflex = false;                 // VK_NV_low_latency2 with VK_KHR_present_id
     bool anti_lag = false;               // VK_AMD_anti_lag
     uint64_t robust_uniform_alignment = 0;  // VK_EXT_robustness2: the size reads past a uniform range return 0 beyond
-    uint64_t host_import_alignment = 0;  // minImportedHostPointerAlignment
     std::string pipeline_caps;  // what this GPU offers for building pipelines (logged; decides the shader-compile design)
     bool multi_draw_indirect = false;
+    bool special_floats = false;         // shaders may ask for exact infinities, NaN and signed zeros (shaderSignedZeroInfNanPreserveFloat32)
     bool depth_bounds = false;           // the depth bounds test
     bool unified_layouts = false;        // VK_KHR_unified_image_layouts
     bool occlusion_precise = false;      // exact sample counts from occlusion queries

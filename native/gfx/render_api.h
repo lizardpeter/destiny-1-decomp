@@ -111,13 +111,10 @@ struct Options {
 
 bool init(const Options& opt);
 bool active();
-// The game's constant memory: the command-buffer arena its device contexts allocate constants from, in
-// kConstChunk chunks. On the console the GPU reads it where the engine writes it; here shaders read a copy
-// of the same size in GPU memory (device-local, written by the CPU), at the same offsets: the ranges each
-// recording's draws bind are copied there when it is submitted, after the engine's last write. Returns the
-// bytes covered from base (at most size; limited by the GPU's storage-buffer range), 0 on failure.
+// The game's constant memory: what its device contexts allocate constants from, in kConstChunk chunks. The CPU writes it
+// and draws read it where it is; it is the graphics driver's memory, at an address of its choice (null: none, logged).
 constexpr uint64_t kConstChunk = 256 << 10;
-uint64_t constant_memory(void* base, uint64_t size);
+uint8_t* constant_memory(uint64_t size);
 // Recording serials: memory a list used, dropped at record_serial(), may be reused once
 // records_done(that serial) — every recording made up to then has completed on the GPU.
 uint64_t record_serial();

@@ -19,10 +19,7 @@ struct Row {
     uvec4 to;   // x: its place in the constant memory, in vec4
 };
 layout(std430, set = 0, binding = 3) readonly buffer Rows { Row rows[]; };
-// The constant memory in two halves: a storage buffer need not be able to hold more than 128 MiB.
-layout(std430, set = 0, binding = 4) buffer Low { vec4 low_half[]; };
-layout(std430, set = 0, binding = 5) buffer High { vec4 high_half[]; };
-const uint kHalf = 8388608u;  // vec4 in 128 MiB
+layout(std430, set = 0, binding = 4) buffer Constants { vec4 constants[]; };
 
 void main() {
     const uint i = gl_GlobalInvocationID.x;
@@ -38,6 +35,5 @@ void main() {
     if (t == vec2(0.0)) return;  // (what is there is right to the bit)
     const Row r = rows[first + i];
     precise vec4 v = r.c[0] + t.x * r.c[1] + t.y * r.c[2] + t.x * t.x * r.c[3] + t.y * t.y * r.c[4] + t.x * t.y * r.c[5];
-    if (r.to.x < kHalf) low_half[r.to.x] = v;
-    else high_half[r.to.x - kHalf] = v;
+    constants[r.to.x] = v;
 }

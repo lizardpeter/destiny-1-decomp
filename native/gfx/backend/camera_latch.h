@@ -41,12 +41,12 @@ private:
     struct Range { uint32_t slot, first, count; };
     void dispatch(VkCommandBuffer cmd, uint32_t slot, uint32_t first, uint32_t count) const;
 
-    const vk::Context* ctx_ = nullptr;
     std::atomic<bool> ready_{false};
-    VkBuffer shared_ = VK_NULL_HANDLE, turns_ = VK_NULL_HANDLE, constants_ = VK_NULL_HANDLE;
+    VkBuffer shared_ = VK_NULL_HANDLE, turns_ = VK_NULL_HANDLE;
     uint64_t base_ = 0, size_ = 0, frames_at_ = 0, rows_at_ = 0;
     uint8_t* mapped_ = nullptr;  // shared_: the totals, the frames, the rows
     VkDescriptorSetLayout set_ = VK_NULL_HANDLE;
+    VkDescriptorSet sets_[kSlots]{};
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     std::atomic<int64_t> mouse_{0};
