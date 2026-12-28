@@ -205,7 +205,7 @@ bool desc_from_object(const std::vector<uint8_t>& obj, bool vs, ShaderDesc& d) {
     const uint32_t nslots = u32(g) >> 24;
     if (obj.size() < g + 8 + regs + 4 + 4 * nslots) return false;
     d.user_sgprs = (u32(g + 8 + 12) >> 1) & 0x1F;
-    if (!vs) d.ps_input_addr = u32(g + 8 + 0x1C);
+    if (!vs) d.ps_input_addr = u32(g + 8 + 0x1C), d.col_format = u32(g + 8 + 0x14);
     for (uint32_t k = 0; k < nslots; ++k) {
         const uint8_t* b = obj.data() + g + 8 + regs + 4 + 4 * k;
         d.slots.push_back({b[0], b[1], b[2], b[3]});
@@ -357,7 +357,7 @@ int main(int argc, char** argv) {
             const uint32_t common = u32(g), nslots = common >> 24;
             const size_t regs = vs ? 0x1C : 0x30;
             d.user_sgprs = (u32(g + 8 + 12) >> 1) & 0x1F;
-            if (!vs) d.ps_input_addr = u32(g + 8 + 0x1C);
+            if (!vs) d.ps_input_addr = u32(g + 8 + 0x1C), d.col_format = u32(g + 8 + 0x14);
             for (uint32_t k = 0; k < nslots; ++k) {
                 const uint8_t* b = obj.data() + g + 8 + regs + 4 + 4 * k;
                 d.slots.push_back({b[0], b[1], b[2], b[3]});

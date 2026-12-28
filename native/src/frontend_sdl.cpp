@@ -221,7 +221,7 @@ constexpr Action kActions[] = {
     {"weapon_1", "1", Kind::weapon, 0, 0},
     {"weapon_2", "2", Kind::weapon, 1, 0},
     {"weapon_3", "3", Kind::weapon, 2, 0},
-    {"swap_weapon", "`", Kind::tap, kSlotTriangle, 0},
+    {"swap_weapon", "`", Kind::hold, kSlotTriangle, 0},  // (held, it is what prompts ask for: the Ghost's "Go to orbit")
     {"next_weapon", "WheelUp", Kind::weapon_step, 0, +1},
     {"prev_weapon", "WheelDown", Kind::weapon_step, 0, -1},
     {"push_to_talk", "V", Kind::talk, 0, 0},

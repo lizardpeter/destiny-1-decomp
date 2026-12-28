@@ -77,7 +77,30 @@ bool keeps_special_floats(const std::vector<uint32_t>& m) {
 }
 }  // namespace
 
+// Whether the module asks GLSL.std.450 for instruction `want`.
+bool asks(const std::vector<uint32_t>& spirv, uint32_t want) {
+    for (size_t i = 5; i < spirv.size() && spirv[i] >> 16; i += spirv[i] >> 16)
+        if ((spirv[i] & 0xFFFF) == 12 && spirv[i + 4] == want) return true;  // OpExtInst
+    return false;
+}
+// 0.5 for two channels, packed as 16-bit fractions (v_cvt_pknorm_u16_f32) and exported compressed (B0376)
+std::vector<uint32_t> packed_export() {
+    return {vop1(kMovB32, 4, 240), vop2(0x2E, 5, V + 4, 4), 0x3Eu << 26 | 0xF | 1u << 10 | 1u << 11 | 1u << 12, 5u | 5u << 8,
+            0x17Fu << 23 | 1u << 16};
+}
+
 int main() {
+    {   // a colour export is unpacked as the shader's header says it is packed
+        const std::vector<uint32_t> code = packed_export();
+        GnmShader half = program(code), fractions = half;
+        fractions.col_format = 0x5;
+        const auto made = [](const GnmShader& g) { return d1::gcn::recompile(shader_desc(g, false, {}, true, nullptr)); };
+        const Result a = made(half), b = made(fractions);
+        CHECK(a.problems.empty() && b.problems.empty());
+        CHECK(asks(a.spirv, 62) && !asks(a.spirv, 61));  // UnpackHalf2x16
+        CHECK(asks(b.spirv, 61) && !asks(b.spirv, 62));  // UnpackUnorm2x16
+        CHECK(shader_content(half) != shader_content(fractions));
+    }
     CHECK(keeps_special_floats(converted(sampled(false, false)).spirv));
     CHECK(TexDim(converted(sampled(false, false)).tex_shapes[0]) == TexDim::Tex2D);
     CHECK(TexDim(converted(sampled(true, false)).tex_shapes[0]) == TexDim::Tex3D);  // a value made for the read alone

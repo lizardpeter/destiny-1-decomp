@@ -44,6 +44,7 @@ struct Env {
     std::function<float(uint32_t lane, uint32_t attr, uint32_t chan)> attribute, flat;
     float frag_coord[64][4] = {};
     bool front_facing = true;
+    uint32_t col_format = 0x44444444;  // pixel: SPI_SHADER_COL_FORMAT (how compressed colour exports are packed)
     // Transcendental results (v_exp, v_log, v_rcp, v_rsq, v_sqrt, v_sin, v_cos) moved, in this direction (+1 / -1),
     // by the error the Vulkan spec allows a driver: the hardware's are approximations, and so are a driver's.
     // An output that changes when they move depends on their precision, not on the program's structure
@@ -61,7 +62,7 @@ struct Env {
 struct Output {
     float mrt[8][64][4] = {};
     uint8_t mrt_written = 0;
-    bool mrt_compressed[8] = {};  // exported as half floats (compare at half precision)
+    bool mrt_compressed[8] = {};  // exported in 16 bits a value (compare at half precision)
     float depth[64] = {};
     uint64_t alive = 0;           // lanes in EXEC at the last (done) export: the pixels written
     std::vector<std::string> problems;

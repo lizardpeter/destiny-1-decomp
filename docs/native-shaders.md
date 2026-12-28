@@ -65,6 +65,10 @@ What this means for the recompiler, and what it does:
   +-65504; the recompiler clamps values (infinities too) to that and then packs to nearest, at most one half ulp
   from the hardware in range. An export of what it packed takes the clamped values themselves: the target rounds. (Building the rounded-toward-zero half from the float's bits was exact,
   and cost about 50 integer operations per export: not worth a difference no output can show.)
+- **What a packed export holds** is not in the export instruction: its compressed bit says only that two channels share a
+  register. The packing is the shader's own export format (`SPI_SHADER_COL_FORMAT`, 4 bits a target, at `+0x14` of the pixel
+  shader's register block): 4 half floats, 5 unsigned and 6 signed 16-bit fixed point. The recompiler and the checker take it
+  from there (`ShaderDesc::col_format`; B0376: all were read as half floats, and 0.5 as `0x8000` came out as -0).
   Declaring the denormal mode in the shader (`DenormFlushToZero`) is still to do, where a device
   offers it; lavapipe does not.
 

@@ -33,7 +33,7 @@ GnmShader parse_shader(const uint8_t* obj, bool vs) {
     s.code_size = common & 0x7FFFFF;
     s.code = reinterpret_cast<const uint8_t*>((uint64_t(rd32(g + 8)) << 8) | (uint64_t(rd32(g + 12)) << 40));
     s.user_sgprs = (rd32(g + 8 + 12) >> 1) & 0x1F;
-    if (!vs) s.ps_input_addr = rd32(g + 8 + 0x1C);
+    if (!vs) s.ps_input_addr = rd32(g + 8 + 0x1C), s.col_format = rd32(g + 8 + 0x14);
     const uint8_t* counts = g + 8 + regs;
     const uint8_t* p = counts + 4;
     for (uint32_t k = 0; k < nslots; ++k, p += 4) s.slots.push_back({p[0], p[1], p[2], p[3]});

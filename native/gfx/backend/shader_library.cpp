@@ -24,7 +24,7 @@ gcn::ShaderDesc shader_desc(const GnmShader& g, bool vs, const ShaderVariant& v,
     gcn::ShaderDesc d;
     d.stage = vs ? gcn::Stage::Vertex : gcn::Stage::Pixel;
     d.code = g.code, d.code_size = g.code_size, d.slots = g.slots, d.user_sgprs = g.user_sgprs;
-    d.ps_input_addr = g.ps_input_addr, d.fetch = g.fetch, d.fetch_size = g.fetch_size;
+    d.ps_input_addr = g.ps_input_addr, d.col_format = g.col_format, d.fetch = g.fetch, d.fetch_size = g.fetch_size;
     for (size_t i = 0; i < 16; ++i) d.tex_dims[i] = v.dims[i], d.tex_kind[i] = v.kinds[i];
     d.uint_inputs = v.uint_in, d.sint_inputs = v.sint_in, d.scaled_inputs = v.scaled_in;
     if (fixed && vs) {

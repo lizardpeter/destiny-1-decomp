@@ -156,6 +156,32 @@ pub(crate) fn past_the_prologue(account_flags: &mut std::collections::BTreeMap<i
     }
 }
 
+/// The reveal of the Traveler, the cinematic after A Guardian Rises that ends in the Tower.
+const REVEAL: u32 = 1856964953;
+/// Hangar Stakes, The Taken King's cinematic in the Tower, and Cayde's Stash, the mission after it.
+const HANGAR_STAKES: u32 = 252347595;
+const CAYDES_STASH: u32 = 579700969;
+
+/// Whether an imported character lacks what Bungie.net does not report: it is past the prologue without having finished
+/// it. (One that plays the prologue here gets its completion flag with the rest, `complete_activity`.)
+pub(crate) fn lacks_unreported(ch: &crate::account::Character) -> bool {
+    let done = |hash| crate::bungie::completion_flag(hash).is_some_and(|f| ch.flags.get(&(f as i32)) == Some(&2));
+    ch.flags.get(&crate::invest::NEW_CHARACTER_FLAG) == Some(&1) && !done(PROLOGUE) && !done(REVEAL)
+}
+
+/// The completions Bungie.net leaves out of an imported character past the prologue, set because of what it has done
+/// since: the prologue and the reveal of the Traveler, without which the Director locks the Tower, and Hangar Stakes for
+/// one that finished Cayde's Stash, without which it hides the Tower (B0377).
+pub(crate) fn finish_unreported(ch: &mut crate::account::Character) {
+    let flag = |hash| crate::bungie::completion_flag(hash).map(|f| f as i32);
+    let stash = flag(CAYDES_STASH).is_some_and(|f| ch.flags.get(&f) == Some(&2));
+    for hash in [PROLOGUE, REVEAL].into_iter().chain(stash.then_some(HANGAR_STAKES)) {
+        if let Some(f) = flag(hash) {
+            ch.flags.insert(f, 2);
+        }
+    }
+}
+
 /// Mark activity `activity` (its row) completed for the active character: its completion flag
 /// (Bungie's manifest, by hash in the client's flag storage; always a character flag) true, which
 /// is what the Director's nodes test (docs/investment.md, "The Director's nodes"); the prologue
@@ -418,6 +444,35 @@ mod tests {
             assert!(take_profile_dirty());
         }).unwrap();
         assert_eq!(as_player("Bob", || current_activity(7)).unwrap(), Some((93, false)));
+    }
+
+    /// The Tower's node in the Director (6796a864, D1_TRACE_DIRECTOR): from the last entry back, the first that holds:
+    /// {2:} {4: 3137} {4: 131} {0: 3532} {0: 3554} {0: 3828 and not 3819}. 4 is open, 2 locked, 0 hidden.
+    fn towers_state(ch: &crate::account::Character) -> i32 {
+        let on = |f: i32| ch.flags.get(&f) == Some(&2);
+        if on(3828) && !on(3819) || on(3554) || on(3532) { 0 } else if on(131) || on(3137) { 4 } else { 2 }
+    }
+
+    #[test]
+    fn an_imported_character_can_go_to_the_tower() {
+        let mut ch = new_character(0);
+        ch.flags.clear();
+        ch.flags.insert(crate::invest::NEW_CHARACTER_FLAG, 1);
+        assert!(lacks_unreported(&ch));
+        assert_eq!(towers_state(&ch), 2);
+        ch.flags.insert(3828, 2); // Cayde's Stash
+        assert_eq!(towers_state(&ch), 0);
+        finish_unreported(&mut ch);
+        assert_eq!(towers_state(&ch), 4);
+        assert!(!lacks_unreported(&ch));
+        // one that plays the prologue here still has the reveal ahead of it
+        let mut ch = new_character(0);
+        ch.flags.insert(crate::invest::NEW_CHARACTER_FLAG, 2);
+        assert!(!lacks_unreported(&ch));
+        ch.flags.insert(crate::bungie::completion_flag(PROLOGUE).unwrap() as i32, 2);
+        ch.flags.insert(crate::invest::NEW_CHARACTER_FLAG, 1);
+        assert!(!lacks_unreported(&ch));
+        assert_eq!(towers_state(&ch), 2);
     }
 
     #[test]

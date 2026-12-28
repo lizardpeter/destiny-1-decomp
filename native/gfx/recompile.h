@@ -58,6 +58,10 @@ enum : uint8_t {
 
 enum class TexDim : uint8_t { Tex2D, Tex2DArray, Tex3D, Cube };
 
+// How a compressed export's two registers hold its four values (a nibble of SPI_SHADER_COL_FORMAT).
+enum : uint32_t { kExportFp16 = 4, kExportUnorm16 = 5, kExportSnorm16 = 6 };
+constexpr uint32_t kColFormatHalf = 0x44444444;
+
 struct ShaderDesc {
     Stage stage = Stage::Pixel;
     uint64_t id = 0;  // the engine's shader object (diagnostics: D1_NG_PROBE)
@@ -66,6 +70,7 @@ struct ShaderDesc {
     std::vector<UsageSlot> slots;
     uint32_t user_sgprs = 0;
     uint32_t ps_input_addr = 0;     // pixel: SPI_PS_INPUT_ADDR (VGPR layout of the inputs)
+    uint32_t col_format = kColFormatHalf;  // pixel: SPI_SHADER_COL_FORMAT, how each colour export is packed (4 bits each)
     const uint8_t* fetch = nullptr;  // vertex: fetch shader
     uint32_t fetch_size = 0;
     TexDim tex_dims[16] = {};        // per texture API slot (from the bound T#s)

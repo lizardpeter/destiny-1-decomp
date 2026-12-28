@@ -66,7 +66,7 @@ bool desc_of(const std::vector<uint8_t>& obj, bool vs, ShaderDesc& d) {
     const uint32_t nslots = u32(g) >> 24;
     if (obj.size() < g + 8 + regs + 4 + 4 * nslots) return false;
     d.user_sgprs = (u32(g + 8 + 12) >> 1) & 0x1F;
-    if (!vs) d.ps_input_addr = u32(g + 8 + 0x1C);
+    if (!vs) d.ps_input_addr = u32(g + 8 + 0x1C), d.col_format = u32(g + 8 + 0x14);
     for (uint32_t k = 0; k < nslots; ++k) {
         const uint8_t* b = obj.data() + g + 8 + regs + 4 + 4 * k;
         d.slots.push_back({b[0], b[1], b[2], b[3]});
@@ -377,6 +377,7 @@ public:
         // ---- the original: descriptors in simulated memory, as the usage slots place them
         interp::Env env;
         env.front_facing = front;
+        env.col_format = d.col_format;
         for (uint32_t t = 0; t < 16; ++t) env.textures.push_back(in.tex[t]);
         std::vector<uint64_t> cb_addr(16);
         for (uint32_t c = 0; c < 16; ++c) cb_addr[c] = env.mem.add(in.cb[c]);

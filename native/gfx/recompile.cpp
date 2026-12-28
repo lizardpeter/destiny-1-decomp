@@ -1022,7 +1022,14 @@ void Recompiler::emit_exp(const Inst& in) {
     const uint32_t t = in.exp_target;
     auto src_f = [&](int k) { return u2f(ld(vreg(in.exp_src[k]), tu_)); };
     auto vec4 = [&]() {
+        const uint32_t packing = d_.stage == Stage::Pixel && t < 8 ? d_.col_format >> (t * 4) & 15 : uint32_t(kExportFp16);
+        if (in.exp_compr && (packing == kExportUnorm16 || packing == kExportSnorm16)) {  // 16-bit fractions
+            const auto unpack = packing == kExportUnorm16 ? GlslUnpackUnorm2x16 : GlslUnpackSnorm2x16;
+            const Id a = m_.ext(tv2f_, unpack, {ld(vreg(in.exp_src[0]), tu_)}), b = m_.ext(tv2f_, unpack, {ld(vreg(in.exp_src[1]), tu_)});
+            return m_.op_r(OpVectorShuffle, tv4f_, {a, b, 0, 1, 2, 3});
+        }
         if (in.exp_compr) {  // two packed half2 registers
+            if (packing == 7 || packing == 8) problem("a compressed export of format " + std::to_string(packing));
             const size_t index = size_t(&in - prog_.insts.data());
             if (d_.stage == Stage::Pixel && packed_here(in.exp_src[0], index) && packed_here(in.exp_src[1], index)) {
                 const auto &a = halves_[in.exp_src[0]], &b = halves_[in.exp_src[1]];  // (the target has its own rounding)

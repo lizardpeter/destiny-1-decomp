@@ -16,6 +16,7 @@ struct GnmShader {
     uint32_t code_size = 0;
     std::vector<gcn::UsageSlot> slots;
     uint32_t user_sgprs = 0, ps_input_addr = 0;
+    uint32_t col_format = gcn::kColFormatHalf;  // PS: how its colour exports are packed (gcn::ShaderDesc)
     const uint8_t* fetch = nullptr;
     uint32_t fetch_size = 0;
     std::vector<uint16_t> semantics;  // VS: export semantics; PS: input semantics

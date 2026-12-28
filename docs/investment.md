@@ -751,6 +751,12 @@ An activity's completion flag is in Bungie's manifest (`completion_flag`, a flag
 (`{u32 hash, i16 flag index}`, "Unlock flag storage" below) give its index: every one of the 564 is a character
 flag (the character list at `+0x28`), and they are the flags the nodes' expressions test.
 
+**The Tower's node** (`6796a864`) reads `{2:} {4: 3137} {4: 131} {0: 3532} {0: 3554} {0: 3828 and not 3819}`: open once the
+reveal of the Traveler (activity 165) is completed, hidden while Cayde's Stash is (3828) and Hangar Stakes (229) is not.
+Bungie.net does not report the prologue (164), the reveal or Hangar Stakes, so an imported character past the prologue is
+given the first two, and the third with Cayde's Stash (`rewards::finish_unreported`; at import, and for accounts imported
+before, when their characters are read). That these were complete is our reading of what the character has done since (B0377).
+
 ## The wire schema
 
 Investment messages (BAP 10/11) and the server objects pushed to the client are bitstreams written from the

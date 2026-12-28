@@ -479,8 +479,10 @@ public:
             float c[4] = {};
             if (in.exp_compr) {
                 const uint32_t a = w.v[in.exp_src[0]][l], b = w.v[in.exp_src[1]][l];
-                c[0] = half_to_float(uint16_t(a)), c[1] = half_to_float(uint16_t(a >> 16));
-                c[2] = half_to_float(uint16_t(b)), c[3] = half_to_float(uint16_t(b >> 16));
+                const uint32_t packing = !vertex_ && t < 8 ? env_.col_format >> (t * 4) & 15 : 4u;
+                const uint16_t v[4] = {uint16_t(a), uint16_t(a >> 16), uint16_t(b), uint16_t(b >> 16)};
+                for (int k = 0; k < 4; ++k)
+                    c[k] = packing == 5 ? float(v[k]) / 65535.0f : packing == 6 ? std::max(float(int16_t(v[k])) / 32767.0f, -1.0f) : half_to_float(v[k]);
             } else {
                 for (int k = 0; k < 4; ++k) c[k] = (in.exp_en >> k & 1) ? f32(w.v[in.exp_src[k]][l]) : 0.0f;
             }

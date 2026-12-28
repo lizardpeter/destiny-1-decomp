@@ -37,6 +37,7 @@ inline uint64_t shader_content(const GnmShader& g) {
     if (!g.code || !g.code_size) return 0;
     uint64_t h = mix(hash_bytes(g.code, g.code_size), g.fetch && g.fetch_size ? hash_bytes(g.fetch, g.fetch_size) : 0);
     h = mix(h, uint64_t(g.user_sgprs) | (uint64_t(g.ps_input_addr) << 32));
+    h = mix(h, g.col_format);
     for (const auto& u : g.slots)
         h = mix(h, uint64_t(u.type) | uint64_t(u.api_slot) << 8 | uint64_t(u.start_reg) << 16 | uint64_t(u.flags) << 24);
     h = mix(h, g.slots.size());

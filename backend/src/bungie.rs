@@ -374,6 +374,7 @@ pub fn import(dir: &Path) -> Result<(Account, Vec<String>), String> {
         }
         if level > 1 {
             crate::rewards::past_the_prologue(&mut account.flags, &mut ch);
+            crate::rewards::finish_unreported(&mut ch);
         } else {
             ch.flags.insert(crate::invest::NEW_CHARACTER_FLAG, 2);
         }
@@ -545,8 +546,10 @@ pub mod tests {
         // client's flag storage): the Titan's 133 completed activities set 89 flags (tiers of one
         // activity share one), among them The Dark Within's (134), Cult of the Worm's (2981) and
         // Skolas's Revenge's (2983); the Warlock has not finished the Dreadnaught patrol (3374),
-        // and nobody the Iron Temple (5752)
-        let done = |c: &Character| c.flags.iter().filter(|(&f, &v)| v == 2 && ![2502, 2503, 2504, 4998].contains(&f)).count();
+        // and nobody the Iron Temple (5752). Three more each are ours, not reported (B0377): the prologue's (130), the
+        // reveal's (131) and Hangar Stakes' (3819)
+        assert!(a.characters.iter().all(|c| [130, 131, 3819].iter().all(|f| c.flags.get(f) == Some(&2))));
+        let done = |c: &Character| c.flags.iter().filter(|(&f, &v)| v == 2 && ![2502, 2503, 2504, 4998, 130, 131, 3819].contains(&f)).count();
         assert_eq!(a.characters.iter().map(done).collect::<Vec<_>>(), [89, 68, 71]);
         assert!([134, 2981, 2983].iter().all(|f| a.characters[0].flags.get(f) == Some(&2)));
         assert_eq!(a.characters.iter().map(|c| c.flags.get(&3374) == Some(&2)).collect::<Vec<_>>(), [true, false, true]);

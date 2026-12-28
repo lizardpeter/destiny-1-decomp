@@ -701,6 +701,11 @@ pub fn characters() -> Vec<crate::account::Character> {
         });
         return crate::account::characters();
     }
+    // One imported before the import set what Bungie.net does not report has the Tower locked or hidden (B0377).
+    if list.iter().any(crate::rewards::lacks_unreported) {
+        crate::account::with(|a| a.characters.iter_mut().filter(|c| crate::rewards::lacks_unreported(c)).for_each(crate::rewards::finish_unreported));
+        return crate::account::characters();
+    }
     // One made before the backend gave a new character armour wears none, and has no body in the world (B0358).
     if list.iter().any(|c| !crate::gear::wears_armour(&c.items)) {
         let offset = crate::account::id_offset();
