@@ -11,10 +11,11 @@
 //! - The item says how much for bounties and a few lines. Where it says 0, the amounts are **placeholders** (`UNSTATED`).
 //! - Consecutive steps often show the same reward ("reach level 4", "talk to Cayde"): it is paid with the last of them.
 //! - "Armor Upgrade", "Legendary Weapon" and the like are gear for that slot, picked like an engram's (**placeholder**).
-//! What a goal counts is not in the client either; quest_items.tsv has it for the goals the backend can see. Not here: kills by weapon,
-//! ability or enemy, most of the Crucible's, patrols, public events, waiting for a day.
+//! What a goal counts is not in the client either; quest_items.tsv has it for the goals the backend can see. A kill says what did it and
+//! to whom (ah::KillReport). Not here: the Crucible's, patrols, public events, a fireteam's kills together, waiting for a day.
 
 use crate::account::Character;
+use crate::ah::KillReport;
 use crate::trade::Work;
 use std::{collections::{HashMap, HashSet}, sync::OnceLock};
 
@@ -40,6 +41,72 @@ enum Goal {
     Salvage(&'static str),
     Equip { weapon: bool },
     Bounty,
+    Kill(Kills),
+}
+
+/// Which kills count: all of `which` is true of the kill.
+#[derive(Clone, Debug, PartialEq, Default)]
+struct Kills {
+    which: Vec<Which>,
+    /// a death starts it over
+    deathless: bool,
+    /// it counts one each time that many come within so many seconds
+    streak: Option<(usize, i64)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Which {
+    /// a tag of the damage among these
+    How(Vec<u32>),
+    Weapon,
+    Element(i64),
+    /// a tag of the victim among these; a Taken one is no Fallen, Hive, Vex or Cabal any more (as in the client's rules: 1220)
+    Victim(Vec<u32>, bool),
+    In(HashSet<i32>),
+}
+
+impl Which {
+    fn is(&self, kill: &KillReport, activity: i32) -> bool {
+        let of = |have: &[u32], want: &[u32]| have.iter().any(|t| want.contains(t));
+        match self {
+            Which::How(tags) => of(&kill.how, tags),
+            Which::Weapon => !of(&kill.how, tags_of("ability")),
+            Which::Element(e) => kill.element == *e,
+            Which::Victim(tags, race) => of(&kill.victim_tags, tags) && !(*race && of(&kill.victim_tags, tags_of("taken"))),
+            Which::In(rows) => rows.contains(&activity),
+        }
+    }
+}
+
+/// The tags that name a kind of kill (tools/packages/kill_rules.py).
+fn tags_of(kind: &str) -> &'static [u32] {
+    static T: OnceLock<HashMap<&str, Vec<u32>>> = OnceLock::new();
+    T.get_or_init(|| {
+        table(include_str!("../../analysis/ps4-0133/investment/kill_tags.tsv"))
+            .map(|c| (c[0], c[1].split(',').map(|t| u32::from_str_radix(t, 16).expect("a tag")).collect()))
+            .collect()
+    }).get(kind).unwrap_or_else(|| panic!("no kind of kill {kind:?}"))
+}
+
+fn kills(text: &'static str) -> Kills {
+    let mut k = Kills::default();
+    for c in text.split('+') {
+        match c.split_once('=') {
+            Some(("how", kinds)) => k.which.push(Which::How(kinds.split('|').flat_map(|n| tags_of(n)).copied().collect())),
+            // the damage types as a kill report has them: a Fallen's shock pistol 2, a Gunslinger's grenade 3 (seen); Void by the rules
+            Some(("element", e)) => k.which.push(Which::Element(match e { "void" => 1, "arc" => 2, "solar" => 3, _ => panic!("{e:?}") })),
+            Some(("victim", v)) => k.which.push(Which::Victim(tags_of(v).to_vec(), !matches!(v, "major" | "taken"))),
+            Some(("in", rows)) => k.which.push(Which::In(rows.split('/').map(|r| r.parse().expect("an activity")).collect())),
+            Some(("streak", s)) => {
+                let (n, seconds) = s.split_once('/').expect("n/seconds");
+                k.streak = Some((n.parse().expect("a number"), seconds.parse().expect("seconds")));
+            }
+            None if c == "weapon" => k.which.push(Which::Weapon),
+            None if c == "deathless" => k.deathless = true,
+            _ => panic!("a kill that is {c:?}"),
+        }
+    }
+    k
 }
 
 /// Something that happened, as goals count it.
@@ -48,6 +115,9 @@ pub enum Event {
     Dismantled(usize),
     Equipped(usize),
     Bounty,
+    /// in the activity
+    Killed(KillReport, i32),
+    Died,
 }
 
 /// An item with goals: a quest's step, or a bounty.
@@ -76,6 +146,7 @@ fn goal(text: &'static str) -> Goal {
         Some(("level", n)) => Goal::Level(n.parse().expect("a level")),
         Some(("activity", rows)) => Goal::Activity(rows.split('/').map(|r| r.parse().expect("an activity")).collect()),
         Some(("salvage", kind)) => Goal::Salvage(kind),
+        Some(("kill", which)) => Goal::Kill(kills(which)),
         Some(("equip", kind)) => Goal::Equip { weapon: kind == "weapon" },
         None if text == "bounty" => Goal::Bounty,
         None if text == "-" => Goal::Unknown,
@@ -224,12 +295,23 @@ pub fn count(on: &mut Work, event: &Event) {
     for item in &mut on.a.characters[on.k].items {
         let Some(held) = held(index_of(item)) else { continue };
         for (n, goal) in held.goals.iter().enumerate() {
+            if let (Goal::Kill(k), Event::Died) = (goal, event) {
+                // (one that is done stays done)
+                if k.deathless && item.progress.get(n).is_some_and(|p| *p < held.targets[n]) {
+                    item.progress[n] = 0;
+                }
+                streaks().lock().unwrap().remove(&(item.id, n));
+                continue;
+            }
             let row = |i: &usize| &crate::gear::items()[*i];
             let counts = match (goal, event) {
                 (Goal::Activity(rows), Event::Completed(activity)) => rows.contains(activity),
                 (Goal::Salvage(kind), Event::Dismantled(i)) => row(i).tier >= Some(3) && row(i).r#type.as_deref() == Some(*kind),
                 (Goal::Equip { weapon }, Event::Equipped(i)) => row(i).slot.is_some_and(|s| if *weapon { (2..=4).contains(&s) } else { (7..=11).contains(&s) }),
                 (Goal::Bounty, Event::Bounty) => true,
+                (Goal::Kill(k), Event::Killed(kill, activity)) => {
+                    k.which.iter().all(|w| w.is(kill, *activity)) && k.streak.is_none_or(|s| streak(item.id, n, s))
+                }
                 _ => false,
             };
             if counts {
@@ -238,6 +320,37 @@ pub fn count(on: &mut Work, event: &Event) {
             }
         }
     }
+}
+
+/// The times of the last kills towards a goal that wants several in a short time, by item and goal. Not kept: a streak is seconds long.
+type Streaks = std::sync::Mutex<HashMap<(i64, usize), Vec<std::time::Instant>>>;
+
+fn streaks() -> &'static Streaks {
+    static T: OnceLock<Streaks> = OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
+/// One more kill towards a streak: whether that makes it.
+fn streak(item: i64, goal: usize, (n, seconds): (usize, i64)) -> bool {
+    let mut all = streaks().lock().unwrap();
+    let times = all.entry((item, goal)).or_default();
+    times.retain(|t| t.elapsed().as_secs() < seconds as u64);
+    times.push(std::time::Instant::now());
+    let made = times.len() >= n;
+    if made {
+        times.clear();
+    }
+    made
+}
+
+/// The active character killed something, or died.
+pub fn fought(kill: Option<KillReport>) {
+    let counts = |i: &crate::account::Item| held(index_of(i)).is_some_and(|h| h.goals.iter().any(|g| matches!(g, Goal::Kill(_))));
+    let at = crate::account::read(|a| a.active.filter(|id| a.characters.iter().any(|c| c.id == *id && c.items.iter().any(counts))));
+    let Some(id) = at else { return };
+    let activity = crate::rewards::current_activity(id).map_or(-1, |c| c.0);
+    happened(Some(&kill.map_or(Event::Died, |k| Event::Killed(k, activity))));
+    crate::invest::mark_profile_dirty();
 }
 
 /// End every step whose goals are met, and what that brings, until there is none (0026ea60).
@@ -409,6 +522,11 @@ mod tests {
                                 Goal::Salvage(t) => Event::Dismantled(type_of(t)),
                                 Goal::Equip { weapon } => Event::Equipped(slot(if *weapon { 2 } else { 7 })),
                                 Goal::Bounty => Event::Bounty,
+                                Goal::Kill(_) => {
+                                    let item = on.a.characters[k].items.iter_mut().find(|i| index_of(i) == at).unwrap();
+                                    item.progress = held(at).unwrap().targets.clone();
+                                    continue;
+                                }
                                 Goal::Level(_) | Goal::Unknown => continue,
                             });
                         }
@@ -422,6 +540,60 @@ mod tests {
             }
         }).unwrap();
         assert!(finished >= 26, "{finished}");
+    }
+
+    #[test]
+    fn kills_count_by_what_did_it_and_to_whom() {
+        let tag = crate::ah::tag_hash;
+        let kill = |how: &[u32], element, victim: &[&str]| KillReport {
+            by_combatant: false, of_player: false, element, killer: 0, victim: 0, how: how.to_vec(), killer_tags: vec![],
+            victim_tags: victim.iter().map(|v| tag(v)).collect(),
+        };
+        let counts = |goal: &'static str, k: &KillReport| kills(goal).which.iter().all(|w| w.is(k, 93));
+        let (grenade, scout) = (tags_of("grenade")[27], tags_of("scout_rifle")[0]);
+        let k = kill(&[grenade, tag("burn")], 3, &["dreg"]);
+        for (goal, does) in [("how=grenade", true), ("how=super|grenade|melee", true), ("how=melee", false), ("element=solar", true), ("element=solar+weapon", false),
+                             ("victim=fallen", true), ("victim=hive", false), ("victim=fallen+victim=major", false), ("victim=fallen+in=92/93", true), ("in=92", false)] {
+            assert_eq!(counts(goal, &k), does, "{goal}");
+        }
+        let k = kill(&[scout, tag("precision")], 3, &["dreg", "taken"]);
+        assert!(counts("how=precision", &k) && counts("element=solar+weapon", &k) && counts("victim=taken", &k) && !counts("victim=fallen", &k));
+        // Fast: 5 kills within 3 seconds; and every goal of the table can be read
+        assert_eq!((0..11).filter(|_| streak(-1, 0, (5, 3))).count(), 2);
+        held(0);
+    }
+
+    /// Kills go to the bounty at hand, and it is handed in when it has them all; a death starts those over that say so.
+    #[test]
+    fn a_bounty_counts_kills() {
+        let _store = crate::account::test_store();
+        crate::account::as_player("Ann", || {
+            crate::invest::new_character(String::new());
+            assert!(crate::invest::select_character(crate::account::characters()[0].id));
+            let find = |goal: &str, n: i32| table(include_str!("../../analysis/ps4-0133/investment/quest_items.tsv"))
+                .find(|c| c[4] == goal && c[3] == n.to_string() && c[2] == "0").unwrap()[0].parse::<usize>().unwrap();
+            let (any, deathless) = (find("kill:how=grenade", 20), find("kill:deathless+how=melee", 20));
+            crate::loot::with_active(|a, k, state, offset| {
+                let mut on = Work { a, k, state, offset, now: 1 };
+                on.receive(any, 1, 0, 0)?;
+                on.receive(deathless, 1, 0, 0)
+            }).unwrap();
+            let kill = |how: &str| fought(Some(KillReport { by_combatant: false, of_player: false, element: 1, killer: 0, victim: 0,
+                                                            how: vec![tags_of(how)[0]], killer_tags: vec![], victim_tags: vec![] }));
+            let have = || crate::account::read(|a| a.characters[0].items.iter().filter(|i| !i.progress.is_empty()).map(|i| i.progress[0]).collect::<Vec<_>>());
+            (0..19).for_each(|_| { kill("grenade"); kill("melee"); });
+            assert_eq!(have(), [19, 19]);
+            fought(None);
+            assert_eq!(have(), [19, 0]);
+            (0..5).for_each(|_| kill("grenade"));
+            assert_eq!(have(), [20, 0]);
+            crate::loot::with_active(|a, k, state, offset| {
+                let id = a.characters[k].items.iter().find(|i| index_of(i) == any).unwrap().id;
+                let mut on = Work { a, k, state, offset, now: 1 };
+                assert!(act(&mut on, id).unwrap()?.contains("handed in"));
+                Ok(())
+            }).unwrap();
+        }).unwrap();
     }
 
     #[test]

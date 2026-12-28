@@ -344,8 +344,8 @@ as the game's menus do, and a raid runs in the raid's mode.
 
 **Kills.** An envelope whose chain names `kill` (1825; it follows `any_kill`, 734) and not
 `player_died` (2079) is the reporting player's kill, as D1 Reimagined read a PvE capture. The host
-calls `rewards::activity_event(Kill { combatant: 0 })` for it; the body that names the victim
-(selector 1, `0x80800AAB`) is not decoded, so the combatant is 0. Seen in a run (above); the player's own
+calls `rewards::activity_event` for it. The body (`0x80803021`, `ah::kill_report`) says who, whom and with what: see
+[investment.md](investment.md), "Kills". The player's own
 death comes as `any_kill`, `kill`, `player_died` and pays nothing.
 
 **Incident envelope.** Message 18 both ways is `0x8080097D` in the wire schema: a 5-bit count of

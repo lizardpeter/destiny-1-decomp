@@ -2134,6 +2134,7 @@ impl Host {
                     }
                 }
                 if died {
+                    crate::quests::fought(None);
                     self.score.deaths += 1;
                 }
                 if incidents.contains(&crate::loot::INCIDENT_TUTORIAL_CHEST) && !std::mem::replace(&mut self.chest_opened, true) {
@@ -2148,7 +2149,11 @@ impl Host {
                 // (selector 1, 0x80800AAB) names who; it is not decoded, so the combatant is 0.
                 if incidents.contains(&INCIDENT_KILL) && !incidents.contains(&INCIDENT_PLAYER_DIED) {
                     let names: Vec<&str> = incidents.iter().map(|&t| incident_name(t)).collect();
-                    info!("activity host: the player killed something ({})", names.join(", "));
+                    let report = kill_report(&envelope.body);
+                    info!("activity host: the player killed something ({}): {report:x?}", names.join(", "));
+                    if let Some(kill) = report.filter(|k| !k.by_combatant && !k.of_player) {
+                        crate::quests::fought(Some(kill));
+                    }
                     self.score.kills += 1;
                     crate::rewards::activity_event(crate::rewards::ActivityEvent::Kill { combatant: 0 });
                 }
@@ -2322,6 +2327,23 @@ mod tests {
         assert_eq!(incident_name(566), "player_spawned");
         assert_eq!(incident_name(734), "any_kill");
         assert_eq!(incident_name(0), "unnamed");
+    }
+
+    /// A recorded body: a Fallen Dreg killed the player, a female human Hunter.
+    #[test]
+    fn a_kill_says_who_and_how() {
+        let body = crate::pb::unhex("0347e1a54400000000e1cf9e77fbfa1f442ce6223de3220cb2c46e00b600000000882a2b8500000006e0000000001880000000043018800400000000383000012a99f5738515c08e4ee2e047277160000000000000001000000000000000080000000000000000c08e4ee2b83302393b8b811c9dc59000000003873e79d34c5052000000006073ed70ef57b428a07c99a2189b298ebe4ebf50786b5256053798ac3244ebf50786b52560526501206bf06ca39abcf6a2d9800000000000000000");
+        let k = kill_report(&body).unwrap();
+        let tag = tag_hash;
+        assert!(k.by_combatant && k.killer == tag("fallen_dreg"));
+        assert_eq!(k.victim_tags, ["hunter", "female", "human"].map(tag));
+        assert!(k.how.contains(&tag("dreg")) && k.how.contains(&tag("direct")) && k.killer_tags.contains(&tag("dreg")));
+        assert_eq!(kill_report(&body[..100]), None);
+        assert!(k.of_player && k.element == 2);
+        // the player's burning grenade killed a Dreg
+        let k = kill_report(&crate::pb::unhex("4cd427014400000000e1cf9e77fd2a1f8e0e8e2227c27a0cafb58600427f000000882a2b85000000072000000000383000002006803830300000000018800000302393b8ae0cc08e4ee2e04727716400000000e1cf9e74d31414800000001894d554e5ad8acf4caa67d5ce145702393b8b75fa83c38000000000000000400000000000000020000000000000000082000008cb3dc27f44e2f15ec501206bf06ca39abcf6a2d98a82facc46501206bf06ca39abcf6a2d984ebf50786b525605200000000000000000")).unwrap();
+        assert_eq!((k.by_combatant, k.of_player, k.element, k.victim), (false, false, 3, tag("fallen_dreg")));
+        assert!(k.how.contains(&tag("burn")) && k.victim_tags.contains(&tag("dreg")));
     }
 
     #[test]
@@ -2796,6 +2818,51 @@ pub fn parse_envelope(data: &[u8]) -> Option<Incidents> {
         }
     };
     Some(Incidents { incidents: list(0).into_iter().map(|t| t as u32).collect(), body: list(2).into_iter().map(|b| b as u8).collect() })
+}
+
+/// The body of an incident of selector 1, a kill's among them (`0x80803021`; both recorded ones end at their last member).
+const KILL_BODY: &str = "0x80803021";
+
+/// Who killed whom with what, as the client reports it. The tags are FNV-1 hashes of plain words (`dreg`, `hunter`, `direct`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct KillReport {
+    /// a combatant did it, not a player
+    pub by_combatant: bool,
+    /// a player was killed
+    pub of_player: bool,
+    /// the damage: 1 Void, 2 Arc, 3 Solar
+    pub element: i64,
+    pub killer: u32,
+    pub victim: u32,
+    /// of the damage: what did it and how
+    pub how: Vec<u32>,
+    pub killer_tags: Vec<u32>,
+    pub victim_tags: Vec<u32>,
+}
+
+/// FNV-1.
+pub fn tag_hash(name: &str) -> u32 {
+    name.bytes().fold(crate::appearance::NO_HASH, |h, b| h.wrapping_mul(0x0100_0193) ^ b as u32)
+}
+
+fn kill_report(body: &[u8]) -> Option<KillReport> {
+    let mut r = crate::invest::BitReader::new(body);
+    let v = crate::invest::decode(&mut r, KILL_BODY);
+    if r.overrun {
+        return None;
+    }
+    let at = |v: &Value, i: usize| if let Value::Struct(f) = v { f.get(i).cloned().flatten() } else { None };
+    let who = |i: usize| -> Option<(bool, u32)> {
+        let e = at(&at(&v, i)?, 0)?;
+        Some((matches!(at(&e, 0), Some(Value::Bool(true))), at(&e, 3).map_or(0, |h| h.int() as u32)))
+    };
+    let tags = |i: usize| -> Vec<u32> {
+        let Some(Value::Array(a)) = at(&v, i).and_then(|l| at(&l, 1)) else { return vec![] };
+        a.iter().flatten().filter_map(|t| at(t, 0).map(|h| h.int() as u32).or(if let Value::Int(n) = t { Some(*n as u32) } else { None })).collect()
+    };
+    let ((by_combatant, killer), (of_combatant, victim)) = (who(1)?, who(2)?);
+    let element = at(&at(&v, 0)?, 2).map_or(0, |e| e.int());
+    Some(KillReport { by_combatant, of_player: !of_combatant, element, killer, victim, how: tags(5), killer_tags: tags(6), victim_tags: tags(7) })
 }
 
 /// What an `interaction` incident's body (`0x80802F35`, filled by `003c60c0`) names: at `+0x40` the identifier

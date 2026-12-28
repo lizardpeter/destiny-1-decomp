@@ -836,8 +836,16 @@ after the last the counter stays. A bounty with its goals met is handed in by it
 by it, and the Abandoned Quest Kiosk (vendor 34) then sells a quest's step for nothing (inferred from its conditions).
 
 - Rewards paid: those shown. **Placeholders**: the amounts where 0 is stated, and which gear "Armor Upgrade" or "Legendary Weapon" is.
-- 424 of 642 steps can be done, and 26 of 130 lines from first to last (a test runs them). Of 403 bounties, 14.
-- Not seen: kills by weapon, ability or enemy, most Crucible goals, patrols, public events, days passing.
+- 428 of 642 steps can be done, and 26 of 130 lines from first to last (a test runs them). Of 403 bounties, 79; of the 77 Vanguard
+  bounties, 57.
+- Not seen: Crucible goals, patrols, public events, a fireteam's kills together, damage taken, days passing.
+
+**Kills.** The body of a kill's incident is `0x80803021`: a header (the place, the bubble, the damage type: 1 Void, 2 Arc, 3 Solar), the
+killer, the victim, up to 9 that helped, and three lists of tags: of the damage, the killer, the victim. A tag is the FNV-1 hash of a
+word. A scout rifle's kill of a Dreg: `scout_rifle primary direct hunter female human` / `hunter female human` / `dreg` and one unnamed. All
+225 tags are in `80aacb82`, 91 with a name found. `1864` and the like in the chain after `kill` are kinds of kill, each with a
+rule over those tags in the incident registry (`81656598`). `tools/packages/kill_rules.py` reads the ones quests need from there
+(`kill_tags.tsv`). Seen in runs: Arc, Solar, grenade, scout rifle, primary, Dreg, Vandal. Void's number, `fusion_rifle` and `special` are inferred.
 
 An item's marks are the inventory row's member 4 (`0x808016E0` `+0x18`): 1 locked, 2 tracked. The client sets them with `0x196`
 `0x80801A03 {item, i32 marks}`; a locked item is not dismantled.

@@ -97,10 +97,55 @@ def plain(name):
     return re.sub(r"^(the|a|an) ", "", re.sub(r"[^a-z0-9 ]", "", name.lower())).strip()
 
 
-def goal(item, objective, by_name, by_type):
+# as the texts name them: the destinations of Bungie's manifest
+PLACES = {
+    "cosmodrome": [0x932015bb, 0xca4054be], "moon": [0xfc59aedb], "venus": [0x1ee87f3b],
+    "mars": [0xf2c46d67], "dreadnaught": [0xacb9c59e],
+}
+HOW = {
+    "auto rifles?": "auto_rifle", "hand cannons?": "hand_cannon", "pulse rifles?": "pulse_rifle", "scout rifles?": "scout_rifle",
+    "fusion rifles?": "fusion_rifle", "shotguns?": "shotgun", "sniper rifles?": "sniper_rifle", "sidearms?": "sidearm",
+    "machine guns?": "machine_gun", "rocket launchers?": "rocket_launcher", "swords?": "sword",
+    "primary": "primary", "special": "special", "heavy": "heavy", "abilit(?:y|ies)": "ability",
+    "precision(?: shots| damage)?": "precision", "attachable grenades?": "attached+how=grenade", "grenades?": "grenade",
+    "melee": "melee", "super": "super",
+}
+SAID = "get kills? kill killed defeat defeated enemies enemy foes with using use to a an the weapons? any your of from attacks? damage in on and".split()
+
+
+def kill(text, places):
+    """The kills a text asks for: `kill:` and conditions joined with +, each of which has to be true: `how=<kind>` (kill_tags.tsv; a|b: one
+    of them), `element=<arc, solar or void>`, `weapon` (no ability), `victim=<race or major>`, `in=<activity row>/...`, `deathless` (a death starts it over), `streak=<n>/<seconds>` (each
+    time that many come in so long). None when anything of the text is not understood."""
+    t = re.sub(r"[.,]", "", text.lower()).strip()
+    if not re.match(r"(rapidly )?(get|kill|defeat|use)\b", t):
+        return None
+    out = []
+
+    def take(pattern, said):
+        nonlocal t
+        if m := re.search(r"\b" + pattern + r"\b", t):
+            t = t[:m.start()] + " " + t[m.end():]
+            out.append(said(m))
+    take(r"get (\d+) kills within (\d+) seconds(?: \d+ times)?", lambda m: f"streak={m[1]}/{m[2]}")
+    take(r"(?:without dying|death resets your progress)", lambda m: "deathless")
+    take(r"(?:your )?(?:arc blade|golden gun|fist of havoc|nova bomb) grenade or melee attack", lambda m: "how=super|grenade|melee")
+    take(r"(arc|solar|void) weapons?", lambda m: f"element={m[1]}+weapon")
+    take(r"(arc|solar|void)", lambda m: f"element={m[1]}")
+    take(r"(fallen|hive|vex|cabal|taken)", lambda m: f"victim={m[1]}")
+    take(r"(?:majors?(?: (?:or|and) ultras)?|powerful)", lambda m: "victim=major")
+    for place, rows_ in places.items():
+        take(place, lambda m: "in=" + "/".join(map(str, rows_)))
+    for word, kind in HOW.items():
+        take(word, lambda m: f"how={kind}")
+    left = re.sub(r"\b(\d+|" + "|".join(SAID) + r")\b", "", t).strip()
+    return "kill:" + "+".join(out) if out and not left else None
+
+
+def goal(item, objective, by_name, by_type, places):
     """What counts for a goal: `level:<n>`, `activity:<row>/<row>/...` (one of them completed), `salvage:<weapon type>` (a rare or
-    legendary one dismantled), `equip:weapon` or `equip:armour`, `bounty` (one handed in), or `-`: not known, or nothing the
-    backend sees."""
+    legendary one dismantled), `equip:weapon` or `equip:armour`, `bounty` (one handed in), `kill:<conditions>` (see kill()), or `-`:
+    not known, or nothing the backend sees."""
     text = item.get("itemDescription", "").replace("\n", " ")
     name = objective.get("contentIdentifier", "")
     shown = objective.get("displayDescription") or ""
@@ -117,6 +162,8 @@ def goal(item, objective, by_name, by_type):
     if name.startswith("r1_s4_quests.strikes1."):  # (the Vanguard's own: any strike, a heroic one, a Nightfall)
         kind = {"marmoset": "strike", "heroics": "heroic", "nightfall": "nightfall"}.get(name.split(".")[2])
         return "activity:" + "/".join(map(str, by_type[kind])) if kind else "-"
+    if "Ward" not in shown + text and "Radiance" not in shown and (k := kill(text if goals == 1 else shown, places)):
+        return k
     if goals == 1 and objective.get("completionValue") == 1 and "Friend" not in text and "allotted" not in text:
         named = re.findall(r'"([^"]+)"', text)
     else:
@@ -165,6 +212,7 @@ def main():
     objectives = [(struct.unpack_from("<h", table, r + 4)[0], struct.unpack_from("<i", table, r + 0x20)[0]) for r in rows(table, 8, 0x40)]
     texts, named, activities, types = manifest()
     by_name, by_type = {}, {"strike": [], "heroic": [], "nightfall": []}
+    places = {place: [] for place in PLACES}
     for r in (vendor_table.INVESTMENT.parent / "activities" / "activities.tsv").read_text().splitlines():
         if r[0].isdigit():
             row, hash_ = r.split("\t")[:2]
@@ -172,15 +220,19 @@ def main():
             if plain(a.get("activityName", "")):
                 by_name.setdefault(plain(a["activityName"]), []).append(int(row))
             kind = types.get(a.get("activityTypeHash"), {}).get("identifier", "").upper()
+            for place, hashes in PLACES.items():
+                if a.get("destinationHash") in hashes:
+                    places[place].append(int(row))
             for k in ("strike", "heroic", "nightfall"):
                 if k.upper() in kind or k == "strike" and "NIGHTFALL" in kind or k == "heroic" and "STRIKE_WEEKLY" in kind:
                     by_type[k].append(int(row))
+    places["any strike playlist"] = sorted(set(by_type["strike"] + by_type["heroic"] + by_type["nightfall"]))
     held = [head, "item\tall\tby_itself\ttargets\tgoals\trewards"]
     pays = {int(r[0]): rewards(pkgs.read(int(r[2], 16))) for r in items}
     for r in items:
         if g := goals(pkgs.read(int(r[2], 16)), objectives):
             text = texts.get(int(r[1]), {})
-            what = [goal(text, named.get(h, {}), by_name, by_type) for h in text.get("objectiveHashes", [])]
+            what = [goal(text, named.get(h, {}), by_name, by_type, places) for h in text.get("objectiveHashes", [])]
             what += ["-"] * (len(g[2]) - len(what))
             held.append(f"{r[0]}\t{g[0]}\t{g[1]}\t" + ",".join(str(t) for _, t in g[2]) + "\t" + ",".join(what[:len(g[2])]) + "\t"
                         + ",".join(f"{i}:{n}" for i, n in pays[int(r[0])]))
