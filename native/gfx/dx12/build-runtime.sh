@@ -16,6 +16,6 @@ dxc -T ps_6_0 -E pixel -Vn gamma_ps -Fh gamma_ps.h "$gfx/dx12/gamma.hlsl"
 "$tools/x86_64-w64-mingw32-clang++" -std=c++20 -O2 -DD1_DX12 -Wall -Werror -c \
     -I. -I"$root/include" -I"$root/native/src" -I"$gfx" \
     "$gfx"/dx12/{assets,context,device,display,gamma,package,queries,targets}.cpp \
-    "$gfx"/{backend/engine_shaders,gcn_decode,tiling}.cpp
+    "$gfx"/{backend/engine_shaders,gcn_decode,assets/tiling}.cpp
 "$tools/llvm-ar" rcs libd1_dx12.a ./*.o
 mv libd1_dx12.a "$out/"
