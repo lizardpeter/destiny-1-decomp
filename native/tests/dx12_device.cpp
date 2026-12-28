@@ -91,6 +91,7 @@ static bool test_patches(Device& device) {
     for (unsigned i = 0; i < 3; ++i) {
         const float clear[]{0,0,0,1};
         device.begin(clear);
+        device.begin_recording();
         context.begin_list();
         if (i == 1) context.indices(a, false);
         if (i == 2) context.indices(b, true);
