@@ -213,6 +213,9 @@ the amounts of the currencies only to the account that signs in. With `vault.jso
 An item that Bungie.net says can be equipped (`canEquip`) sets the unlock flags of its slot and its requirements like a worn one.
 Checked on one account with 427 items: every attack, defense, Intellect, Discipline and Strength is the client's own formula's, the amount of
 each of 346 kinds of item is Bungie.net's, and every item has a place in the client's lists.
+Seen in the game with it (headless, the Hunter of that account): the character screen has every weapon and all three subclasses, with
+Bungie.net's Light, Intellect, Discipline and Strength; the inventory screen the stacks, Glimmer and Silver; the Tower's
+vault 53 weapons, 43 pieces of armour and 40 other items, Bungie.net's counts. A weapon taken out of the vault went to the character.
 
 **Not imported.** Grimoire cards have no known place in the families. Quest lines that are finished, and the unlock counters the
 Director's expressions also test (e.g. counter 951 for the Dreadnaught patrol, 1473 for the Iron Temple) are
@@ -328,7 +331,7 @@ scripted presses (its first step waits at 5.5), so that path is untested in the 
 - The owner scope of an item (inventory item member 1.1, `0x80801920 {i64 owner, i2 scope}`): 1 with the
   character's id is what the client accepts for equipped and carried items. The values are taken to be the
   progression scopes (0 account, 1 character, 2 item), so a vault item is sent as the account's (0); no client
-  code that reads the scope is traced, and a vault item has not been seen in the game's vault screen.
+  code that reads the scope is traced (the vault screen shows them).
 - The middle i32 of an inventory list entry (`0x808016E0`) and the meaning of the flags word after it (the
   first is the stack's quantity; docs/investment.md, "Inventory lists").
 - What the servers did with a drop when Lost Items was full too, and a transfer request's failure statuses
