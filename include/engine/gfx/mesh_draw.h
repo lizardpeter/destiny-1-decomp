@@ -46,7 +46,9 @@ static_assert(offsetof(MeshParts, parts) == 0x28);
 struct Mesh {
     uint8_t unknown_00[8];
     int32_t flag_count;  // +0x08 bytes of flags its instances have
-    uint8_t unknown_0c[0x18];
+    uint8_t unknown_0c[4];
+    TagArray bounds;     // +0x10 its instances' spheres, four to an entry (engine/gfx/instance_flags.h)
+    uint8_t unknown_20[4];
     int32_t transforms;  // +0x24 their matrices (a tag)
     uint8_t unknown_28[8];
     struct Pass {
@@ -56,6 +58,7 @@ struct Mesh {
     } pass[5];           // +0x30
     int64_t extra;       // +0xa8 not 0: its objects may have a vertex stream of their own
 };
+static_assert(offsetof(Mesh, bounds) == 0x10);
 static_assert(offsetof(Mesh, transforms) == 0x24);
 static_assert(offsetof(Mesh, pass) == 0x30);
 static_assert(offsetof(Mesh, extra) == 0xa8);

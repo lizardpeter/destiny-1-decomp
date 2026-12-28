@@ -2867,3 +2867,6 @@ ps4-0133	004b4c40	matches	src/evil/shared/engine/source/omaha/animation/blend_se
 ps4-0133	004b5b30	matches	src/evil/shared/engine/source/omaha/animation/blend_selection.cpp	direction_at; tests/replay/verify_blend_selection.py (20,000 tables, 93 guarded layouts and 512 three-slot updates)
 ps4-0133	004b5b50	matches	src/evil/shared/engine/source/omaha/animation/blend_selection.cpp	nearest_direction; tests/replay/verify_blend_selection.py (20,000 tables, 93 guarded layouts and 512 three-slot updates)
 ps4-0133	00811860	matches	src/evil/shared/engine/source/engine/gfx/view_jobs.cpp	view_jobs_frame_begin; tests/replay/verify_view_jobs.py (420 cases, all memory and globals compared; mutation-checked)
+ps4-0133	00085180	matches	src/evil/shared/engine/source/engine/io/block_hash.cpp	hash_block; tests/replay/verify_block_hash.py (20,000 cases from arbitrary states; mutation-checked)
+ps4-0133	00084fb0	matches	src/evil/shared/engine/source/engine/io/block_hash.cpp	hash_data; tests/replay/verify_block_hash.py (every size to 1,023, others to 256 KiB; mutation-checked)
+ps4-0133	00844f90	matches	src/evil/shared/engine/source/engine/gfx/instance_flags.cpp	instance_flags; tests/replay/verify_instance_flags.py (20,000 meshes, any float bits, guard pages; mutation-checked)
