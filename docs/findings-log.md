@@ -3035,3 +3035,24 @@ The slots (slot, offset, functions):
 - With a limit it can't meet (`D1_NG_VRAM_MB=4300`; the software driver counts the whole process), 1,003 textures were made
   smaller while the world loaded, and the frame in the world is whole.
 - The engine measured whether to show 30 or 60 frames a second on the console's display. Only our log read it.
+
+## 2026-12-27: how long a frame takes with more cores than two
+
+Every job of 1,200 frames was recorded for once (Earth patrol, a GPU and driver that take no time, a 2.3 GHz server core;
+the recorder is not in the repo): who made it, what it waited for, its CPU time. The frames were then played again on paper
+with more workers. A frame is 230 jobs and 10 to 12 ms of CPU time.
+
+| workers | a frame, ms |
+|---|---|
+| 5 (what the game has on 8 cores) | 3.2 to 3.8 |
+| 7 | 2.7 to 3.3 |
+| no limit | 1.8 to 2.2 |
+
+- So the game's own work allows some 260 to 310 frames a second on 8 such cores, without what a real driver takes and
+  without waits for locks. A PC far below that is held up elsewhere: its GPU, the driver, or what this leaves out.
+- What the shortest frame is made of: six jobs that draw the final picture, one after another in the same context (`00806ee0`,
+  `f00`, `f30`, `f60`, `f90`, `fc0`: 1.1 ms of the 1.8). The world's own drawing (`00810660`, 4 ms of CPU time) spreads well.
+- The rest of the CPU time is flat: the largest of the original functions (`tfx_vm_execute`) is 1.6% of it, and four fifths of
+  what they take is in 397 of them.
+- The late latch's own arithmetic, four components at a time: 0.23 to 0.12 ms of CPU time a frame (one run each). The frame's
+  start clears 15 blocks in place of 20 (P0220). Together about 1%; the frame time's own spread between runs (3%) hides it.

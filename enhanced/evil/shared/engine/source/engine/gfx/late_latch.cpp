@@ -9,6 +9,8 @@
 #include <mutex>
 #include <vector>
 
+#include <immintrin.h>
+
 #include "../../omaha/player_control/late_look.h"
 #include "backend/latch_row.h"
 #include "device_lists.h"
@@ -191,7 +193,7 @@ void widen(Matrix& projection, float most) {
     }
 }
 
-void constants(RenderContext* context, const StageProgram* program, float* out) {
+__attribute__((target("avx2"))) void constants(RenderContext* context, const StageProgram* program, float* out) {
     const float* const view_block = context->block[kViewBlock];
     if (!view_block || !out) return;
     Scene* const s = scene_of(context->renderer, view_block);
@@ -231,32 +233,36 @@ void constants(RenderContext* context, const StageProgram* program, float* out) 
     }
     context->block[kViewBlock] = view_block, context->block[kShadowBlock] = shadow_was, context->block[kModelBlock] = model_was;
 
+    // (four components at a time: this runs for every stage that sees the camera, some hundreds a frame)
     const float* which[256];
     uint32_t rows = 0;
+    const __m128i exponent = _mm_set1_epi32(0x7f800000);
     for (size_t i = 0; i < n && rows < 256; ++i) {
-        bool moves = false, sound = true;
+        const __m128i was = _mm_loadu_si128(reinterpret_cast<const __m128i*>(out + i * 4));
+        __m128i same = _mm_set1_epi32(-1), endless = _mm_cmpeq_epi32(_mm_and_si128(was, exponent), exponent);
         for (int k = 0; k < kTurns; ++k) {
-            const float* const r = results + (size_t(k) * n + i) * 4;
-            moves |= std::memcmp(r, out + i * 4, 16) != 0;
-            for (int c = 0; c < 4; ++c) sound &= std::isfinite(r[c]) && std::isfinite(out[i * 4 + size_t(c)]);
+            const __m128i r = _mm_loadu_si128(reinterpret_cast<const __m128i*>(results + (size_t(k) * n + i) * 4));
+            same = _mm_and_si128(same, _mm_cmpeq_epi32(r, was));
+            endless = _mm_or_si128(endless, _mm_cmpeq_epi32(_mm_and_si128(r, exponent), exponent));
         }
-        if (moves && sound) which[rows++] = out + i * 4;
+        if (_mm_movemask_epi8(same) != 0xffff && !_mm_movemask_epi8(endless)) which[rows++] = out + i * 4;
     }
     if (!rows) return;
     std::call_once(s->begun, [&] { s->slot = native_latch_scene(s->frame); });
     nb::LatchRow* const row = native_latch_rows(uint64_t(context->device), s->slot, rows, which);
     if (!row) return;
-    const double h = s->most, first = 1 / (2 * h), second = 1 / (h * h);
+    const double h = s->most;
+    const __m256d first = _mm256_set1_pd(1 / (2 * h)), second = _mm256_set1_pd(1 / (h * h)), half = _mm256_set1_pd(0.5), twice = _mm256_set1_pd(2 * (1 / (2 * h)));
     for (uint32_t j = 0; j < rows; ++j) {
-        const size_t at = size_t(which[j] - out);
-        for (size_t c = 0; c < 4; ++c) {
-            const auto r = [&](int k) { return double(results[size_t(k) * n * 4 + at + c]); };
-            const double f = which[j][c], yaw = (r(0) - r(1)) * first, pitch = (r(2) - r(3)) * first;
-            const double yaw2 = ((r(0) + r(1)) / 2 - f) * second, pitch2 = ((r(2) + r(3)) / 2 - f) * second;
-            const double both = (r(4) - f) * second - (yaw + pitch) * (2 * first) - yaw2 - pitch2;
-            const double all[6] = {f, yaw, pitch, yaw2, pitch2, both};
-            for (int p = 0; p < 6; ++p) row[j].c[p][c] = float(all[p]);
-        }
+        const float* const at = results + (which[j] - out);
+        const auto r = [&](int k) __attribute__((target("avx2"))) { return _mm256_cvtps_pd(_mm_loadu_ps(at + size_t(k) * n * 4)); };
+        const __m256d f = _mm256_cvtps_pd(_mm_loadu_ps(which[j])), r0 = r(0), r1 = r(1), r2 = r(2), r3 = r(3);
+        const __m256d yaw = _mm256_mul_pd(_mm256_sub_pd(r0, r1), first), pitch = _mm256_mul_pd(_mm256_sub_pd(r2, r3), first);
+        const __m256d yaw2 = _mm256_mul_pd(_mm256_sub_pd(_mm256_mul_pd(_mm256_add_pd(r0, r1), half), f), second);
+        const __m256d pitch2 = _mm256_mul_pd(_mm256_sub_pd(_mm256_mul_pd(_mm256_add_pd(r2, r3), half), f), second);
+        const __m256d turns = _mm256_sub_pd(_mm256_mul_pd(_mm256_sub_pd(r(4), f), second), _mm256_mul_pd(_mm256_add_pd(yaw, pitch), twice));
+        const __m256d all[6] = {f, yaw, pitch, yaw2, pitch2, _mm256_sub_pd(_mm256_sub_pd(turns, yaw2), pitch2)};
+        for (int p = 0; p < 6; ++p) _mm_storeu_ps(row[j].c[p], _mm256_cvtpd_ps(all[p]));
     }
 }
 

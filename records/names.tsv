@@ -3371,3 +3371,4 @@ ps4-0133	004b4b50	function	apply_primary		omaha.animation	static+replay	name mad
 ps4-0133	004b4c40	function	apply_secondary		omaha.animation	static+replay	name made up. Apply secondary samples after saving the active layer.	004b335e and 004b3efe. See docs/blend-selection.md.
 ps4-0133	004b5b30	function	direction_at		omaha.animation	static+replay	name made up. Resolve an indexed 72-byte direction record.	004b31d7 and 004b34c8. See docs/blend-selection.md.
 ps4-0133	004b5b50	function	nearest_direction		omaha.animation	static+replay	name made up. Return the first minimum wrapped angular distance.	Six calls including 004b31c9, 004b34bd and 004b6e84. See docs/blend-selection.md.
+ps4-0133	00811860	function	view_jobs_frame_begin		engine.graphics	static+replay	() | the blocks of the jobs that draw views emptied for the next frame, the next of three turns	name made up; static decompilation and disassembly; replay test
