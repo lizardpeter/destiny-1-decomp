@@ -40,7 +40,7 @@ jobs:
           cmake -S native -B build/game -G Ninja -DD1_DX12=ON -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/native/cmake/windows-llvm-mingw.cmake" \
             -DCMAKE_PREFIX_PATH="$PWD/SDL2-2.32.10/x86_64-w64-mingw32"
-          cmake --build build/game --target d1-native --parallel 4
+          cmake --build build/game --target d1-native os-memory-test --parallel 4
           llvm/bin/llvm-objdump -p build/game/d1-dx12.exe > build/game/imports.txt
           grep -qi 'DLL Name: d3d12.dll' build/game/imports.txt
           if grep -qi 'DLL Name:.*vulkan' build/game/imports.txt; then exit 1; fi
@@ -49,6 +49,7 @@ jobs:
           name: dx12-host
           path: |
             build/game/d1-dx12.exe
+            build/game/os-memory-test.exe
             build/game/imports.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -69,3 +70,18 @@ jobs:
           name: dx12-test
       - name: Check indexed and textured frames on WARP
         run: .\dx12.exe --warp
+      - uses: actions/download-artifact@v4
+        with:
+          name: dx12-host
+          path: host
+      - name: The game's address range is free at every start (B0375)
+        run: |
+          foreach ($i in 1..100) { .\host\os-memory-test.exe; if ($LASTEXITCODE) { exit 1 } }
+      - name: compare with high-entropy addresses
+        run: |
+          $b = [IO.File]::ReadAllBytes("$PWD\host\os-memory-test.exe"); $pe = [BitConverter]::ToInt32($b, 0x3c)
+          $b[$pe + 24 + 70] = $b[$pe + 24 + 70] -bor 0x20; [IO.File]::WriteAllBytes("$PWD\he.exe", $b)
+          $f = 0; foreach ($i in 1..400) { .\he.exe *> out.txt; if ($LASTEXITCODE) { $f++; $k = Get-Content out.txt | Select-Object -First 1 } }
+          echo "high entropy: $f of 400 starts failed: $k"
+          $f = 0; foreach ($i in 1..400) { .\host\os-memory-test.exe *> out.txt; if ($LASTEXITCODE) { $f++ } }
+          echo "without: $f of 400 starts failed"; exit 0
