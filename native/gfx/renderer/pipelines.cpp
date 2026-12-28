@@ -5,7 +5,7 @@ namespace d1::ng {
 
 void Renderer::load_pipeline_specs() {
     if (!opt.pipeline_cache) return;
-    const std::string path = std::string(opt.pipeline_cache) + ".specs.v7";
+    const std::string path = std::string(opt.pipeline_cache) + ".specs.v8";
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return;
     std::fseek(f, 0, SEEK_END);
@@ -218,8 +218,8 @@ Pipeline* Renderer::pipeline_resolve(const Bound& dr, Image* const* colors, Imag
     vp.viewportCount = vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode = opt.no_cull ? VK_CULL_MODE_NONE : VkCullModeFlags(st8.cull);
-    rs.frontFace = VkFrontFace(st8.front_face);
+    rs.cullMode = opt.no_cull ? VK_CULL_MODE_NONE : vk::cull_mode(st8.cull_front, st8.cull_back);
+    rs.frontFace = vk::kFrontFace;
     rs.depthBiasEnable = st8.depth_bias;
     rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
@@ -228,12 +228,12 @@ Pipeline* Renderer::pipeline_resolve(const Bound& dr, Image* const* colors, Imag
     if (depth) {
         ds.depthTestEnable = st8.depth_test;
         ds.depthWriteEnable = st8.depth_write;
-        ds.depthCompareOp = VkCompareOp(st8.depth_compare);
+        ds.depthCompareOp = vk::compare_op(st8.depth_compare);
         ds.stencilTestEnable = depth->stencil && st8.stencil_test;
-        auto face = [](const RenderState::Face& f) {
+        auto face = [](const StencilFace& f) {
             VkStencilOpState s{};
-            s.failOp = VkStencilOp(f.fail), s.passOp = VkStencilOp(f.pass), s.depthFailOp = VkStencilOp(f.depth_fail);
-            s.compareOp = VkCompareOp(f.compare);
+            s.failOp = vk::stencil_op(f.fail()), s.passOp = vk::stencil_op(f.pass()), s.depthFailOp = vk::stencil_op(f.depth_fail());
+            s.compareOp = vk::compare_op(f.compare());
             s.compareMask = s.writeMask = 0xFF;
             return s;
         };
@@ -250,10 +250,10 @@ Pipeline* Renderer::pipeline_resolve(const Bound& dr, Image* const* colors, Imag
         if (i < 4 && st8.blend && colors[i] && !is_int_format(colors[i]->format) &&
             (format_props(colors[i]->format).optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) {
             a.blendEnable = VK_TRUE;
-            a.srcColorBlendFactor = VkBlendFactor(st8.color_src), a.dstColorBlendFactor = VkBlendFactor(st8.color_dst);
-            a.colorBlendOp = VkBlendOp(st8.color_op);
-            a.srcAlphaBlendFactor = VkBlendFactor(st8.alpha_src), a.dstAlphaBlendFactor = VkBlendFactor(st8.alpha_dst);
-            a.alphaBlendOp = VkBlendOp(st8.alpha_op);
+            a.srcColorBlendFactor = vk::blend_factor(st8.color_src), a.dstColorBlendFactor = vk::blend_factor(st8.color_dst);
+            a.colorBlendOp = vk::blend_op(st8.color_op);
+            a.srcAlphaBlendFactor = vk::blend_factor(st8.alpha_src), a.dstAlphaBlendFactor = vk::blend_factor(st8.alpha_dst);
+            a.alphaBlendOp = vk::blend_op(st8.alpha_op);
         }
     }
     VkPipelineColorBlendStateCreateInfo cbs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -594,7 +594,7 @@ void Renderer::save_pipeline_cache() {
             if (ok) std::remove(path.c_str()), std::rename(tmp.c_str(), path.c_str());
         }
         if (!specs->empty()) {
-            const std::string sp_path = path + ".specs.v7", sp_tmp = sp_path + ".tmp";
+            const std::string sp_path = path + ".specs.v8", sp_tmp = sp_path + ".tmp";
             if (FILE* sf = std::fopen(sp_tmp.c_str(), "wb")) {
                 const bool sok = std::fwrite(specs->data(), sizeof(DiskPipeSpec), specs->size(), sf) == specs->size();
                 std::fclose(sf);

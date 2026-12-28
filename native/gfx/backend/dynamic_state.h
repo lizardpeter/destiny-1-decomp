@@ -5,7 +5,7 @@
 #include <cstring>
 
 #include "../render_api.h"
-#include "vk/vk.h"
+#include "vk/draw_state.h"
 
 namespace d1::nb {
 
@@ -15,7 +15,7 @@ public:
     // rs: the state asked for; depth, stencil: whether the pass has such an attachment.
     void set(VkCommandBuffer cmd, ng::RenderState rs, bool depth, bool stencil, bool no_cull) {
         using namespace vk;
-        if (no_cull) rs.cull = uint8_t(VK_CULL_MODE_NONE);
+        if (no_cull) rs.cull_front = rs.cull_back = 0;
         rs.depth_test = depth && rs.depth_test, rs.depth_write = depth && rs.depth_write, rs.stencil_test = stencil && rs.stencil_test;
         rs.depth_bounds = depth && has_depth_bounds && rs.depth_bounds;
         const bool all = !any_;
@@ -25,17 +25,17 @@ public:
             if (change) now = next;
             return change;
         };
-        if (differs(rs_.cull, rs.cull)) vkCmdSetCullMode(cmd, VkCullModeFlags(rs.cull));
-        if (differs(rs_.front_face, rs.front_face)) vkCmdSetFrontFace(cmd, VkFrontFace(rs.front_face));
+        if (all) vkCmdSetFrontFace(cmd, kFrontFace);
+        if (const bool front = differs(rs_.cull_front, rs.cull_front); differs(rs_.cull_back, rs.cull_back) || front) vkCmdSetCullMode(cmd, cull_mode(rs.cull_front, rs.cull_back));
         if (differs(rs_.depth_bias, rs.depth_bias)) vkCmdSetDepthBiasEnable(cmd, rs.depth_bias);
         if (differs(rs_.depth_test, rs.depth_test)) vkCmdSetDepthTestEnable(cmd, rs.depth_test);
         if (differs(rs_.depth_write, rs.depth_write)) vkCmdSetDepthWriteEnable(cmd, rs.depth_write);
-        if (differs(rs_.depth_compare, rs.depth_compare)) vkCmdSetDepthCompareOp(cmd, VkCompareOp(rs.depth_compare));
+        if (differs(rs_.depth_compare, rs.depth_compare)) vkCmdSetDepthCompareOp(cmd, compare_op(rs.depth_compare));
         if (differs(rs_.depth_bounds, rs.depth_bounds)) vkCmdSetDepthBoundsTestEnable(cmd, rs.depth_bounds);
         if (differs(rs_.stencil_test, rs.stencil_test)) vkCmdSetStencilTestEnable(cmd, rs.stencil_test);
         if (!rs.stencil_test && !all) return;  // (the rest is read by the stencil test alone: set when one is on)
-        const auto op = [&](VkStencilFaceFlags face, const ng::RenderState::Face& f) {
-            vkCmdSetStencilOp(cmd, face, VkStencilOp(f.fail), VkStencilOp(f.pass), VkStencilOp(f.depth_fail), VkCompareOp(f.compare));
+        const auto op = [&](VkStencilFaceFlags face, const StencilFace& f) {
+            vkCmdSetStencilOp(cmd, face, stencil_op(f.fail()), stencil_op(f.pass()), stencil_op(f.depth_fail()), compare_op(f.compare()));
         };
         if (differs(rs_.front, rs.front)) op(VK_STENCIL_FACE_FRONT_BIT, rs.front);
         if (differs(rs_.back, rs.back)) op(VK_STENCIL_FACE_BACK_BIT, rs.back);

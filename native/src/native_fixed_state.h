@@ -14,16 +14,33 @@
 
 namespace d1 {
 
+// What the state is made of, in no graphics API's numbers: gfx/vk/draw_state.h and gfx/dx12/draw_state.h have each API's.
+enum class Compare : uint8_t { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, AlwaysPass };
+enum class StencilOp : uint8_t { Keep, Zero, Replace, IncrementClamp, DecrementClamp, Invert, IncrementWrap, DecrementWrap };
+enum class BlendFactor : uint8_t { Zero, One, SrcColor, InvSrcColor, SrcAlpha, InvSrcAlpha, DstAlpha, InvDstAlpha, DstColor, InvDstColor,
+                                   SrcAlphaSaturate, ConstantColor, InvConstantColor, ConstantAlpha, InvConstantAlpha };
+enum class BlendOp : uint8_t { Add, Subtract, ReverseSubtract, Min, Max };
+// One side's stencil test, in two bytes: what it compares by, and what it does to the stencil.
+struct StencilFace {
+    uint8_t fail_pass = 0, depth_fail_compare = 0;
+    StencilFace() = default;
+    constexpr StencilFace(StencilOp fail, StencilOp pass, StencilOp depth_fail, Compare c)
+        : fail_pass(uint8_t(uint8_t(fail) | uint8_t(pass) << 4)), depth_fail_compare(uint8_t(uint8_t(depth_fail) | uint8_t(c) << 4)) {}
+    constexpr StencilOp fail() const { return StencilOp(fail_pass & 0xF); }
+    constexpr StencilOp pass() const { return StencilOp(fail_pass >> 4); }
+    constexpr StencilOp depth_fail() const { return StencilOp(depth_fail_compare & 0xF); }
+    constexpr Compare compare() const { return Compare(depth_fail_compare >> 4); }
+};
+
 struct NativeFixedState {
     enum : uint8_t { CullFront = 1, CullBack = 2, DepthBias = 4, DepthBounds = 8, Blend = 16, DepthTest = 32, DepthWrite = 64,
                      StencilTest = 128 };
     uint8_t flags = 0;
-    uint8_t depth_compare = 0;   // VkCompareOp
+    Compare depth_compare = Compare::Never;
     uint8_t stencil_writes = 0;  // some stencil op changes the stencil
-    uint8_t color_src = 0, color_op = 0, color_dst = 0;  // VkBlendFactor / VkBlendOp
-    uint8_t alpha_src = 0, alpha_op = 0, alpha_dst = 0;
-    uint8_t front_ops = 0, back_ops = 0;              // VkStencilOp fail | pass << 4
-    uint8_t front_zfail_cmp = 0, back_zfail_cmp = 0;  // VkStencilOp depth fail | VkCompareOp << 4
+    BlendFactor color_src{}, color_dst{}, alpha_src{}, alpha_dst{};
+    BlendOp color_op{}, alpha_op{};
+    StencilFace front, back;
     uint8_t stencil_ref = 0, stencil_compare_mask = 0, stencil_write_mask = 0;  // the dynamic stencil values
     uint32_t write_mask = 0;     // the colour write mask, 4 bits per target (the blend preset's)
     uint8_t pad[4] = {};
@@ -35,56 +52,61 @@ static_assert(sizeof(NativeFixedState) == 24, "the 24 bytes of GfxDevice::state_
 inline NativeFixedState& fixed_state(void* state_words) { return *static_cast<NativeFixedState*>(state_words); }
 
 namespace fixed {
-// the console's enums (the engine's preset tables) to Vulkan's
-inline uint8_t blend_factor(uint32_t f) {  // VkBlendFactor
+// the console's numbers (the engine's preset tables)
+inline BlendFactor blend_factor(uint32_t f) {
     switch (f) {
-    case 0: return 0;   // ZERO
-    case 1: return 1;   // ONE
-    case 2: return 2;   // SRC_COLOR
-    case 3: return 3;   // ONE_MINUS_SRC_COLOR
-    case 4: return 6;   // SRC_ALPHA
-    case 5: return 7;   // ONE_MINUS_SRC_ALPHA
-    case 6: return 8;   // DST_ALPHA
-    case 7: return 9;   // ONE_MINUS_DST_ALPHA
-    case 8: return 4;   // DST_COLOR
-    case 9: return 5;   // ONE_MINUS_DST_COLOR
-    case 10: return 14; // SRC_ALPHA_SATURATE
-    case 13: return 10; // CONSTANT_COLOR
-    case 14: return 11; // ONE_MINUS_CONSTANT_COLOR
+    case 0: return BlendFactor::Zero;
+    case 1: return BlendFactor::One;
+    case 2: return BlendFactor::SrcColor;
+    case 3: return BlendFactor::InvSrcColor;
+    case 4: return BlendFactor::SrcAlpha;
+    case 5: return BlendFactor::InvSrcAlpha;
+    case 6: return BlendFactor::DstAlpha;
+    case 7: return BlendFactor::InvDstAlpha;
+    case 8: return BlendFactor::DstColor;
+    case 9: return BlendFactor::InvDstColor;
+    case 10: return BlendFactor::SrcAlphaSaturate;
+    case 13: return BlendFactor::ConstantColor;
+    case 14: return BlendFactor::InvConstantColor;
     // dual-source factors: the translated shaders have no second output, so the first stands in
-    case 15: return 2;
-    case 16: return 3;
-    case 17: return 6;
-    case 18: return 7;
-    case 19: return 12; // CONSTANT_ALPHA
-    case 20: return 13; // ONE_MINUS_CONSTANT_ALPHA
-    default: return 1;
+    case 15: return BlendFactor::SrcColor;
+    case 16: return BlendFactor::InvSrcColor;
+    case 17: return BlendFactor::SrcAlpha;
+    case 18: return BlendFactor::InvSrcAlpha;
+    case 19: return BlendFactor::ConstantAlpha;
+    case 20: return BlendFactor::InvConstantAlpha;
+    default: return BlendFactor::One;
     }
 }
-inline uint8_t blend_op(uint32_t f) {  // VkBlendOp
+inline BlendOp blend_op(uint32_t f) {
     switch (f) {
-    case 1: return 1;  // SUBTRACT
-    case 2: return 3;  // MIN
-    case 3: return 4;  // MAX
-    case 4: return 2;  // REVERSE_SUBTRACT
-    default: return 0; // ADD
+    case 1: return BlendOp::Subtract;
+    case 2: return BlendOp::Min;
+    case 3: return BlendOp::Max;
+    case 4: return BlendOp::ReverseSubtract;
+    default: return BlendOp::Add;
     }
 }
-// The console's stencil ops to Vulkan's; 2 ONES, 3 REPLACE_TEST, 4 REPLACE_OP, 10 AND, 11 OR become a
-// replace and 12 XOR an invert, whose value and write mask the setter works out (stencil_values).
-inline uint8_t stencil_op(uint32_t o) {  // VkStencilOp
+// 2 ONES, 3 REPLACE_TEST, 4 REPLACE_OP, 10 AND, 11 OR become a replace and 12 XOR an invert, whose value and
+// write mask the setter works out (stencil_values).
+inline StencilOp stencil_op(uint32_t o) {
     switch (o) {
-    case 1: return 1;                       // ZERO
-    case 2: case 3: case 4: return 2;       // REPLACE
-    case 5: return 3;                       // INCREMENT_AND_CLAMP
-    case 6: return 4;                       // DECREMENT_AND_CLAMP
-    case 7: return 5;                       // INVERT
-    case 8: return 6;                       // INCREMENT_AND_WRAP
-    case 9: return 7;                       // DECREMENT_AND_WRAP
-    case 10: case 11: return 2;             // REPLACE (with 0 / 0xFF through a write mask of the bits)
-    case 12: return 5;                      // INVERT (those bits)
-    default: return 0;                      // KEEP
+    case 1: return StencilOp::Zero;
+    case 2: case 3: case 4: return StencilOp::Replace;
+    case 5: return StencilOp::IncrementClamp;
+    case 6: return StencilOp::DecrementClamp;
+    case 7: return StencilOp::Invert;
+    case 8: return StencilOp::IncrementWrap;
+    case 9: return StencilOp::DecrementWrap;
+    case 10: case 11: return StencilOp::Replace;  // (with 0 / 0xFF through a write mask of the bits)
+    case 12: return StencilOp::Invert;            // (those bits)
+    default: return StencilOp::Keep;
     }
+}
+inline Compare compare(uint32_t f) {
+    constexpr Compare by_number[8] = {Compare::Never, Compare::Less, Compare::Equal, Compare::LessEqual,
+                                      Compare::Greater, Compare::NotEqual, Compare::GreaterEqual, Compare::AlwaysPass};
+    return by_number[f & 7];
 }
 inline uint32_t u32(const uint8_t* row, int o) {
     uint32_t v;
@@ -101,7 +123,7 @@ inline void blend(NativeFixedState& s, const uint8_t* row) {
         s.color_src = blend_factor(u32(row, 8) & 0x1F), s.color_op = blend_op(u32(row, 0x10) & 7), s.color_dst = blend_factor(u32(row, 0xC) & 0x1F);
         s.alpha_src = blend_factor(u32(row, 0x14) & 0x1F), s.alpha_op = blend_op(u32(row, 0x1C) & 7), s.alpha_dst = blend_factor(u32(row, 0x18) & 0x1F);
     } else {
-        s.color_src = s.color_op = s.color_dst = s.alpha_src = s.alpha_op = s.alpha_dst = 0;
+        s.color_src = s.color_dst = s.alpha_src = s.alpha_dst = BlendFactor::Zero, s.color_op = s.alpha_op = BlendOp::Add;
     }
 }
 
@@ -141,23 +163,21 @@ inline void stencil_values(NativeFixedState& s, const uint8_t* st, uint8_t ref) 
 inline void stencil(NativeFixedState& s, const uint8_t* st, bool ref_from_state, uint8_t ref) {
     s.set(NativeFixedState::StencilTest, st[4] != 0);
     const bool two_sided = st[4] != 0;
-    auto ops = [&](int fail, int pass, int zfail, int func, uint8_t& a, uint8_t& b) {
-        a = uint8_t(stencil_op(u32(st, fail) & 0xF) | stencil_op(u32(st, pass) & 0xF) << 4);
-        b = uint8_t(stencil_op(u32(st, zfail) & 0xF) | (u32(st, func) & 7) << 4);
+    auto face = [&](int fail, int pass, int zfail, int func) {
+        return StencilFace(stencil_op(u32(st, fail) & 0xF), stencil_op(u32(st, pass) & 0xF), stencil_op(u32(st, zfail) & 0xF), compare(u32(st, func)));
     };
-    ops(0x10, 0xC, 0x14, 8, s.front_ops, s.front_zfail_cmp);
-    if (two_sided) ops(0x20, 0x1C, 0x24, 0x18, s.back_ops, s.back_zfail_cmp);
-    else s.back_ops = s.front_ops, s.back_zfail_cmp = s.front_zfail_cmp;
+    s.front = face(0x10, 0xC, 0x14, 8);
+    s.back = two_sided ? face(0x20, 0x1C, 0x24, 0x18) : s.front;
     s.stencil_writes = ((u32(st, 0x10) & 0xF) | (u32(st, 0xC) & 0xF) << 4 | (u32(st, 0x14) & 0xF) << 8 |
                         (u32(st, 0x20) & 0xF) << 12 | (u32(st, 0x1C) & 0xF) << 16 | (u32(st, 0x24) & 0xF) << 20) != 0;  // (the back ops count even when one-sided, as the console's word held them)
     stencil_values(s, st, ref_from_state && st[4] == 0 ? 0 : ref);
 }
 
 // set_stencil_preset's depth row (0x015d1cd0 / 0x015d1d70, 0xC bytes): depth test +4, depth write +5,
-// compare +8 (the console's compare functions are Vulkan's VkCompareOp values)
+// compare +8
 inline void depth(NativeFixedState& s, const uint8_t* row) {
     s.set(NativeFixedState::DepthTest, row[4] != 0), s.set(NativeFixedState::DepthWrite, row[5] != 0);
-    s.depth_compare = uint8_t(u32(row, 8) & 7);
+    s.depth_compare = compare(u32(row, 8));
 }
 
 inline void poly_offset(NativeFixedState& s, bool on) { s.set(NativeFixedState::DepthBias, on); }

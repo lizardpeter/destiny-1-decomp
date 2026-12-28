@@ -9,8 +9,8 @@
 #include <functional>
 #include <memory>
 #include "../src/device_lists.h"
-#include <cstdint>
 #include <vector>
+#include "../src/native_fixed_state.h"
 #include "../src/native_mapping_contract.h"
 #include "backend/buffer_binding.h"
 
@@ -20,25 +20,25 @@ extern std::atomic<uint64_t> g_queue_lock_wait_ns;  // (statistics: slow-frame r
 
 constexpr int kStages = 2;  // 0 = vertex, 1 = pixel
 
-// A draw's fixed-function state in Vulkan form, as the engine's state setters keep it in the device
+// A draw's fixed-function state, in no graphics API's numbers (vk/draw_state.h has Vulkan's), as the engine's state setters keep it in the device
 // context (native_fixed_state.h), shared by every draw that uses it: render_state() interns it,
 // Bound::state names it.
-// Values that change per draw without changing the pipeline (stencil reference and masks, depth
-// bias amounts, viewport) stay beside it.
+// Values that change per draw without changing the pipeline (stencil reference and masks, viewport) stay beside it.
 struct RenderState {
     uint8_t prim = 4;                        // engine primitive (topology; rect/quad lists expand)
-    uint8_t cull = 0, front_face = 0;        // VkCullModeFlags, VkFrontFace
-    uint8_t depth_bias = 0;
-    uint8_t depth_test = 0, depth_write = 0, depth_compare = 0, stencil_test = 0;
-    struct Face { uint8_t fail = 0, pass = 0, depth_fail = 0, compare = 0; } front, back;  // VkStencilOp / VkCompareOp
+    uint8_t cull_front = 0, cull_back = 0, depth_bias = 0;
+    uint8_t depth_test = 0, depth_write = 0, stencil_test = 0;
+    Compare depth_compare{};
+    StencilFace front, back;
     uint8_t stencil_writes = 0;              // some op changes the stencil
     uint8_t blend = 0;                       // blending requested (targets 0-3, where the format allows)
-    uint8_t color_src = 0, color_dst = 0, color_op = 0, alpha_src = 0, alpha_dst = 0, alpha_op = 0;  // VkBlendFactor / VkBlendOp
+    BlendFactor color_src{}, color_dst{}, alpha_src{}, alpha_dst{};
+    BlendOp color_op{}, alpha_op{};
     uint8_t depth_bounds = 0;                // drawn only where the depth already there is within Bound::depth_bounds
-    uint8_t pad[7] = {};                     // (up to write_mask: no byte may be left unset, states are told apart by their bytes)
+    uint8_t pad[3] = {};                     // (up to write_mask: no byte may be left unset, states are told apart by their bytes)
     uint32_t write_mask = 0;                 // 4 bits per colour target
 };
-static_assert(sizeof(RenderState) == 36 && std::has_unique_object_representations_v<RenderState>, "stored and compared as bytes");
+static_assert(sizeof(RenderState) == 28 && std::has_unique_object_representations_v<RenderState>, "stored and compared as bytes");
 // The id of a state (thread-safe; ids are stable for the process).
 uint32_t render_state(const RenderState& s);
 const RenderState& render_state_of(uint32_t id);

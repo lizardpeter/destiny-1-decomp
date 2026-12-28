@@ -9,14 +9,12 @@ inline ng::RenderState to_render_state(uint8_t prim, const NativeFixedState& f) 
     using F = NativeFixedState;
     ng::RenderState r{};
     r.prim = prim;
-    r.cull = uint8_t((f.flags & F::CullFront ? 1 : 0) | (f.flags & F::CullBack ? 2 : 0));  // VK_CULL_MODE_FRONT_BIT / BACK_BIT
-    r.front_face = 0;  // VK_FRONT_FACE_COUNTER_CLOCKWISE (no setter changes the engine's winding)
+    r.cull_front = (f.flags & F::CullFront) != 0, r.cull_back = (f.flags & F::CullBack) != 0;
     r.depth_bias = (f.flags & F::DepthBias) != 0;
     r.depth_test = (f.flags & F::DepthTest) != 0, r.depth_write = (f.flags & F::DepthWrite) != 0;
     r.depth_compare = f.depth_compare, r.depth_bounds = (f.flags & F::DepthBounds) != 0;
     r.stencil_test = (f.flags & F::StencilTest) != 0;
-    r.front = {uint8_t(f.front_ops & 0xF), uint8_t(f.front_ops >> 4), uint8_t(f.front_zfail_cmp & 0xF), uint8_t(f.front_zfail_cmp >> 4)};
-    r.back = {uint8_t(f.back_ops & 0xF), uint8_t(f.back_ops >> 4), uint8_t(f.back_zfail_cmp & 0xF), uint8_t(f.back_zfail_cmp >> 4)};
+    r.front = f.front, r.back = f.back;
     r.stencil_writes = f.stencil_writes;
     r.blend = (f.flags & F::Blend) != 0;
     r.color_src = f.color_src, r.color_dst = f.color_dst, r.color_op = f.color_op;

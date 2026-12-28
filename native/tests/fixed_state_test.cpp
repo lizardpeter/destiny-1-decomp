@@ -1,6 +1,6 @@
-// The engine's state setters keep Vulkan state (native_fixed_state.h) where the console build kept GPU
+// The engine's state setters keep the renderer's state (native_fixed_state.h) where the console build kept GPU
 // register words. This checks, over random sequences of setter calls with random preset rows, that the
-// draw state (native_fixed_render_state.h) is exactly what the register-word path gave: the console's
+// draw state (native_fixed_render_state.h), as Vulkan is given it, is exactly what the register-word path gave: the console's
 // packing (the Gnm helpers the faithful setters call, as in src/.../gfx/device_context.cpp) decoded by the
 // renderer's former convert_state and stencil_dynamic, kept here as the reference.
 #include <vulkan/vulkan_core.h>
@@ -11,6 +11,7 @@
 #include <random>
 
 #include "native_fixed_render_state.h"
+#include "vk/draw_state.h"
 
 namespace {
 int failures = 0;
@@ -80,10 +81,17 @@ VkStencilOp stencil_op(uint32_t o) {
     default: return VK_STENCIL_OP_KEEP;
     }
 }
-struct Old { d1::ng::RenderState r; uint8_t stencil_op = 0, ref_from_op = 0; };
+// (that decode's result: Vulkan's values)
+struct VkState {
+    uint8_t prim = 4, cull = 0, front_face = 0, depth_bias = 0, depth_test = 0, depth_write = 0, depth_compare = 0, stencil_test = 0;
+    struct Face { uint8_t fail = 0, pass = 0, depth_fail = 0, compare = 0; } front, back;
+    uint8_t stencil_writes = 0, blend = 0, color_src = 0, color_dst = 0, color_op = 0, alpha_src = 0, alpha_dst = 0, alpha_op = 0;
+    uint32_t write_mask = 0;
+};
+struct Old { VkState r; uint8_t stencil_op = 0, ref_from_op = 0; };
 Old convert_state(uint8_t prim, uint32_t su_sc_mode, uint32_t blend, uint32_t target_mask, uint32_t depth_ctl, uint32_t stencil_ctl) {
     Old o;
-    d1::ng::RenderState& r = o.r;
+    VkState& r = o.r;
     r.prim = prim;
     r.cull = uint8_t((su_sc_mode & 1 ? VK_CULL_MODE_FRONT_BIT : 0) | (su_sc_mode & 2 ? VK_CULL_MODE_BACK_BIT : 0));
     r.front_face = uint8_t((su_sc_mode & 4) ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
@@ -91,7 +99,7 @@ Old convert_state(uint8_t prim, uint32_t su_sc_mode, uint32_t blend, uint32_t ta
     r.depth_test = depth_ctl >> 1 & 1, r.depth_write = depth_ctl >> 2 & 1, r.depth_compare = uint8_t(depth_ctl >> 4 & 7);
     r.stencil_test = depth_ctl & 1;
     auto face = [](uint32_t func, uint32_t ops) {
-        return d1::ng::RenderState::Face{uint8_t(stencil_op(ops & 0xF)), uint8_t(stencil_op(ops >> 4 & 0xF)),
+        return VkState::Face{uint8_t(stencil_op(ops & 0xF)), uint8_t(stencil_op(ops >> 4 & 0xF)),
                                      uint8_t(stencil_op(ops >> 8 & 0xF)), uint8_t(func & 7)};
     };
     r.front = face(depth_ctl >> 8, stencil_ctl);
@@ -132,14 +140,19 @@ void stencil_dynamic(const Old& o, uint32_t refmask, uint32_t& ref, uint32_t& wr
     if (value >= 0 && o.ref_from_op) ref = uint32_t(value);
 }
 
-bool same(const d1::ng::RenderState& a, const d1::ng::RenderState& b) {
-    return a.prim == b.prim && a.cull == b.cull && a.front_face == b.front_face && a.depth_bias == b.depth_bias &&
-           a.depth_test == b.depth_test && a.depth_write == b.depth_write && a.depth_compare == b.depth_compare &&
-           a.stencil_test == b.stencil_test && std::memcmp(&a.front, &b.front, sizeof a.front) == 0 &&
-           std::memcmp(&a.back, &b.back, sizeof a.back) == 0 && a.stencil_writes == b.stencil_writes &&
-           a.blend == b.blend && a.color_src == b.color_src && a.color_dst == b.color_dst && a.color_op == b.color_op &&
-           a.alpha_src == b.alpha_src && a.alpha_dst == b.alpha_dst && a.alpha_op == b.alpha_op &&
-           a.write_mask == b.write_mask;
+// The neutral state, as Vulkan is given it (vk/draw_state.h).
+bool same(const VkState& a, const d1::ng::RenderState& b) {
+    namespace to = d1::vk;
+    auto face = [](const VkState::Face& x, const d1::StencilFace& y) {
+        return x.fail == to::stencil_op(y.fail()) && x.pass == to::stencil_op(y.pass()) && x.depth_fail == to::stencil_op(y.depth_fail()) &&
+               x.compare == to::compare_op(y.compare());
+    };
+    return a.prim == b.prim && a.cull == to::cull_mode(b.cull_front, b.cull_back) && a.front_face == to::kFrontFace && a.depth_bias == b.depth_bias &&
+           a.depth_test == b.depth_test && a.depth_write == b.depth_write && a.depth_compare == to::compare_op(b.depth_compare) &&
+           a.stencil_test == b.stencil_test && face(a.front, b.front) && face(a.back, b.back) && a.stencil_writes == b.stencil_writes &&
+           a.blend == b.blend && a.color_src == to::blend_factor(b.color_src) && a.color_dst == to::blend_factor(b.color_dst) &&
+           a.color_op == to::blend_op(b.color_op) && a.alpha_src == to::blend_factor(b.alpha_src) && a.alpha_dst == to::blend_factor(b.alpha_dst) &&
+           a.alpha_op == to::blend_op(b.alpha_op) && a.write_mask == b.write_mask;
 }
 }  // namespace
 

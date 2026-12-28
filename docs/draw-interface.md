@@ -264,7 +264,7 @@ reliably); two recording stalls of 130-145 ms without new shaders or pipelines, 
 
 - **Setters keep only the engine's own state.** Each one updates exactly the `D` fields its original
   body writes (other engine code reads them) and nothing else: no Gnm calls, no console command buffer.
-- **State is native when it is set.** A setter that has a Vulkan meaning stores it in Vulkan form on the
+- **State is native when it is set.** A setter stores what it means, in no graphics API's numbers, on the
   thread's native context: blend/depth/stencil/raster presets become pipeline-state indices once,
   shaders become pipeline stages, textures become bindless views (piece 1), render targets become
   attachments.
@@ -282,7 +282,7 @@ reliably); two recording stalls of 130-145 ms without new shaders or pipelines, 
 2. Native per-thread state: blend, depth, stencil and polygon-offset presets converted once from the
    engine's tables into Vulkan pipeline state; shaders and render targets resolved at set time.
    Fixed-function state: done. A draw carries a `RenderState` id (`ng::render_state`): the
-   primitive, cull, depth, stencil and blend state in Vulkan form, built once per distinct
+   primitive, cull, depth, stencil and blend state (each backend converts it: `vk/draw_state.h`, `dx12/draw_state.h`), built once per distinct
    combination of what the preset setters left in the context (111 in Earth patrol, 65 in orbit) and
    shared by every draw. Pipelines are keyed by it and built from it, the persistent pipeline specs
    store it (`.specs.v3`), and the stencil reference and write mask are worked out from it; no

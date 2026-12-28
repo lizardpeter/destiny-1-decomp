@@ -40,8 +40,7 @@ void Device::clear_stencil(Commands& c, uint8_t value, uint8_t mask) {
             NativeFixedState s{};
             s.flags = NativeFixedState::StencilTest;
             s.stencil_write_mask = mask;
-            s.front_ops = s.back_ops = 2 << 4; // pass: replace
-            s.front_zfail_cmp = s.back_zfail_cmp = 7 << 4; // always
+            s.front = s.back = {StencilOp::Keep, StencilOp::Replace, StencilOp::Keep, Compare::AlwaysPass};
             state = pipeline({gamma_vs, sizeof gamma_vs}, {}, {}, s, Formats{{}, true}, {}, {}, Assembly::Triangles);
         }
         clear = state.Get();

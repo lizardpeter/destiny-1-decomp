@@ -754,7 +754,7 @@ struct Renderer {
         uint16_t depth_fmt = 0;
         uint8_t depth_stencil = 0, tex_dk[2][16] = {}, pad[9] = {};
     };
-    static_assert(sizeof(DiskPipeSpec) == 184, "no implicit padding: specs are hashed and stored as bytes");
+    static_assert(sizeof(DiskPipeSpec) == 176, "no implicit padding: specs are hashed and stored as bytes");
     // The game's shaders, converted ahead of time (backend/shader_library). What a draw needs that is not in it
     // is converted here and added: counted, by what was new (a variant of a known program / the program /
     // no content to name it by), and named in the log.

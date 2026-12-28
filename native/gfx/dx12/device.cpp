@@ -1,4 +1,5 @@
 #include "device.h"
+#include "draw_state.h"
 #include "native_input.h"
 #include "../recompile.h"
 #include <cstdio>
@@ -263,34 +264,22 @@ ComPtr<ID3D12PipelineState> Device::pipeline(D3D12_SHADER_BYTECODE vs, D3D12_SHA
     auto& ds = d.DepthStencilState;
     ds.DepthEnable = (state.flags & F::DepthTest) != 0;
     ds.DepthWriteMask = state.flags & F::DepthWrite ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-    if (state.depth_compare > 7) throw std::invalid_argument("bad depth compare");
-    ds.DepthFunc = D3D12_COMPARISON_FUNC(state.depth_compare + 1);
+    ds.DepthFunc = compare_op(state.depth_compare);
     ds.StencilEnable = (state.flags & F::StencilTest) != 0;
     ds.StencilReadMask = state.stencil_compare_mask;
     ds.StencilWriteMask = state.stencil_write_mask;
-    auto face = [](uint8_t ops, uint8_t zcmp) {
-        if ((ops | zcmp) & 0x88) throw std::invalid_argument("bad stencil state");
-        return D3D12_DEPTH_STENCILOP_DESC{D3D12_STENCIL_OP((ops & 7) + 1),
-            D3D12_STENCIL_OP((zcmp & 7) + 1), D3D12_STENCIL_OP((ops >> 4) + 1),
-            D3D12_COMPARISON_FUNC((zcmp >> 4) + 1)};
-    };
-    ds.FrontFace = face(state.front_ops, state.front_zfail_cmp);
-    ds.BackFace = face(state.back_ops, state.back_zfail_cmp);
+    ds.FrontFace = stencil_face(state.front);
+    ds.BackFace = stencil_face(state.back);
     auto& b = d.BlendState.RenderTarget[0];
     b.RenderTargetWriteMask = state.write_mask & 15;
     if (state.flags & F::Blend) {
-        static constexpr D3D12_BLEND factors[] = {D3D12_BLEND_ZERO, D3D12_BLEND_ONE, D3D12_BLEND_SRC_COLOR,
-            D3D12_BLEND_INV_SRC_COLOR, D3D12_BLEND_DEST_COLOR, D3D12_BLEND_INV_DEST_COLOR, D3D12_BLEND_SRC_ALPHA,
-            D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_DEST_ALPHA, D3D12_BLEND_INV_DEST_ALPHA};
-        if (state.color_src >= 10 || state.color_dst >= 10 || state.alpha_src >= 10 || state.alpha_dst >= 10 ||
-            state.color_op > 4 || state.alpha_op > 4) throw std::invalid_argument("unsupported DX12 blend");
         b.BlendEnable = TRUE;
-        b.SrcBlend = factors[state.color_src];
-        b.DestBlend = factors[state.color_dst];
-        b.SrcBlendAlpha = factors[state.alpha_src];
-        b.DestBlendAlpha = factors[state.alpha_dst];
-        b.BlendOp = D3D12_BLEND_OP(1 + state.color_op);
-        b.BlendOpAlpha = D3D12_BLEND_OP(1 + state.alpha_op);
+        b.SrcBlend = blend_factor(state.color_src);
+        b.DestBlend = blend_factor(state.color_dst);
+        b.SrcBlendAlpha = blend_factor(state.alpha_src);
+        b.DestBlendAlpha = blend_factor(state.alpha_dst);
+        b.BlendOp = blend_op(state.color_op);
+        b.BlendOpAlpha = blend_op(state.alpha_op);
     }
     d.SampleMask = UINT_MAX;
     d.SampleDesc.Count = 1;

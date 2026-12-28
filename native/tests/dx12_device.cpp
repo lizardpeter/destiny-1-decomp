@@ -157,8 +157,8 @@ int main(int argc, char** argv) try {
         auto* textured = fixture.sample.data();
         d1::NativeFixedState state{};
         state.flags = state.DepthTest | state.DepthWrite | state.StencilTest;
-        state.depth_compare = 1;  // LESS: a second draw at the same depth must fail
-        state.front_zfail_cmp = state.back_zfail_cmp = 2 << 4;  // EQUAL
+        state.depth_compare = d1::Compare::Less;  // a second draw at the same depth must fail
+        state.front = state.back = {d1::StencilOp::Keep, d1::StencilOp::Keep, d1::StencilOp::Keep, d1::Compare::Equal};
         state.stencil_compare_mask = 255;
         state.stencil_ref = 17;
         state.write_mask = 15;

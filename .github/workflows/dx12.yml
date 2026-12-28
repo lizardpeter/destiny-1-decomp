@@ -29,6 +29,7 @@ jobs:
           mkdir llvm dxc
           curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/20250114/llvm-mingw-20250114-ucrt-ubuntu-20.04-x86_64.tar.xz | tar -xJ -C llvm --strip-components=1
           curl -fsSL https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/linux_dxc_2025_07_14.x86_64.tar.gz | tar xz -C dxc
+          chmod +x dxc/bin/*
           SPIRV_CROSS="$PWD/cross" LLVM_MINGW="$PWD/llvm" PATH="$PWD/dxc/bin:$PATH" bash native/gfx/dx12/build-test.sh
       - name: Audit enhanced graphics calls
         run: LLVM_MINGW="$PWD/llvm" bash native/gfx/dx12/check-engine.sh
