@@ -578,7 +578,7 @@ async fn session(sock: TcpStream, role: Role) -> std::io::Result<()> {
                     info!("bap: request {:#x} changed the profile; pushed it ({} bytes)", req.id, n.len());
                 }
                 // an item picked up, bought, put on or gone: the character's own view, and the one of what it holds
-                let items = matches!(req.id, crate::loot::CLAIM | crate::trade::BUY | crate::trade::EQUIP | crate::trade::UNEQUIP | crate::trade::ACTION | crate::quests::ANSWER);
+                let items = matches!(req.id, crate::loot::CLAIM | crate::trade::BUY | crate::trade::EQUIP | crate::trade::UNEQUIP | crate::trade::ACTION | crate::trade::MARK | crate::quests::ANSWER);
                 if items && invest::take_profile_dirty() {
                     let n = invest::queuez_update(&own_view(&subscribed));
                     notify_seq += 1;

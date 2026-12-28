@@ -75,6 +75,11 @@ pub fn activity_event(e: ActivityEvent) -> Option<Granted> {
     let amount = combat_xp(e);
     let g = grant_active(COMBAT_XP, amount)?;
     tracing::info!("rewards: {e:?}: {amount} combat xp to character {}: level {} -> {}", g.character, g.level_before, g.level_after);
+    match e {
+        ActivityEvent::Completed { activity } => crate::quests::happened(Some(&crate::quests::Event::Completed(activity))),
+        ActivityEvent::Kill { .. } if g.level_after != g.level_before => crate::quests::happened(None),
+        ActivityEvent::Kill { .. } => {}
+    }
     crate::invest::mark_profile_dirty();
     Some(g)
 }
@@ -277,6 +282,29 @@ pub fn grant_active(category: usize, amount: i32) -> Option<Granted> {
     })
 }
 
+/// A grant to character `k` of an account at hand (inside account::with).
+pub fn grant_with(a: &mut crate::account::Account, k: usize, category: usize, amount: i32, state: &Unlocks) -> Option<Granted> {
+    let mut account = std::mem::take(&mut a.records);
+    let r = grant(&mut account, &mut a.characters[k], category, amount, state);
+    a.records = account;
+    r
+}
+
+/// Points for one progression of character `k`, e.g. its standing with the Vanguard: a category of just that one. A
+/// character that has no record of it yet gets one.
+pub fn grant_progression(a: &mut crate::account::Account, k: usize, progression: i16, amount: i32, state: &Unlocks) -> Option<Granted> {
+    progression::definitions().progression(progression)?;
+    let ch = &mut a.characters[k];
+    if !ch.records.iter().any(|r| r.progression == progression) {
+        ch.records.push(Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression });
+    }
+    let only = progression::GrantCategory { hash: 0, all_items: false, progressions: vec![progression], counters: vec![] };
+    let mut account = std::mem::take(&mut a.records);
+    let r = grant_to(&mut account, &mut a.characters[k], &only, amount, state);
+    a.records = account;
+    r
+}
+
 /// The grant itself, on the records of an account (its list of account-scope records) and a
 /// character.
 pub fn grant(
@@ -286,8 +314,11 @@ pub fn grant(
     amount: i32,
     state: &Unlocks,
 ) -> Option<Granted> {
+    grant_to(account, ch, progression::definitions().categories.get(category)?, amount, state)
+}
+
+fn grant_to(account: &mut Vec<Record>, ch: &mut crate::account::Character, category: &progression::GrantCategory, amount: i32, state: &Unlocks) -> Option<Granted> {
     let defs = progression::definitions();
-    let category = defs.categories.get(category)?;
     // the account's records at their definition's account slot, as the client keeps them
     let mut slots = vec![Record { total: 0, accumulator_a: 0, accumulator_b: 0, progression: -1 }; 127];
     for r in account.iter() {

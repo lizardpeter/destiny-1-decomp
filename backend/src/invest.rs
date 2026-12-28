@@ -1353,7 +1353,7 @@ pub fn profile_baseline() -> FamilyUpdate {
         c[15] = Some(Struct(st));
         objects.push(Object { ty: TYPE_ACTIVE_CHARACTER, soid: ch.id, value: Struct(vec![Some(Struct(c))]) });
         // the character's items as inventory items (slot 3)
-        for (id, v) in crate::gear::item_values(ch.id, &ch.items).into_iter().chain(crate::gear::item_values(ch.id, &ch.lost_items)) {
+        for (id, v) in crate::gear::item_values(&ch, &ch.items).into_iter().chain(crate::gear::item_values(&ch, &ch.lost_items)) {
             objects.push(Object { ty: crate::gear::TYPE_ITEM, soid: id, value: v });
         }
     }
@@ -1641,7 +1641,7 @@ pub fn respond(req: &Request) -> Option<Vec<u8>> {
             empty_response(req.id)
         }
         // buying, wearing, dismantling (crate::trade); the caller then pushes the profile and the peer view
-        id @ (crate::quests::ANSWER | crate::trade::BUY | crate::trade::EQUIP | crate::trade::UNEQUIP | crate::trade::ACTION) => {
+        id @ (crate::quests::ANSWER | crate::trade::BUY | crate::trade::EQUIP | crate::trade::UNEQUIP | crate::trade::ACTION | crate::trade::MARK) => {
             match crate::trade::answer(id, req.body.as_ref().unwrap_or(&Struct(vec![]))) {
                 Ok(said) => tracing::info!("trade: {said}"),
                 Err(e) => tracing::warn!("trade: {id:#x}: {e}"),
@@ -1709,7 +1709,7 @@ mod tests {
         assert!(show(c[5].as_ref().unwrap()).starts_with(&format!("[{}, {},", crate::account::FIRST_ITEM_ID, crate::account::FIRST_ITEM_ID + 1)), "{}", show(c[5].as_ref().unwrap()));
         let inv = show(c[3].as_ref().unwrap());
         let free = "{-1}, ".repeat(40);
-        assert!(inv.starts_with(&format!("{{8, [{free}{{713, {}, 1}}, {{-1}}", crate::account::FIRST_ITEM_ID)), "{inv}");
+        assert!(inv.starts_with(&format!("{{8, [{free}{{713, {}, 1, -, -}}, {{-1}}", crate::account::FIRST_ITEM_ID)), "{inv}");
         assert!(show(c[8].as_ref().unwrap()).starts_with("{2, [{0, 0, 0, 117}, {0, 0, 0, 118}"), "{}", show(c[8].as_ref().unwrap()));
         assert!(show(c[17].as_ref().unwrap()).starts_with("{1, 3,"), "{}", show(c[17].as_ref().unwrap()));
         let items: Vec<&Object> = profile.objects.iter().filter(|o| o.ty == crate::gear::TYPE_ITEM).collect();
@@ -1878,7 +1878,7 @@ mod tests {
             let Some(Value::Struct(list)) = &profile[6] else { panic!() };
             let Some(Value::Array(e)) = &list[1] else { panic!() };
             e.iter().enumerate().filter_map(|(i, v)| match v {
-                Some(Value::Struct(f)) if f.len() == 3 => Some((i, f[1].as_ref().map(|v| v.int()))),
+                Some(Value::Struct(f)) if f.len() == 5 => Some((i, f[1].as_ref().map(|v| v.int()))),
                 _ => None,
             }).collect::<Vec<_>>()
         };

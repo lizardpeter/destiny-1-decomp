@@ -48,6 +48,16 @@ pub struct Item {
     /// what talent grid instance init made for an item the backend made (gear::make_instance).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Reported>,
+    /// How far each goal of a quest's step or a bounty is (crate::quests).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progress: Vec<i32>,
+    /// What the player set on it: 1 locked, 2 tracked (request 0x196).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub marks: u8,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 /// The instance data of an item: Bungie.net's, as reported, for an imported item; for an item the
@@ -549,7 +559,7 @@ pub const FIRST_ITEM_ID: i64 = 0x4D31_0000_1000_0000;
 pub fn new_item(a: &mut Account, offset: i64, hash: u32) -> Item {
     let id = FIRST_ITEM_ID + offset + a.items_created;
     a.items_created += 1;
-    Item { id, hash, quantity: 1, equipped: false, primary: None, record: None, reported: None }
+    Item { id, hash, quantity: 1, equipped: false, primary: None, record: None, reported: None, progress: vec![], marks: 0 }
 }
 
 /// Replace a player's stored account (`d1-backend import-bungie`); the family versions sent so far

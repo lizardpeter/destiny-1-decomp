@@ -285,14 +285,14 @@ mod tests {
         let state = crate::rewards::unlock_state(&[], 1500000000);
         for class in 0..3 {
             let mut item = crate::account::Item { id: 0x4D31_0000_0000_0100 + class, hash: crate::gear::starting_subclass(class),
-                quantity: 1, equipped: true, primary: None, record: None, reported: None };
+                quantity: 1, equipped: true, primary: None, record: None, reported: None, progress: vec![], marks: 0 };
             crate::gear::make_instance(&mut item, &state).unwrap();
             let rep = item.reported.as_ref().unwrap();
             let grid = grids().iter().find(|g| g.hash == rep.talent_grid).unwrap();
             assert_eq!(item.record.unwrap().progression, grid.progression);
             assert!(rep.nodes.iter().any(|n| n.0), "class {class}: no node active");
             assert!(rep.slots.unwrap().iter().any(|p| p[0] >= 0), "class {class}: no ability slot");
-            let values = crate::gear::item_values(1, std::slice::from_ref(&item));
+            let values = crate::gear::owned_item_values(1, crate::gear::OWNER_CHARACTER, std::slice::from_ref(&item));
             let crate::invest::Value::Struct(m) = &values[0].1 else { panic!() };
             let Some(crate::invest::Value::Struct(data)) = &m[5] else { panic!("no instance data") };
             assert!(data[0].is_some() && data[1].is_some() && data[2].is_some() && data[3].is_some() && data[5].is_some());

@@ -820,9 +820,27 @@ answers that name a reward bundle each (a table retail clients do not have). The
 vendor, i16 conversation, i16 answer, i32 sale}`. `tools/packages/quests.py` writes both (`quests.tsv`, 130 lines;
 `quest_offers.tsv`, the 107 conversations that are up while a line's counter is 0).
 
-The backend (`backend/src/quests.rs`): the first answer puts the counter at the first step and gives its item; the second puts it
-there and sets the flag, and then the Abandoned Quest Kiosk (vendor 34) sells the step's item for nothing. That is
-inferred from those conditions. Left: what moves a quest to its next step, and handing one in (what it pays is not known).
+An item with goals (a step, a bounty) has them at `+0x20`: rows of the objective table (`80a5ffbf`: `+4` the counter, `+0x20` how
+many), `+0x14` whether all are needed or one, `+0x15` whether it goes by itself when they are met (steps) or is handed in (bounties). The
+counters are the item's own: member 7 of its object (`0x80801732`, 8 x i32). The rewards it shows are six `{u16 item, i32 amount}` behind
+the class word `0x80801908`. Every bounty states its amounts; most steps state 0. The bundles that are paid (`+0x10`, `+0x12`) index the
+table retail clients do not have.
+
+`quests.py` also writes `quest_talks.tsv` (333 conversations that end a step: up while its line's counter is at the step and its
+goal's is 0) and `quest_items.tsv` (1,083 items: goals and rewards). The client has only a goal's text, so what one counts is read from
+Bungie's manifest: `level`, `activity`, `salvage`, `equip`, `bounty`; `-` is one the backend cannot see.
+
+The backend (`backend/src/quests.rs`) does what the client's own copy of the server's routine does (`0026ea60`, `0026ebf0`,
+`0026ef30`). While a step's goals are met, the step goes, its rewards come, the counter takes the next step's value and its item comes;
+after the last the counter stays. A bounty with its goals met is handed in by its action (`0x192`); any other item with goals is given up
+by it, and the Abandoned Quest Kiosk (vendor 34) then sells a quest's step for nothing (inferred from its conditions).
+
+- Rewards paid: those shown. **Placeholders**: the amounts where 0 is stated, and which gear "Armor Upgrade" or "Legendary Weapon" is.
+- 424 of 642 steps can be done, and 26 of 130 lines from first to last (a test runs them). Of 403 bounties, 14.
+- Not seen: kills by weapon, ability or enemy, most Crucible goals, patrols, public events, days passing.
+
+An item's marks are the inventory row's member 4 (`0x808016E0` `+0x18`): 1 locked, 2 tracked. The client sets them with `0x196`
+`0x80801A03 {item, i32 marks}`; a locked item is not dismantled.
 
 ## Activities
 

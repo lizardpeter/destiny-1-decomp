@@ -896,12 +896,16 @@ pub const OWNER_ACCOUNT: i64 = 0;
 pub const OWNER_CHARACTER: i64 = 1;
 
 /// The item objects for a character's items.
-pub fn item_values(character: i64, items: &[crate::account::Item]) -> Vec<(i64, Value)> {
-    owned_item_values(character, OWNER_CHARACTER, items)
+pub fn item_values(ch: &crate::account::Character, items: &[crate::account::Item]) -> Vec<(i64, Value)> {
+    values_of(ch.id, OWNER_CHARACTER, items, Some(ch))
 }
 
 /// The item objects for items of an owner of the given scope.
 pub fn owned_item_values(owner: i64, scope: i64, items: &[crate::account::Item]) -> Vec<(i64, Value)> {
+    values_of(owner, scope, items, None)
+}
+
+fn values_of(owner: i64, scope: i64, items: &[crate::account::Item], ch: Option<&crate::account::Character>) -> Vec<(i64, Value)> {
     use Value::*;
     items
         .iter()
@@ -960,6 +964,7 @@ pub fn owned_item_values(owner: i64, scope: i64, items: &[crate::account::Item])
             if data.iter().any(Option::is_some) {
                 m[5] = Some(Struct(data));
             }
+            m[7] = crate::quests::values(ch, inst).map(|v| Array(v.into_iter().map(|n| Some(Int(n as i64))).collect()));
             (inst.id, Struct(m))
         })
         .collect()

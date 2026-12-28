@@ -72,7 +72,7 @@ pub fn bucket(code: u8) -> Option<&'static Bucket> {
 }
 
 /// One entry: (item index, instance id, quantity).
-pub type Entry = (i64, i64, i32);
+pub type Entry = (i64, i64, i32, u8);
 
 /// The entries of one list, each item in its bucket's section: an item whose units are
 /// instances takes one entry, its instance id with quantity 1; a stack takes as many entries
@@ -144,7 +144,7 @@ fn fill<'a>(items: impl IntoIterator<Item = (&'a Item, Option<&'static Bucket>)>
                 errors.push(format!("item {} ({}): bucket {} is full ({} entries)", inst.id, inst.hash, b.code, b.entries));
                 break;
             };
-            out[free] = Some((row.index, if row.unique { inst.id } else { 0 }, take));
+            out[free] = Some((row.index, if row.unique { inst.id } else { 0 }, take, inst.marks));
             left -= take;
         }
     }
@@ -190,7 +190,7 @@ pub fn list_value(entries: &[Option<Entry>]) -> Value {
         .iter()
         .map(|e| {
             Some(Struct(match *e {
-                Some((index, id, quantity)) => vec![Some(Int(index)), Some(Int(id)), Some(Int(quantity as i64))],
+                Some((index, id, quantity, marks)) => vec![Some(Int(index)), Some(Int(id)), Some(Int(quantity as i64)), None, (marks != 0).then(|| Int(marks as i64))],
                 None => vec![Some(Int(-1))],
             }))
         })
@@ -336,7 +336,7 @@ mod tests {
     use super::*;
 
     fn item(id: i64, hash: u32, quantity: i32) -> Item {
-        Item { id, hash, quantity, equipped: false, primary: None, record: None, reported: None }
+        Item { id, hash, quantity, equipped: false, primary: None, record: None, reported: None, progress: vec![], marks: 0 }
     }
 
     const GLIMMER: u32 = 3159615086;
@@ -374,16 +374,16 @@ mod tests {
                          item(0, material.hash, material.max_stack * 2 + 3), item(0, VANGUARD_MARKS, 40), item(0, GLIMMER, 900)];
         let (ch, errors) = entries(&items, List::Character);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(ch[93], Some((weapon.index, 10, 1)));
-        assert_eq!(ch[94], Some((weapon.index, 12, 1)));
-        assert_eq!(ch[43], Some((helmet.index, 11, 1)));
-        assert_eq!(ch[0..3], [Some((material.index, 0, material.max_stack)), Some((material.index, 0, material.max_stack)),
-                              Some((material.index, 0, 3))]);
+        assert_eq!(ch[93], Some((weapon.index, 10, 1, 0)));
+        assert_eq!(ch[94], Some((weapon.index, 12, 1, 0)));
+        assert_eq!(ch[43], Some((helmet.index, 11, 1, 0)));
+        assert_eq!(ch[0..3], [Some((material.index, 0, material.max_stack, 0)), Some((material.index, 0, material.max_stack, 0)),
+                              Some((material.index, 0, 3, 0))]);
         let marks = bucket(32).unwrap().first;
-        assert_eq!(ch[marks], Some((gear::by_hash(VANGUARD_MARKS).unwrap().index, 0, 40)));
+        assert_eq!(ch[marks], Some((gear::by_hash(VANGUARD_MARKS).unwrap().index, 0, 40, 0)));
         assert_eq!(ch.iter().flatten().count(), 7, "Glimmer is not the character's");
         let (acc, _) = entries(&items, List::Account);
-        assert_eq!(acc[308], Some((869, 0, 900)));
+        assert_eq!(acc[308], Some((869, 0, 900, 0)));
         assert_eq!(acc.iter().flatten().count(), 1);
         // a full section
         let many: Vec<Item> = (0..11).map(|i| item(100 + i, weapon.hash, 1)).collect();
@@ -410,11 +410,11 @@ mod tests {
         let (acc, errors) = account_entries(&vault, &carried);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].contains("bucket 6"), "{errors:?}");
-        assert_eq!(acc[200], Some((weapon.index, 20, 1)));
-        assert_eq!(acc[20], Some((helmet.index, 21, 1)));
-        assert_eq!(acc[128], Some((material.index, 0, 5)));
-        assert_eq!(acc[308], Some((869, 0, 700)));
-        assert_eq!(acc[309], Some((873, 0, 3)), "Silver a character carries is the account's");
+        assert_eq!(acc[200], Some((weapon.index, 20, 1, 0)));
+        assert_eq!(acc[20], Some((helmet.index, 21, 1, 0)));
+        assert_eq!(acc[128], Some((material.index, 0, 5, 0)));
+        assert_eq!(acc[308], Some((869, 0, 700, 0)));
+        assert_eq!(acc[309], Some((873, 0, 3, 0)), "Silver a character carries is the account's");
         assert_eq!(acc.iter().flatten().count(), 5, "the carried weapon is the character's");
     }
 
@@ -434,7 +434,7 @@ mod tests {
         let mut lost = vec![item(200, weapon.hash, 1)];
         let (out, errors) = character_entries(&ch, &lost);
         assert!(errors.is_empty());
-        assert_eq!(out[189], Some((weapon.index, 200, 1)), "the first entry of Lost Items");
+        assert_eq!(out[189], Some((weapon.index, 200, 1, 0)), "the first entry of Lost Items");
         assert!(lost_items_room(&lost));
         assert!(!lost_items_room(&(0..20).map(|i| item(300 + i, weapon.hash, 1)).collect::<Vec<_>>()));
         // claimed with the section full: refused; with room: back in the special weapons
@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(vault.iter().map(|i| (i.id, i.quantity)).collect::<Vec<_>>(), vec![(40, 1), (0, 6)]);
         let (acc, errors) = account_entries(&vault, std::iter::empty());
         assert!(errors.is_empty());
-        assert_eq!((acc[200], acc[128]), (Some((weapon.index, 40, 1)), Some((material.index, 0, 6))));
+        assert_eq!((acc[200], acc[128]), (Some((weapon.index, 40, 1, 0)), Some((material.index, 0, 6, 0))));
         transfer_(Direction::FromVault, &mut ch, &mut vault, 0, material.hash, 6).unwrap();
         assert_eq!(ch[1].quantity, 10);
         assert_eq!(vault.len(), 1);

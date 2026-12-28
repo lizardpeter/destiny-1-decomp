@@ -133,6 +133,8 @@ fn item(it: &Json, index: &HashMap<u32, usize>) -> Result<Item, String> {
         return Err(format!("item {hash}: invalid stackSize {quantity}"));
     }
     Ok(Item {
+        progress: vec![],
+        marks: optional::<bool>(it, "locked")? as u8,
         id,
         hash,
         quantity,
@@ -597,7 +599,7 @@ pub mod tests {
         assert!(rolled > 100, "{rolled}");
         // the item object: level 60 (attack 400 on the stat's curve), required level 40, quality 0,
         // and the instance data with the record, the grid and the bytes
-        let (_, Value::Struct(item)) = crate::gear::item_values(1, std::slice::from_ref(primary)).remove(0) else { panic!() };
+        let (_, Value::Struct(item)) = crate::gear::owned_item_values(1, crate::gear::OWNER_CHARACTER, std::slice::from_ref(primary)).remove(0) else { panic!() };
         assert_eq!(item[2], Some(Value::Struct(vec![Some(Value::Int(60)), Some(Value::Int(40)), Some(Value::Int(0))])));
         let Some(Value::Struct(data)) = &item[5] else { panic!() };
         // (nothing left to pay for: the material choice cannot be seen and is served as 0)
@@ -611,7 +613,7 @@ pub mod tests {
         let paying: Vec<_> = a.characters.iter().flat_map(|c| &c.items).filter(|i| !i.reported.as_ref().unwrap().materials.is_empty()).collect();
         assert_eq!(paying.len(), 7);
         let choice = |i: &crate::account::Item| {
-            let (_, Value::Struct(m)) = crate::gear::item_values(1, std::slice::from_ref(i)).remove(0) else { panic!() };
+            let (_, Value::Struct(m)) = crate::gear::owned_item_values(1, crate::gear::OWNER_CHARACTER, std::slice::from_ref(i)).remove(0) else { panic!() };
             let Some(Value::Struct(data)) = &m[5] else { panic!() };
             (crate::gear::by_hash(i.hash).unwrap().talent_grid, data[5].clone())
         };
@@ -640,7 +642,7 @@ pub mod tests {
             let (nodes, rolls) = crate::gear::instance_of(row, grid, i.reported.as_ref().unwrap()).unwrap();
             let slots = crate::gear::ability_slots(grid, &nodes, &rolls, None).unwrap();
             abilities.push((i.equipped, g, crate::grid_slots::ids(grid, &rolls, &slots)));
-            let (_, Value::Struct(m)) = crate::gear::item_values(1, std::slice::from_ref(i)).remove(0) else { panic!() };
+            let (_, Value::Struct(m)) = crate::gear::owned_item_values(1, crate::gear::OWNER_CHARACTER, std::slice::from_ref(i)).remove(0) else { panic!() };
             let Some(Value::Struct(data)) = &m[5] else { panic!() };
             assert!(matches!(&data[1], Some(Value::Array(l)) if l.len() == 5));
         }

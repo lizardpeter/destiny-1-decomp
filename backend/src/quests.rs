@@ -1,16 +1,22 @@
-//! Quests: what a vendor offers, taken or declined, and the step a character is at.
+//! Quests and bounties: what a vendor offers, taken or declined; the goals of what a character carries; what comes when
+//! they are met.
 //!
 //! A quest line has an unlock counter that holds the value of the step the character is at (0: never offered) and a flag
-//! for one that was declined or abandoned; the item of the step is carried in the Quests section. The lines, their steps and
-//! the offers are the client's own data (tools/packages/quests.py -> quests.tsv, quest_offers.tsv). What an answer pays is a
-//! reward bundle retail clients do not have; that taking a quest gives the first step's item and puts the counter at that
-//! step, and declining does the latter and sets the flag, is read from the conditions around them: the offer is up while
-//! the counter is 0, and the Abandoned Quest Kiosk (vendor 34) sells a step's item while the counter is there and the flag is on.
+//! for one that was declined or abandoned; the item of the step is carried in the Quests section. An item with goals keeps
+//! how far each is itself. When they are met, a step goes by itself and a bounty when the player hands it in: the item goes, its
+//! rewards come, and a line's next step does (0026ea60, 0026ebf0, 0026ef30: the client has the server's code for it). The
+//! lines, steps, goals, rewards and conversations are the client's own data (tools/packages/quests.py).
 //!
-//! Not here: what moves a quest on to its next step, and handing in a finished one (what it pays is not known).
+//! What an answer or a step pays is a reward bundle retail clients do not have; what is used here is the rewards the item shows.
+//! - The item says how much for bounties and a few lines. Where it says 0, the amounts are **placeholders** (`UNSTATED`).
+//! - Consecutive steps often show the same reward ("reach level 4", "talk to Cayde"): it is paid with the last of them.
+//! - "Armor Upgrade", "Legendary Weapon" and the like are gear for that slot, picked like an engram's (**placeholder**).
+//! What a goal counts is not in the client either; quest_items.tsv has it for the goals the backend can see. Not here: kills by weapon,
+//! ability or enemy, most of the Crucible's, patrols, public events, waiting for a day.
 
 use crate::account::Character;
-use std::{collections::HashMap, sync::OnceLock};
+use crate::trade::Work;
+use std::{collections::{HashMap, HashSet}, sync::OnceLock};
 
 /// {i8 vendor, i16 conversation, i16 answer, i32 sale (-1: none)}
 pub const ANSWER: u16 = 0x388;
@@ -20,10 +26,86 @@ pub struct Line {
     abandoned: i32,
     /// (counter value, item index)
     pub steps: Vec<(i32, usize)>,
+    rewards: Vec<(usize, i32)>,
+}
+
+/// What counts for a goal.
+#[derive(Clone, Debug, PartialEq)]
+enum Goal {
+    Unknown,
+    Level(i32),
+    /// one of these completed
+    Activity(HashSet<i32>),
+    /// a rare or legendary weapon of this type dismantled
+    Salvage(&'static str),
+    Equip { weapon: bool },
+    Bounty,
+}
+
+/// Something that happened, as goals count it.
+pub enum Event {
+    Completed(i32),
+    Dismantled(usize),
+    Equipped(usize),
+    Bounty,
+}
+
+/// An item with goals: a quest's step, or a bounty.
+struct Held {
+    all: bool,
+    by_itself: bool,
+    targets: Vec<i32>,
+    goals: Vec<Goal>,
+    rewards: Vec<(usize, i32)>,
 }
 
 fn table(text: &'static str) -> impl Iterator<Item = Vec<&'static str>> {
     text.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split('\t').collect())
+}
+
+/// `a:b,a:b`
+fn pairs(text: &str) -> Vec<(usize, i32)> {
+    text.split(',').filter(|s| !s.is_empty()).map(|s| {
+        let (a, b) = s.split_once(':').expect("item:amount");
+        (a.parse().expect("an item"), b.parse().expect("an amount"))
+    }).collect()
+}
+
+fn goal(text: &'static str) -> Goal {
+    match text.split_once(':') {
+        Some(("level", n)) => Goal::Level(n.parse().expect("a level")),
+        Some(("activity", rows)) => Goal::Activity(rows.split('/').map(|r| r.parse().expect("an activity")).collect()),
+        Some(("salvage", kind)) => Goal::Salvage(kind),
+        Some(("equip", kind)) => Goal::Equip { weapon: kind == "weapon" },
+        None if text == "bounty" => Goal::Bounty,
+        None if text == "-" => Goal::Unknown,
+        _ => panic!("goal {text:?}"),
+    }
+}
+
+fn held(item: usize) -> Option<&'static Held> {
+    static T: OnceLock<HashMap<usize, Held>> = OnceLock::new();
+    T.get_or_init(|| {
+        table(include_str!("../../analysis/ps4-0133/investment/quest_items.tsv"))
+            .map(|c| (c[0].parse().expect("an item"), Held {
+                all: c[1] == "1",
+                by_itself: c[2] == "1",
+                targets: c[3].split(',').map(|n| n.parse().expect("a target")).collect(),
+                goals: c[4].split(',').map(goal).collect(),
+                rewards: pairs(c[5]),
+            }))
+            .collect()
+    }).get(&item)
+}
+
+/// The step's item that a vendor's conversation ends.
+fn talk(vendor: i64, conversation: i64) -> Option<usize> {
+    static T: OnceLock<HashMap<(i64, i64), usize>> = OnceLock::new();
+    T.get_or_init(|| {
+        table(include_str!("../../analysis/ps4-0133/investment/quest_talks.tsv"))
+            .map(|c| ((c[0].parse().expect("a vendor"), c[1].parse().expect("a conversation")), c[2].parse().expect("an item")))
+            .collect()
+    }).get(&(vendor, conversation)).copied()
 }
 
 /// The quest lines by their own item's index.
@@ -36,7 +118,7 @@ pub fn lines() -> &'static HashMap<usize, Line> {
                     let (value, item) = s.split_once(':').expect("value:item");
                     (value.parse().expect("a value"), item.parse().expect("an item"))
                 });
-                (c[0].parse().expect("an item"), Line { counter: c[1].parse().expect("a counter"), abandoned: c[2].parse().expect("a flag"), steps: steps.collect() })
+                (c[0].parse().expect("an item"), Line { counter: c[1].parse().expect("a counter"), abandoned: c[2].parse().expect("a flag"), steps: steps.collect(), rewards: pairs(c[4]) })
             })
             .collect()
     })
@@ -56,19 +138,218 @@ fn offered(vendor: i64, conversation: i64) -> Option<(&'static Line, i64)> {
     offers.get(&(vendor, conversation)).map(|(quest, answers)| (&lines()[quest], *answers))
 }
 
-/// Answer an offer: the item it gives, if it does. Refused for a quest the character has had an answer for.
-pub fn answer(ch: &mut Character, vendor: i64, conversation: i64, reply: i64) -> Result<Option<usize>, String> {
-    let (line, answers) = offered(vendor, conversation).ok_or_else(|| format!("conversation {conversation} of vendor {vendor} offers no quest the backend knows"))?;
+fn index_of(item: &crate::account::Item) -> usize {
+    crate::gear::by_hash(item.hash).map_or(usize::MAX, |r| r.index as usize)
+}
+
+/// The line an item is a step of, and which.
+fn step_of(item: usize) -> Option<(&'static Line, usize)> {
+    static T: OnceLock<HashMap<usize, (usize, usize)>> = OnceLock::new();
+    T.get_or_init(|| lines().iter().flat_map(|(q, l)| l.steps.iter().enumerate().map(|(n, s)| (s.1, (*q, n)))).collect())
+        .get(&item).map(|&(q, n)| (&lines()[&q], n))
+}
+
+/// How far each goal of a carried item is.
+fn progress(ch: &Character, item: &crate::account::Item, held: &Held) -> Vec<i32> {
+    let level = || crate::invest::level(ch).0 as i32;
+    held.goals.iter().zip(&held.targets).enumerate().map(|(n, (goal, &target))| match goal {
+        Goal::Level(l) if level() >= *l => target,
+        _ => item.progress.get(n).copied().unwrap_or(0).min(target),
+    }).collect()
+}
+
+/// 0026e1c0
+fn met(ch: &Character, item: &crate::account::Item, held: &Held) -> bool {
+    let mut each = progress(ch, item, held).into_iter().zip(&held.targets).map(|(have, want)| have >= *want);
+    if held.all { each.all(|m| m) } else { each.any(|m| m) }
+}
+
+/// The goals' values an item object has (0x80801732 member 7: 8 x i32).
+pub fn values(ch: Option<&Character>, item: &crate::account::Item) -> Option<Vec<i32>> {
+    let held = held(index_of(item))?;
+    let mut v = ch.map_or_else(|| item.progress.clone(), |ch| progress(ch, item, held));
+    v.resize(8, 0);
+    Some(v)
+}
+
+/// Answer a vendor: take or decline what it offers, or tell it what a step was about.
+pub fn answer(on: &mut Work, vendor: i64, conversation: i64, reply: i64) -> Result<String, String> {
+    let k = on.k;
+    if let Some(item) = talk(vendor, conversation) {
+        let mine = on.a.characters[k].items.iter_mut().find(|i| index_of(i) == item).ok_or("no such step at hand")?;
+        mine.progress = held(item).ok_or("a step without goals")?.targets.clone();
+        settle(on);
+        return Ok(format!("told vendor {vendor} (conversation {conversation}), which ends item {item}"));
+    }
+    let (line, answers) = offered(vendor, conversation).ok_or_else(|| format!("conversation {conversation} of vendor {vendor} is about no quest the backend knows"))?;
     if !(0..answers).contains(&reply) {
         return Err(format!("no answer {reply}"));
     }
+    let ch = &mut on.a.characters[k];
     if ch.counters.get(&line.counter).is_some_and(|v| *v != 0) {
         return Err("that quest has its answer".to_string());
     }
     let (value, item) = line.steps[0];
     ch.counters.insert(line.counter, value);
     ch.flags.insert(line.abandoned, if reply == 0 { 1 } else { 2 });
-    Ok((reply == 0).then_some(item))
+    if reply != 0 {
+        return Ok(format!("declined the quest of vendor {vendor}, conversation {conversation}"));
+    }
+    on.receive(item, 1, 0, 0)?;
+    settle(on);
+    Ok(format!("took the quest of vendor {vendor}, conversation {conversation}: item {item}"))
+}
+
+/// The action of an item with goals: a bounty that is done is handed in, anything else is given up. None: it has none.
+pub fn act(on: &mut Work, instance: i64) -> Option<Result<String, String>> {
+    let k = on.k;
+    let at = on.a.characters[k].items.iter().position(|i| i.id == instance)?;
+    let index = index_of(&on.a.characters[k].items[at]);
+    let held = held(index)?;
+    if !held.by_itself && met(&on.a.characters[k], &on.a.characters[k].items[at], held) {
+        complete(on, at);
+        count(on, &Event::Bounty);
+        settle(on);
+        return Some(Ok(format!("handed in {index}")));
+    }
+    on.a.characters[k].items.remove(at);
+    if let Some((line, _)) = step_of(index) {
+        on.a.characters[k].flags.insert(line.abandoned, 2);
+    }
+    Some(Ok(format!("gave up {index}")))
+}
+
+/// Something happened: it counts for what the character carries.
+pub fn count(on: &mut Work, event: &Event) {
+    for item in &mut on.a.characters[on.k].items {
+        let Some(held) = held(index_of(item)) else { continue };
+        for (n, goal) in held.goals.iter().enumerate() {
+            let row = |i: &usize| &crate::gear::items()[*i];
+            let counts = match (goal, event) {
+                (Goal::Activity(rows), Event::Completed(activity)) => rows.contains(activity),
+                (Goal::Salvage(kind), Event::Dismantled(i)) => row(i).tier >= Some(3) && row(i).r#type.as_deref() == Some(*kind),
+                (Goal::Equip { weapon }, Event::Equipped(i)) => row(i).slot.is_some_and(|s| if *weapon { (2..=4).contains(&s) } else { (7..=11).contains(&s) }),
+                (Goal::Bounty, Event::Bounty) => true,
+                _ => false,
+            };
+            if counts {
+                item.progress.resize(held.targets.len(), 0);
+                item.progress[n] = (item.progress[n] + 1).min(held.targets[n]);
+            }
+        }
+    }
+}
+
+/// End every step whose goals are met, and what that brings, until there is none (0026ea60).
+pub fn settle(on: &mut Work) {
+    // (each ends one item of a finite line; the bound is only against data that goes in circles)
+    for _ in 0..64 {
+        let ch = &on.a.characters[on.k];
+        let done = ch.items.iter().position(|i| held(index_of(i)).is_some_and(|h| h.by_itself && met(ch, i, h)));
+        let Some(at) = done else { return };
+        complete(on, at);
+    }
+}
+
+/// 0026ef30: the item goes, its rewards come, then its line's next step.
+fn complete(on: &mut Work, at: usize) {
+    let item = index_of(&on.a.characters[on.k].items.remove(at));
+    let mut rewards = held(item).map(|h| h.rewards.clone()).unwrap_or_default();
+    if let Some((line, n)) = step_of(item) {
+        let next = line.steps.get(n + 1);
+        let later: Vec<usize> = match next {
+            Some(s) => held(s.1).map(|h| h.rewards.iter().map(|r| r.0).collect()).unwrap_or_default(),
+            None => line.rewards.iter().map(|r| r.0).collect(),
+        };
+        // (shown again with what follows: paid there)
+        rewards.retain(|(r, amount)| *amount != 0 || !later.contains(r) && !line.rewards.iter().any(|l| l.0 == *r));
+        let ch = &mut on.a.characters[on.k];
+        match next {
+            Some(&(value, step)) => {
+                ch.counters.insert(line.counter, value);
+                if let Err(e) = on.receive(step, 1, 0, 0) {
+                    tracing::warn!("quests: step {step} of counter {}: {e}", line.counter);
+                    on.a.characters[on.k].flags.insert(line.abandoned, 2);  // (the kiosk has it)
+                }
+            }
+            // The counter stays at the last step's value: no offer or conversation is up at it with the goal met.
+            None => rewards.extend(&line.rewards),
+        }
+    }
+    tracing::info!("quests: item {item} done");
+    for (reward, amount) in rewards {
+        match pay(on, reward, amount) {
+            Ok(said) => tracing::info!("quests: item {item} pays {said}"),
+            Err(e) => tracing::warn!("quests: item {item}: reward {reward} x{amount} not paid: {e}"),
+        }
+    }
+}
+
+/// **Placeholders**: how much, for a reward shown without an amount: what most bounties give of it.
+const UNSTATED: [(usize, i32); 2] = [(EXPERIENCE, 2500), (LEGENDARY_MARKS, 10)];
+const UNSTATED_REPUTATION: i32 = 50;
+const EXPERIENCE: usize = 792;
+const LEGENDARY_MARKS: usize = 4381;
+/// Rewards that are standing with someone: the progression each goes to (Bungie's manifest names it): Vanguard, Crucible, Crota's Bane,
+/// the Queen's Wrath, the House of Judgment, the Gunsmith, the Cryptarch, the Iron Banner.
+const REPUTATION: [(usize, i16); 8] = [(796, 193), (790, 59), (2619, 4), (3626, 37), (3627, 237), (4382, 115), (788, 26), (789, 103)];
+const WEAPONS: &[u8] = &[2, 3, 4];
+const ARMOUR: &[u8] = &[7, 8, 9, 10];
+const ANY: &[u8] = &[2, 3, 4, 7, 8, 9, 10];
+/// Rewards that are gear of some kind: (items, slots, tier).
+const GEAR: [(&[usize], &[u8], u8); 6] = [
+    (&[756, 757, 760, 761, 762], ARMOUR, 3),
+    (&[773, 774, 775], &[2], 3),
+    (&[769, 770], &[3], 3),
+    (&[767, 778], &[4], 3),
+    (&[766, 3629], WEAPONS, 4),
+    (&[784, 811, 812, 4380], ANY, 4),
+];
+
+fn pay(on: &mut Work, reward: usize, amount: i32) -> Result<String, String> {
+    let row = &crate::gear::items()[reward];
+    let name = row.name.as_deref().unwrap_or("?");
+    if reward == EXPERIENCE {
+        let xp = if amount > 0 { amount } else { UNSTATED[0].1 };
+        crate::rewards::grant_with(on.a, on.k, crate::rewards::COMBAT_XP, xp, on.state).ok_or("no grant")?;
+        return Ok(format!("{xp} experience"));
+    }
+    if let Some(&(_, progression)) = REPUTATION.iter().find(|r| r.0 == reward) {
+        let points = if amount > 0 { amount } else { UNSTATED_REPUTATION };
+        crate::rewards::grant_progression(on.a, on.k, progression, points, on.state).ok_or("no such standing")?;
+        return Ok(format!("{points} {name}"));
+    }
+    if let Some((_, slots, tier)) = GEAR.iter().find(|g| g.0.contains(&reward)) {
+        for _ in 0..amount.max(1) {
+            on.gear(slots, *tier)?;
+        }
+        return Ok(format!("{name} x{}", amount.max(1)));
+    }
+    // an entry that only shows a thing (sections 18 and 19) stands for the one of its name
+    let shown = |r: &crate::gear::Item| matches!(r.bucket, 18 | 19);
+    let real = if shown(row) {
+        crate::gear::items().iter().find(|r| r.name == row.name && r.name.is_some() && !shown(r)).ok_or_else(|| format!("what {name} is is not known"))?
+    } else {
+        row
+    };
+    let n = if amount > 0 { amount } else { UNSTATED.iter().find(|u| u.0 == reward).map_or(1, |u| u.1) };
+    on.receive(real.index as usize, n, 0, 0)?;
+    Ok(format!("{name} x{n}"))
+}
+
+/// Something happened to the active character: what counts it does, and what is met by now ends (None: its level rose).
+pub fn happened(event: Option<&Event>) {
+    let done = crate::loot::with_active(|a, k, state, offset| {
+        let mut on = Work { a, k, state, offset, now: crate::invest::server_time() };
+        if let Some(event) = event {
+            count(&mut on, event);
+        }
+        settle(&mut on);
+        Ok(())
+    });
+    if let Err(e) = done {
+        tracing::warn!("quests: {e}");
+    }
 }
 
 /// A step's item came back from the kiosk: the quest goes on from there.
@@ -83,6 +364,95 @@ pub fn reclaimed(ch: &mut Character, item: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every quest whose goals the backend knows goes from its first step to its end.
+    #[test]
+    fn quests_run_to_their_end() {
+        let talks: HashMap<usize, (i64, i64)> = table(include_str!("../../analysis/ps4-0133/investment/quest_talks.tsv"))
+            .map(|c| (c[2].parse().unwrap(), (c[0].parse().unwrap(), c[1].parse().unwrap()))).collect();
+        let _store = crate::account::test_store();
+        let mut finished = 0;
+        crate::account::as_player("Ann", || {
+            crate::invest::new_character(String::new());
+            assert!(crate::invest::select_character(crate::account::characters()[0].id));
+            // (past the prologue: until then a character stays at level 2)
+            crate::account::with(|a| { a.characters[0].flags.insert(2867, 2); });
+            for (quest, line) in lines() {
+                let known = |i: usize| talks.contains_key(&i) || held(i).unwrap().goals.iter().all(|g| !matches!(g, Goal::Unknown));
+                if !line.steps.iter().all(|s| known(s.1)) {
+                    continue;
+                }
+                let end = crate::loot::with_active(|a, k, state, offset| {
+                    let worn: Vec<_> = a.characters[k].items.iter().filter(|i| i.equipped).cloned().collect();
+                    a.characters[k].items = worn;
+                    let mut on = Work { a, k, state, offset, now: 1 };
+                    on.a.characters[k].counters.insert(line.counter, line.steps[0].0);
+                    on.receive(line.steps[0].1, 1, 0, 0)?;
+                    crate::rewards::grant_with(on.a, k, crate::rewards::COMBAT_XP, 400000, state).ok_or("xp")?;
+                    settle(&mut on);
+                    for _ in 0..200 {
+                        let Some(at) = on.a.characters[k].items.iter().map(index_of).find(|i| line.steps.iter().any(|s| s.1 == *i)) else { break };
+                        if let Some((v, c)) = talks.get(&at) {
+                            answer(&mut on, *v, *c, 0)?;
+                            continue;
+                        }
+                        for g in &held(at).unwrap().goals {
+                            let type_of = |t: &str| crate::gear::items().iter().position(|r| r.r#type.as_deref() == Some(t) && r.tier == Some(3)).unwrap();
+                            let slot = |s: u8| crate::gear::items().iter().position(|r| r.slot == Some(s)).unwrap();
+                            count(&mut on, &match g {
+                                Goal::Activity(rows) => Event::Completed(*rows.iter().next().unwrap()),
+                                Goal::Salvage(t) => Event::Dismantled(type_of(t)),
+                                Goal::Equip { weapon } => Event::Equipped(slot(if *weapon { 2 } else { 7 })),
+                                Goal::Bounty => Event::Bounty,
+                                Goal::Level(_) | Goal::Unknown => continue,
+                            });
+                        }
+                        settle(&mut on);
+                    }
+                    let left = on.a.characters[k].items.iter().map(index_of).any(|i| line.steps.iter().any(|s| s.1 == i));
+                    Ok((left, on.a.characters[k].counters[&line.counter]))
+                }).unwrap();
+                assert_eq!(end, (false, line.steps.last().unwrap().0), "quest {quest}");
+                finished += 1;
+            }
+        }).unwrap();
+        assert!(finished >= 26, "{finished}");
+    }
+
+    #[test]
+    fn bounty_hunter_pays_once_and_a_bounty_counts_for_it() {
+        let _store = crate::account::test_store();
+        crate::account::as_player("Ann", || {
+            crate::invest::new_character(String::new());
+            assert!(crate::invest::select_character(crate::account::characters()[0].id));
+            // (past the prologue: until then a character stays at level 2)
+            crate::account::with(|a| { a.characters[0].flags.insert(2867, 2); });
+            crate::loot::with_active(|a, k, state, offset| {
+                let xp = |c: &Character| c.records.iter().find(|r| r.progression == crate::progression::definitions().level_progression).map_or(0, |r| r.total);
+                let standing = |c: &Character| c.records.iter().find(|r| r.progression == 193).map_or(0, |r| r.total);
+                let mut on = Work { a, k, state, offset, now: 1 };
+                answer(&mut on, 7, 1, 0)?;
+                // Shining Light: 30 Super kills; 2500 experience, 50 Vanguard reputation
+                on.receive(7622, 1, 0, 0)?;
+                let (x0, id) = (xp(&on.a.characters[k]), on.a.characters[k].items.last().unwrap().id);
+                on.a.characters[k].items.last_mut().unwrap().progress = vec![30];
+                act(&mut on, id).unwrap()?;
+                let ch = &on.a.characters[k];
+                assert_eq!((xp(ch) - x0, standing(ch), ch.counters[&747]), (2500, 50, 200));
+                assert!(ch.items.iter().any(|i| index_of(i) == 7823) && !ch.items.iter().any(|i| index_of(i) == 7822));
+                answer(&mut on, 7, 0, 0)?;
+                let ch = &on.a.characters[k];
+                assert_eq!((xp(ch) - x0, standing(ch), ch.counters[&747]), (5000, 100, 200));
+                assert!(answer(&mut on, 7, 0, 0).is_err());
+                // one given up is the kiosk's
+                on.receive(7825, 1, 0, 0)?;
+                let id = on.a.characters[k].items.last().unwrap().id;
+                act(&mut on, id).unwrap()?;
+                assert_eq!(on.a.characters[k].flags.get(&7598), Some(&2));
+                Ok(())
+            }).unwrap();
+        }).unwrap();
+    }
 
     #[test]
     fn every_offer_is_of_a_line_whose_first_step_is_an_item() {

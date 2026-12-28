@@ -15,6 +15,8 @@ pub const EQUIP: u16 = 0x193;
 pub const UNEQUIP: u16 = 0x194;
 /// {{bool instanced, i64 instance, i16 item index}, i32}: the item's own action: "shard" (a dismantle) for gear, else a use
 pub const ACTION: u16 = 0x192;
+/// Lock or track an item: {its instance and row, its marks from now on} (0x80801A03; 00a29d30: 1 locked, 2 tracked).
+pub const MARK: u16 = 0x196;
 
 /// A sale of a vendor's: vendor_sales.tsv.
 #[derive(Clone, Debug, PartialEq)]
@@ -143,12 +145,12 @@ fn use_of(index: usize) -> Option<&'static Use> {
 }
 
 /// What a request works with: the account being changed, the character, its unlock state, the id offset and the time.
-struct Work<'a> {
-    a: &'a mut Account,
-    k: usize,
-    state: &'a Unlocks,
-    offset: i64,
-    now: i64,
+pub(crate) struct Work<'a> {
+    pub a: &'a mut Account,
+    pub k: usize,
+    pub state: &'a Unlocks,
+    pub offset: i64,
+    pub now: i64,
 }
 
 impl Work<'_> {
@@ -185,6 +187,21 @@ impl Work<'_> {
         self.keep(item)
     }
 
+    /// Gear for one of `slots`, of a tier, as an engram would give; to Lost Items when there is no room.
+    pub(crate) fn gear(&mut self, slots: &[u8], tier: u8) -> Result<(), String> {
+        let level = invest::level(&self.a.characters[self.k]).0 as i32;
+        let mut rng = (self.now as u32).wrapping_mul(31).wrapping_add(self.a.items_created as u32);
+        let slot = slots[self.a.items_created as usize % slots.len()];
+        let item = crate::drops::decoded(self.a, self.offset, self.k, (slot, tier), level, self.state, &mut rng)?
+            .ok_or_else(|| format!("no gear of tier {tier} for slot {slot}"))?;
+        let ch = &mut self.a.characters[self.k];
+        if inventory::room(&ch.items, item.hash) < 1 && inventory::lost_items_room(&ch.lost_items) {
+            ch.lost_items.push(item);
+            return Ok(());
+        }
+        self.keep(item)
+    }
+
     /// Put an item among the character's; its slot opens with the first item for it, as with a drop (loot::give).
     fn keep(&mut self, item: Item) -> Result<(), String> {
         let ch = &mut self.a.characters[self.k];
@@ -199,7 +216,7 @@ impl Work<'_> {
     }
 
     /// The character gets an item (0026c890): kept, or used at once when its action is performed by itself.
-    fn receive(&mut self, index: usize, quantity: i32, level: i32, required: i32) -> Result<(), String> {
+    pub(crate) fn receive(&mut self, index: usize, quantity: i32, level: i32, required: i32) -> Result<(), String> {
         let row = row(index)?;
         if let Some(how) = use_of(index).filter(|u| u.by_itself) {
             return (0..quantity).try_for_each(|_| self.perform(index, how));
@@ -343,6 +360,9 @@ fn dismantled(a: &mut Account, k: usize, offset: i64, instance: i64, index: i64)
     if items[at].equipped {
         return Err("it is worn".to_string());
     }
+    if items[at].marks & 1 != 0 {
+        return Err("it is locked".to_string());
+    }
     items.remove(at);
     for (item, quantity) in left_over(row) {
         add(a, k, offset, self::row(item)?.hash, quantity);  // (what does not fit is lost)
@@ -354,6 +374,12 @@ fn dismantled(a: &mut Account, k: usize, offset: i64, instance: i64, index: i64)
 pub fn answer(id: u16, body: &invest::Value) -> Result<String, String> {
     let member = |v: &invest::Value, i: usize| if let invest::Value::Struct(f) = v { f.get(i).cloned().flatten() } else { None };
     let int = |i: usize| member(body, i).map(|v| v.int()).ok_or("a request without its fields");
+    // (its instance, its row)
+    let item = || -> Result<(Option<i64>, i64), String> {
+        let what = member(body, 0).ok_or("a request without its item")?;
+        let part = |i: usize| member(&what, i).map(|v| v.int()).ok_or("a request without its item");
+        Ok((if part(0)? != 0 { Some(part(1)?) } else { None }, part(2)?))
+    };
     let named = |r: &gear::Item| format!("{} ({})", r.name.as_deref().unwrap_or("an item"), r.hash);
     let said = crate::loot::with_active(|a, k, state, offset| {
         let mut work = a.clone();
@@ -368,27 +394,37 @@ pub fn answer(id: u16, body: &invest::Value) -> Result<String, String> {
             }
             quests::ANSWER => {
                 let (vendor, conversation, reply) = (int(0)?, int(1)?, int(2)?);
-                match quests::answer(&mut on.a.characters[k], vendor, conversation, reply)? {
-                    Some(item) => {
-                        on.receive(item, 1, 0, 0)?;
-                        format!("took the quest {} (vendor {vendor}, conversation {conversation})", named(row(item)?))
-                    }
-                    None => format!("declined the quest of vendor {vendor}, conversation {conversation}"),
-                }
+                quests::answer(&mut on, vendor, conversation, reply)?
             }
-            EQUIP => format!("wears {}", named(put_on(&mut work.characters[k], int(0)?)?)),
-            UNEQUIP => format!("took off {}", named(take_off(&mut work.characters[k], int(0)?)?)),
+            MARK => {
+                let (Some(instance), _) = item()? else { return Err("a stack cannot be marked".to_string()) };
+                let marks = int(1)?;
+                let of = on.a.characters[k].items.iter_mut().chain(&mut on.a.vault).find(|i| i.id == instance).ok_or("no such item")?;
+                of.marks = u8::try_from(marks & 3).expect("two bits");
+                format!("item {instance}: marks {marks}")
+            }
+            EQUIP => {
+                let row = put_on(&mut on.a.characters[k], int(0)?)?;
+                quests::count(&mut on, &quests::Event::Equipped(row.index as usize));
+                format!("wears {}", named(row))
+            }
+            UNEQUIP => format!("took off {}", named(take_off(&mut on.a.characters[k], int(0)?)?)),
             ACTION => {
-                let what = member(body, 0).ok_or("a request without its item")?;
-                let part = |i: usize| member(&what, i).map(|v| v.int()).ok_or("a request without its item");
-                let (index, instance) = (part(2)?, if part(0)? != 0 { Some(part(1)?) } else { None });
+                let (instance, index) = item()?;
+                let of_quest = instance.and_then(|id| quests::act(&mut on, id));
                 match instance {
-                    Some(id) if can_dismantle(index) => format!("dismantled {}", named(dismantled(&mut work, k, offset, id, index)?)),
+                    _ if of_quest.is_some() => of_quest.expect("an answer")?,
+                    Some(id) if can_dismantle(index) => {
+                        let row = dismantled(on.a, k, offset, id, index)?;
+                        quests::count(&mut on, &quests::Event::Dismantled(row.index as usize));
+                        format!("dismantled {}", named(row))
+                    }
                     _ => format!("used {}", named(on.use_item(usize::try_from(index).map_err(|_| "no item")?, instance)?)),
                 }
             }
             _ => return Err(format!("no such request {id:#x}")),
         };
+        quests::settle(&mut on);
         *a = work;
         Ok(said)
     })?;
@@ -434,11 +470,27 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_item_stays() {
+        let rifle = gear::items().iter().position(|r| r.slot == Some(2) && r.tier == Some(3)).unwrap();
+        player("Ann", &[(rifle, 1)], 0, || {
+            let id = crate::account::read(|a| a.characters[0].items.last().unwrap().id);
+            let what = || Some(Struct(vec![Some(Int(1)), Some(Int(id)), Some(Int(rifle as i64))]));
+            let mark = |m| answer(MARK, &Struct(vec![what(), Some(Int(m))]));
+            mark(1).unwrap();
+            assert!(answer(ACTION, &Struct(vec![what(), Some(Int(1))])).is_err());
+            assert_eq!(have(rifle), 1);
+            mark(0).unwrap();
+            answer(ACTION, &Struct(vec![what(), Some(Int(1))])).unwrap();
+            assert_eq!(have(rifle), 0);
+        });
+    }
+
+    #[test]
     fn a_quest_is_taken_or_declined_and_reclaimed() {
         let state = || crate::account::read(|a| (a.characters[0].counters.get(&747).copied(), a.characters[0].flags.get(&7597).copied()));
         player("Ann", &[], 0, || {
             assert!(reply(7, 1, 2).is_err());
-            assert!(reply(7, 1, 0).unwrap().contains("1656880294"));  // Complete a Bounty
+            assert!(reply(7, 1, 0).unwrap().contains("7822"));  // Complete a Bounty
             assert_eq!((state(), have(7822)), ((Some(100), Some(1)), 1));
             // clicked again before the profile arrived: once
             assert!(reply(7, 1, 0).is_err() && reply(7, 1, 1).is_err());
