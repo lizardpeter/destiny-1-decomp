@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <vector>
 
-#include "frame_pace.h"
+#include "frame_line.h"
 
 using d1::frame_latency::Pace;
 
@@ -69,7 +69,33 @@ static void check(const char* name, Result off, Result on, double most_slower, d
     if (on.most > most || on.interval > off.interval * (1 + most_slower) || on.delay > off.delay * (1 - least_gain)) std::puts("FAILED"), std::exit(1);
 }
 
+// Booting: the engine flips without having started a frame, and starts one in between. That flip is not the frame's, and
+// afterwards, with nothing on its way, a frame may start at once.
+static void booting() {
+    d1::frame_latency::FrameLine line;
+    double now = 0;
+    for (int i = 0; i < 40; ++i) {
+        line.ready(now += 5);
+        const uint64_t started = i % 2 ? line.start(now += 40) : 0;
+        line.handed(now += 1);
+        if (line.submitted().number) std::puts("FAILED: a flip taken for the frame after it"), std::exit(1);
+        if (!started) continue;
+        if (line.ready(now += 3) != started) std::puts("FAILED: whose work is ready"), std::exit(1);
+        line.handed(now += 1);
+        const auto f = line.submitted();
+        if (f.number != started || f.ready < f.start) std::puts("FAILED: the frame's own flip"), std::exit(1);
+        line.finished(f, now += 6);
+    }
+    for (int i = 0; i < 100; ++i) line.wait([&] { return now; }, d1::frame_latency::FrameLine::Hold::timing, true, 0);
+    if (line.wait([&] { return now; }, d1::frame_latency::FrameLine::Hold::timing, true, 0) > 0) std::puts("FAILED: nothing on its way, and it waits"), std::exit(1);
+    // Work without a flip: held back for a while, not for good.
+    line.start(now += 1), line.ready(now += 1);
+    for (int i = 0; line.wait([&] { return now; }, d1::frame_latency::FrameLine::Hold::timing, true, 0) > 0; ++i, now += 1)
+        if (i > 100) std::puts("FAILED: it waits for good"), std::exit(1);
+}
+
 int main() {
+    booting();
     unsigned seed = 1;
     const auto jitter = [&](double amount) { return 1 + amount * (double((seed = seed * 1103515245 + 12345) >> 16 & 0x7fff) / 16384 - 1); };
     const auto steady = [](double g, double r, double s, double gpu) {

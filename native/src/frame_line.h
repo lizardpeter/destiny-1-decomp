@@ -28,7 +28,10 @@ public:
     uint64_t start(double now) {
         std::lock_guard lk(m_);
         // (starts without a flip, as while loading, when the engine never got to say that its stages are empty)
-        if (started_.size() >= 8) started_.clear();
+        if (started_.size() >= 8) {
+            started_.clear(), ready_ours_ = false;
+            for (Handed& h : handed_) h.ours = false;
+        }
         started_.push_back({++number_, now});
         most_ = std::max(most_, started_.size() + drawing_.size());
         return number_;
@@ -37,35 +40,35 @@ public:
     uint64_t ready(double now) {
         std::lock_guard lk(m_);
         if (ready_) return 0;
-        ready_ = now;
+        const size_t before = ours();
+        ready_ = now, ready_ours_ = before < started_.size();
         changed_.notify_all();
-        return handed_.size() < started_.size() ? started_[handed_.size()].number : 0;
+        return ready_ours_ ? started_[before].number : 0;
     }
     // ... and queued its flip: the GPU is free for it. From here on it counts as the GPU's: what is left of the CPU's work,
     // and any wait inside the driver, keep the GPU from the next one just the same.
     void handed(double now) {
         std::lock_guard lk(m_);
-        handed_.push_back(ready_ ? ready_ : now);
+        if (!ready_) ready_ = now, ready_ours_ = ours() < started_.size();
+        handed_.push_back({ready_, ready_ours_});
         ready_ = 0;
     }
     // The number of the oldest started frame, whose lists the GPU gets now (0: none).
     uint64_t next_drawn() {
         std::lock_guard lk(m_);
-        return started_.empty() ? 0 : started_.front().number;
+        return started_.empty() || (!handed_.empty() && !handed_.front().ours) ? 0 : started_.front().number;
     }
     // The GPU has the oldest started frame, all of it (counted: finished() will follow).
     Frame submitted(bool counted = true) {
         std::lock_guard lk(m_);
-        // (while booting there are flips without a frame's start: their time goes too, or every later frame would
-        // be measured from the one before it)
         if (handed_.empty()) return {};
-        const double ready = handed_.front();
+        const Handed h = handed_.front();
         handed_.pop_front();
         changed_.notify_all();
-        if (started_.empty()) return {};
+        if (!h.ours) return {};
         Frame f = started_.front();
         started_.pop_front();
-        f.ready = ready;
+        f.ready = h.ready;
         if (!counted) return {};
         pace_.prepared(f.ready - f.start);
         drawing_.push_back(f);
@@ -88,13 +91,17 @@ public:
     double wait(Clock clock, Hold hold, bool stages_empty, double patience) {
         if (hold == Hold::nothing) return 0;
         std::unique_lock lk(m_);
-        if (stages_empty && !ready_ && started_.size() > handed_.size()) started_.resize(handed_.size());  // (it drew nothing)
+        if (stages_empty && !ready_ && started_.size() > ours()) started_.resize(ours());  // (it drew nothing)
         const double first = clock();
         for (;;) {
             const double now = clock();
-            const bool waiting = ready_ != 0;
-            const size_t on_gpu = drawing_.size() + handed_.size(), on_cpu = started_.size() - std::min(started_.size(), handed_.size());
-            const double begun = std::max(done_, !drawing_.empty() ? drawing_.front().ready : !handed_.empty() ? handed_.front() : 0);
+            size_t on_gpu = drawing_.size() + handed_.size(), on_cpu = started_.size() - ours();
+            double begun = std::max(done_, !drawing_.empty() ? drawing_.front().ready : !handed_.empty() ? handed_.front().ready : 0);
+            bool waiting = ready_ != 0;
+            if (waiting && !on_gpu) {  // (nothing keeps the GPU from it: as good as there, even if its flip never comes)
+                waiting = false, on_gpu = 1, begun = ready_;
+                if (ready_ours_ && on_cpu) --on_cpu;
+            }
             const double due = hold == Hold::line ? (waiting ? Pace::kNever : 0) : pace_.next(on_cpu, waiting, on_gpu, begun, now);
             if (due < Pace::kNever) return std::max(0.0, due - now);
             const double left = first + patience - now;
@@ -116,11 +123,17 @@ public:
     }
 
 private:
+    // While booting the engine flips without having started a frame: such a flip is nobody's, and must not be taken for
+    // the frame that starts next.
+    struct Handed { double ready; bool ours; };
+    size_t ours() const { return size_t(std::count_if(handed_.begin(), handed_.end(), [](const Handed& h) { return h.ours; })); }
+
     std::mutex m_;
     std::condition_variable changed_;
     std::deque<Frame> started_, drawing_;  // not with the GPU yet; with it, not finished
-    std::deque<double> handed_;            // of the oldest started, when they were ready: with the queue's thread
-    double ready_ = 0;                     // of the one after them: ready since (0: not)
+    std::deque<Handed> handed_;            // flips with the queue's thread, and when they were ready
+    double ready_ = 0;                     // the one after them: ready since (0: not)
+    bool ready_ours_ = false;
     double done_ = 0;                      // when the GPU finished the last one
     uint64_t number_ = 0;
     size_t most_ = 0;
