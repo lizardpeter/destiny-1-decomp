@@ -13,6 +13,7 @@
 #include <emmintrin.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -65,6 +66,23 @@ void refresh_zoom(int32_t unit) {
     seen = now;
 }
 }  // namespace
+
+// Radians a second, from the turns of the last frames: the faster of the last one's and the last four's.
+static float turning(float turn) {
+    using Clock = std::chrono::steady_clock;
+    static struct { Clock::time_point at; float turn; } last[5];
+    static uint32_t n = 0;
+    const Clock::time_point now = Clock::now();
+    last[n % 5] = {now, turn};
+    float fastest = 0, sum = 0;
+    for (uint32_t i = 0; i < 4 && i < n; ++i) {
+        sum += last[(n - i) % 5].turn;
+        const float seconds = std::chrono::duration<float>(now - last[(n - i - 1) % 5].at).count();
+        if (i == 0 || i == 3) fastest = std::max(fastest, sum / std::max(seconds, 0.001f));
+    }
+    ++n;
+    return fastest;
+}
 
 D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32_t slot, uint32_t player,
                                                        InputAbstractionPlayer* state, uint8_t* control, float* action) {
@@ -141,6 +159,7 @@ D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32
     state->axes[0] = action[0];
     state->axes[1] = action[1];
     late.turn[0] = action[5], late.turn[1] = action[6];
+    late.rate = turning(std::max(std::fabs(late.turn[0]), std::fabs(late.turn[1])));
     late_look::set(late);
 }
 

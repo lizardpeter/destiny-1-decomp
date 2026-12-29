@@ -92,6 +92,8 @@ int main() {
         LowLatencyModes l;
         l.open(gpu);
         l.swapchain(VkSwapchainKHR(1));
+        CHECK(l.mode() == LowLatency::BuiltIn);  // (auto)
+        l.wish(LowLatencyWish::Reflex);
         CHECK(l.mode() == LowLatency::Reflex && l.has().reflex && !l.has().anti_lag);
         frame(l, 1, 3);
         CALLS("mode1:on sleep1 sim#1 input#1 sim-end#1 submit#1 submit-end#1 present#1 PRESENT present-end#1 ");
@@ -119,7 +121,7 @@ int main() {
         frame(l, 6, 1);
         CALLS("mode2:off PRESENT ");
         // no answer: given up after a few, for the built-in one
-        l.wish(LowLatencyWish::Auto), g_answers = false;
+        l.wish(LowLatencyWish::Reflex), g_answers = false;
         for (uint64_t n = 7; n < 12; ++n) {
             CHECK(l.mode() == LowLatency::Reflex);
             l.start(n);
@@ -135,6 +137,7 @@ int main() {
         LowLatencyModes l;
         l.open(gpu);
         l.swapchain(VkSwapchainKHR(1));
+        l.wish(LowLatencyWish::AntiLag);
         CHECK(l.mode() == LowLatency::AntiLag);
         frame(l, 1, 2), frame(l, 2, 1);
         CALLS("lag-input#1 lag-present#1 PRESENT lag-input#2 lag-present#2 PRESENT ");

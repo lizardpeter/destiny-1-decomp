@@ -26,6 +26,7 @@
 #include "../backend/low_latency.h"
 #include "../backend/render_sync.h"
 #include "../backend/render_targets.h"
+#include "../backend/pipeline_cache.h"
 #include "../backend/samplers.h"
 #include "../backend/shader_library.h"
 #include "../backend/window_chain.h"
@@ -867,6 +868,7 @@ struct Renderer {
     VkPipeline vertex_library(VkShaderModule vs, VkShaderModule gs);
     VkPipeline fragment_library(VkShaderModule ps);
     void precompile_shader(bool vs, const gcn::Result& r);
+    void save_precompiled();
     void memo_put(uint64_t key, Pipeline* p);
     std::mutex compile_m;
     std::condition_variable compile_cv;

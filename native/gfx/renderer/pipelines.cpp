@@ -569,6 +569,13 @@ void Renderer::build_pipeline(PipelineJob& jr) {
     }
 }
 
+// Before the game runs: what precompile_shader made so far.
+void Renderer::save_precompiled() {
+    if (!opt.pipeline_cache || !pcache) return;
+    pcache_saved_precompiled = precompiled.load();
+    nb::save_pipeline_cache(ctx.device, pcache, opt.pipeline_cache);
+}
+
 // Written next to the game's data whenever enough new pipelines were built (the process ends
 // without a shutdown path, so there is no "on exit").
 void Renderer::save_pipeline_cache() {
@@ -583,16 +590,7 @@ void Renderer::save_pipeline_cache() {
     // (on a thread of its own: no frame waits for the driver's copy of its cache, hundreds of MB, or the disk)
     std::thread([this, specs, made, path = std::string(opt.pipeline_cache)] {
         made->flush();
-        size_t n = 0;
-        std::vector<char> data;
-        if (vkGetPipelineCacheData(ctx.device, pcache, &n, nullptr) == VK_SUCCESS) data.resize(n);
-        if (n && vkGetPipelineCacheData(ctx.device, pcache, &n, data.data()) != VK_SUCCESS) n = 0;
-        const std::string tmp = path + ".tmp";
-        if (FILE* f = n ? std::fopen(tmp.c_str(), "wb") : nullptr) {
-            const bool ok = std::fwrite(data.data(), 1, n, f) == n;
-            std::fclose(f);
-            if (ok) std::remove(path.c_str()), std::rename(tmp.c_str(), path.c_str());
-        }
+        nb::save_pipeline_cache(ctx.device, pcache, path);
         if (!specs->empty()) {
             const std::string sp_path = path + ".specs.v8", sp_tmp = sp_path + ".tmp";
             if (FILE* sf = std::fopen(sp_tmp.c_str(), "wb")) {

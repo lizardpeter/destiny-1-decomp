@@ -20,19 +20,21 @@ WindowWish& window_wish() {
 }
 }
 namespace d1::frame_latency {
-bool start() {
+int64_t start() {
     // (the driver's mode may hold the frame back here: it begins after that)
     static std::atomic<uint64_t> number{0};
     auto& display = dx12::Display::active();
-    const bool held = display.latency.start(++number);
-    display.line.start(frame_ms());
-    return held;
+    const double called = frame_ms();
+    display.latency.start(++number);
+    const double now = frame_ms();
+    double world = 0;
+    display.line.start(now, &world);
+    return int64_t((now - called + world) * 1000);
 }
 int64_t next_start(int64_t now, bool (*stages_empty)()) {
     auto& display = dx12::Display::active();
-    const auto mode = display.latency.mode();
-    if (mode == nb::LowLatency::Off) return now;
-    return now + int64_t(display.line.wait(frame_ms, mode == nb::LowLatency::BuiltIn ? FrameLine::Hold::timing : FrameLine::Hold::line, stages_empty(), 4) * 1000);
+    if (display.latency.mode() == nb::LowLatency::Off) return now;
+    return now + int64_t(display.line.wait(frame_ms, stages_empty(), 4) * 1000);
 }
 void ready() {
     auto& display = dx12::Display::active();

@@ -28,15 +28,16 @@ static void check(const char* what, const std::string& got, const std::string& w
 int main() {
     const auto mode = [](nb::LowLatencyWish w, nb::LowLatencyFound f) { return std::string(nb::low_latency_name(nb::low_latency_mode(w, f))); };
     check("auto, nothing", mode(Auto, {}), "built in");
-    check("auto, Intel", mode(Auto, {.xell = true}), "Intel Xe Low Latency");
+    check("auto, Intel", mode(Auto, {.xell = true}), "built in");
     check("boost, NVIDIA", mode(ReflexBoost, {.reflex = true}), "NVIDIA Reflex + Boost");
-    check("boost, AMD", mode(ReflexBoost, {.anti_lag = true}), "AMD Anti-Lag 2");
+    check("boost, AMD", mode(ReflexBoost, {.anti_lag = true}), "built in");
     check("off, NVIDIA", mode(Off, {.reflex = true}), "off");
     check("the setting", mode(nb::low_latency_wish("xell"), {.xell = true}), "Intel Xe Low Latency");
     {
         auto made = std::make_unique<Played>(nb::LowLatencyFound{.reflex = true});
         Played& driver = *made;
         Latency l(std::move(made));
+        l.wish(Reflex);
         check("held", l.start(1) ? "yes" : "no", "yes");
         l.mark(1, Mark::simulation_end), l.mark(1, Mark::submit_start), l.mark(0, Mark::present_start);
         check("a frame", std::exchange(calls, ""), "[NVIDIA Reflex]sleep1 0@1 6@1 1@1 2@1 ");
@@ -54,6 +55,7 @@ int main() {
     }
     {
         Latency l(std::make_unique<Played>(nb::LowLatencyFound{.xell = true}));
+        l.wish(XeLL);
         l.start(1);
     }
     check("switched off at the end", std::exchange(calls, ""), "[Intel Xe Low Latency]sleep1 0@1 6@1 [off]");

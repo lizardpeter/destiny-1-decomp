@@ -256,7 +256,7 @@ DX12 carries the input start and queue-ready times with the submitted
 fence. The completion worker feeds the frame line both renderers share
 (`src/frame_line.h`), which starts a frame so that it is ready when the GPU
 gets free and starts none while one lies ready. NVIDIA Reflex, AMD Anti-Lag 2
-or Intel Xe Low Latency take that over where the driver has them (`latency.h`,
+or Intel Xe Low Latency wait in addition when chosen (`latency.h`,
 `docs/low-latency.md`); put Intel's `libxell.dll` next to the executable. The swapchain has Windows' frame latency waitable object at
 a depth of one: with vsync the submitting thread waits for it right before
 the mouse is latched and the lists are sent, so one frame at most waits for

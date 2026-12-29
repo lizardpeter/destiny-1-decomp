@@ -76,4 +76,29 @@ private:
     double cpu_ = 0, gpu_ = 0;
 };
 
+// The time the world has in each frame. A frame's start says when the CPU had room for it, which jumps about: a stage frees
+// up early, the next frame is held back. The player sees frames as they are finished, and a world moved by the time
+// between starts then goes by the wrong amount in nearly every frame (judder, though the frame rate is fine). So the world goes
+// on by the time between finished frames, drawn gently to the clock, which it neither leaves nor overtakes for long.
+class WorldClock {
+public:
+    void finished(double interval) {
+        steps_.push(interval);
+        if (interval > 2 * steps_.median()) return;  // (a hitch says nothing of the next frame)
+        step_ = step_ == 0 ? interval : step_ + (interval - step_) / 8;
+    }
+    // The world's time in the frame that starts now.
+    double at(double start) {
+        double step = step_ + (start - time_ - step_) * kPull;
+        // Nothing finished yet, or further off than the unevenness of starts: a hitch, a load, a change of rate.
+        if (step_ == 0 || step < 0 || std::max(start - time_ - step_, time_ + step_ - start) > kOff * step_) step = std::max(0.0, start - time_);
+        return time_ += step;
+    }
+
+private:
+    static constexpr double kPull = 0.05, kOff = 1.5;
+    Window<9> steps_;
+    double step_ = 0, time_ = 0;
+};
+
 }  // namespace d1::frame_latency

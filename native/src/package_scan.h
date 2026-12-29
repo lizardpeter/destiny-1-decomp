@@ -31,11 +31,11 @@ std::vector<std::string> package_names(const std::string& app0);
 Scan scan_shaders(const std::string& app0, const std::function<void(const ShaderEntry&)>& each,
                   const std::function<bool(uint32_t kind)>& wanted = nullptr, std::atomic<size_t>* share = nullptr);
 
-// Before the game starts: every vertex and pixel shader in the packages converted into the renderer's shader
-// library, on every core; `progress` gets a line for the window. Returns at once when the library is complete
-// (one conversion per build of the recompiler).
-void convert_all_shaders(const std::string& app0, const std::string& cache_dir, const std::function<void(const char*)>& progress);
-// Then, in the background: the driver's code for each of them. Skipped when the pipeline cache already has it.
-void start_shader_precompile(const std::string& app0, const std::string& cache_dir);
+// Before the game starts, on every core: every vertex and pixel shader in the packages converted into the renderer's shader
+// library (once per build of the recompiler), then the driver's code for each of them (and per graphics card and driver).
+// `progress` gets what is being done and how far it is, and says whether to go on. Returns at once when both are there; false:
+// told to stop (the next start goes on from there).
+using Progress = std::function<bool(const char* what, const char* how_far)>;
+bool prepare_shaders(const std::string& app0, const std::string& cache_dir, const Progress& progress);
 
 }  // namespace d1::pkg

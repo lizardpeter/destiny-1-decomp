@@ -22,14 +22,15 @@ inline LowLatencyWish low_latency_wish(std::string_view s) {
            : s == "xell"         ? LowLatencyWish::XeLL
                                  : LowLatencyWish::Auto;
 }
-// Auto, or a mode the card hasn't, is the vendor's where there is one, else built in.
+// Auto, or a mode the card hasn't, is our own timing. It holds under a vendor's mode as well: those shorten the driver's queue, and
+// this engine hands the GPU a frame only when it is done with the last, so there is none to shorten.
 inline LowLatency low_latency_mode(LowLatencyWish wish, LowLatencyFound has) {
     if (wish == LowLatencyWish::Off) return LowLatency::Off;
-    if (wish == LowLatencyWish::BuiltIn) return LowLatency::BuiltIn;
     if (wish == LowLatencyWish::ReflexBoost && has.reflex) return LowLatency::ReflexBoost;
     if (wish == LowLatencyWish::AntiLag && has.anti_lag) return LowLatency::AntiLag;
     if (wish == LowLatencyWish::XeLL && has.xell) return LowLatency::XeLL;
-    return has.reflex ? LowLatency::Reflex : has.anti_lag ? LowLatency::AntiLag : has.xell ? LowLatency::XeLL : LowLatency::BuiltIn;
+    if (wish == LowLatencyWish::Reflex && has.reflex) return LowLatency::Reflex;
+    return LowLatency::BuiltIn;
 }
 inline const char* low_latency_name(LowLatency mode) {
     switch (mode) {

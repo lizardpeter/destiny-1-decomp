@@ -234,5 +234,6 @@ void shader_library_state(uint64_t& shaders, uint64_t& bytes) {
 bool precompile_shaders(uint32_t part, std::atomic<uint32_t>& done) {
     return g && g->shader_library.read_chunk(part, [&](bool vs, const gcn::Result& r) { g->precompile_shader(vs, r), ++done; });
 }
+void save_precompiled() { if (g) g->save_precompiled(); }
 
 }  // namespace d1::ng

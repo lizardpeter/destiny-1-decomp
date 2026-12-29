@@ -73,10 +73,8 @@ vsync = off-tearing            # [D1_VSYNC]
 overlay = false                # [D1_OVERLAY=1]
 
 # Low latency mode: keeps the frames you see made from your newest input by not letting them wait in line for the GPU.
-#   auto         NVIDIA Reflex, AMD Anti-Lag 2 or Intel Xe Low Latency (that one with Direct3D 12 only) where your
-#                graphics card has it, else built-in (the default)
-#   reflex | reflex-boost | anti-lag | xell    one of those; boost also keeps an NVIDIA card's clocks up
-#   built-in     this program's own, on any card
+#   auto         this program's own timing, on any card (the default; the same as built-in)
+#   reflex | reflex-boost | anti-lag | xell    NVIDIA's, AMD's or Intel's (Direct3D 12 only) on top of it; boost also keeps an NVIDIA card's clocks up
 #   off
 low_latency = auto             # [D1_LOW_LATENCY]
 

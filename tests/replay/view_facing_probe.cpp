@@ -76,6 +76,7 @@ uint64_t probe_run(uint64_t original, uint64_t seed, uint64_t cases, uint64_t* c
         late_look::Look l;
         l.live = below(4) != 0, l.slot = below(6) ? slot : slot + 1;
         l.scale[0] = below(2) ? 1.0f : real(0.1f, 1.0f), l.scale[1] = below(2) ? 1.0f : real(0.1f, 1.0f);
+        l.rate = below(3) ? real(0.0f, 6.0f) : 0.0f;
         bool as_asked[2];
         for (int i = 0; i < 2; ++i) {
             l.turn[i] = real(-0.4f, 0.4f);
@@ -107,7 +108,7 @@ uint64_t probe_run(uint64_t original, uint64_t seed, uint64_t cases, uint64_t* c
         if (!wrong && (a.live != live || b.live != live || late_look::latch_for(elsewhere).live)) wrong = "latch: wrong camera";
         if (!wrong && live) {
             if (a.counts[0] != g_totals[0] || b.counts[1] != g_totals[1]) wrong = "latch: wrong counts";
-            const float most = std::min(0.0175f + 2 * std::max(std::fabs(l.turn[0]), std::fabs(l.turn[1])), 0.21f);
+            const float most = std::min(0.035f + 0.06f * l.rate + 2.0f * (g_pending ? std::max(std::fabs(g_late[0] * l.scale[0]), std::fabs(g_late[1] * l.scale[1])) : 0.0f), 0.21f);
             const bool yaw = as_asked[0] && f[0] == f[0], pitch = as_asked[1] && f[1] == f[1];
             if (a.most != most || late_look::latch_most() != most || a.turn[0] != (yaw ? -0.0005f * l.scale[0] : 0) ||
                 a.turn[1] != (pitch ? 0.00025f * l.scale[1] : 0) || a.high[0] != (yaw ? most : 0) || a.low[0] != -a.high[0])

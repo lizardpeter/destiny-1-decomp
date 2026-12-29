@@ -190,7 +190,7 @@ inline SettingsMenu settings_menu(const std::vector<int>& rates, const std::stri
     choice("render_resolution", "Render resolution", "The size the game draws at. Higher is sharper and harder on the graphics card.", list, true);
     choice("vsync", "V-sync", "Off is the fastest to respond. Without tearing shows the newest frame at each refresh.",
            {{"off-tearing", "Off"}, {"off", "Off, without tearing"}, {"on", "On"}});
-    list = {{"auto", std::string("Automatic (") + nb::low_latency_name(nb::low_latency_mode(nb::LowLatencyWish::Auto, has)) + ")"}, {"off", "Off"}, {"built-in", "Built in"}};
+    list = {{"auto", "Automatic (built in)"}, {"off", "Off"}, {"built-in", "Built in"}};
     if (has.reflex) list.push_back({"reflex", "NVIDIA Reflex"}), list.push_back({"reflex-boost", "NVIDIA Reflex + Boost"});
     if (has.anti_lag) list.push_back({"anti-lag", "AMD Anti-Lag 2"});
     if (has.xell) list.push_back({"xell", "Intel Xe Low Latency"});

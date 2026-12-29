@@ -27,4 +27,5 @@ void run_window_loop() {}
 namespace d1::frontend {
 void drawable_size(uint32_t& w, uint32_t& h) { w = 1920, h = 1080; }  // (no window: what the frames are)
 void set_status(const char*) {}  // (no title to show it in)
+bool show_progress(const char*, const char*) { return true; }
 }

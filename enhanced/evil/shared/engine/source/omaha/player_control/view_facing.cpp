@@ -75,8 +75,11 @@ void late_look::facing(int32_t slot, float* direction, bool first_person) {
         float turn[2];
         render::mouse_turn(turn[0], turn[1]);
         latch.live = first_person && render::late_latch() == render::LateLatch::Gpu;
-        // It may turn a degree and twice what this frame turned, at most 12 degrees.
-        latch.most = std::min(0.0175f + 2.0f * std::max(std::fabs(look.turn[0]), std::fabs(look.turn[1])), 0.21f);
+        // It may turn two degrees and what the mouse does in 60 ms, longer than a frame's way to the GPU, at most 12 degrees. (By
+        // the time, not by what this frame turned: a frame that came soon after the last has turned little, and the
+        // motion after it would be cut off. A flick that has only begun shows in the motion since the input.)
+        const float begun = std::max(std::fabs(late[0] * look.scale[0]), std::fabs(late[1] * look.scale[1]));
+        latch.most = std::min(0.035f + 0.06f * look.rate + 2.0f * begun, 0.21f);
         for (int i = 0; i < 2; ++i) {
             const float off = std::remainder(facing[i] - look.before[i] - look.turn[i], kTurn);
             if (!(std::fabs(off) < kAsAsked)) continue;

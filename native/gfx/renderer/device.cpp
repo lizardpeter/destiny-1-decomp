@@ -149,26 +149,9 @@ bool Renderer::init(const Options& o) {
     }
     // pipeline cache from the last run (the driver checks it matches this GPU and driver)
     {
-        std::vector<char> data;
-        if (opt.pipeline_cache)
-            if (FILE* f = std::fopen(opt.pipeline_cache, "rb")) {
-                std::fseek(f, 0, SEEK_END);
-                const long n = std::ftell(f);
-                std::fseek(f, 0, SEEK_SET);
-                if (n > 0) {
-                    data.resize(size_t(n));
-                    if (std::fread(data.data(), 1, data.size(), f) != data.size()) data.clear();
-                }
-                std::fclose(f);
-            }
-        VkPipelineCacheCreateInfo cci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        cci.initialDataSize = data.size();
-        cci.pInitialData = data.empty() ? nullptr : data.data();
-        if (vkCreatePipelineCache(ctx.device, &cci, nullptr, &pcache) != VK_SUCCESS) {
-            cci.initialDataSize = 0, cci.pInitialData = nullptr;
-            vkCreatePipelineCache(ctx.device, &cci, nullptr, &pcache);
-        }
-        if (!data.empty()) log("native renderer: pipeline cache %.1f MiB from the last run", double(data.size()) / 1048576.0);
+        size_t read = 0;
+        pcache = nb::load_pipeline_cache(ctx.device, opt.pipeline_cache, read);
+        if (read) log("native renderer: pipeline cache %.1f MiB from the last run", double(read) / 1048576.0);
         load_pipeline_specs();
         shader_library.open(std::string(opt.pipeline_cache) + ".shaders");
         start_compile_threads();

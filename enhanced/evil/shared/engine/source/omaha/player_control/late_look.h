@@ -11,6 +11,7 @@ struct Look {
     float before[2] = {};    // the facing (yaw, pitch) before this frame's look
     float turn[2] = {};      // what the look asked for (yaw, pitch, radians)
     float scale[2] = {1, 1}; // the look's own scale for the mouse (the zoom slowdown)
+    float rate = 0;          // how fast the view is being turned, radians a second (either axis, whichever is faster)
 };
 void set(const Look& look);
 void clear();  // no look this frame: a menu, a cinematic, the controller

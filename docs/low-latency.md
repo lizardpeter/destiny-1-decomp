@@ -11,7 +11,10 @@ gets old there. A low latency mode holds the game back at a frame's start, befor
 | AMD Radeon Anti-Lag 2 (P0146, P0230) | Vulkan: `VK_AMD_anti_lag`; Direct3D 12: `IAmdExtAntiLagApi` of `amdxc64.dll`, part of the driver | the driver, inside its update call |
 | Intel Xe Low Latency (P0230) | Direct3D 12 only: `libxell.dll`, Intel's library, next to `d1-dx12.exe` | Intel's library, from the marks |
 
-`auto` takes the vendor's where the driver has it. They are chosen by what the driver offers, never by the card's name; the
+`auto` is the built-in one. It took the vendor's until B0394: those only shorten the driver's own queue, and this engine hands
+the GPU a frame when it has finished the last, so there is none; meanwhile the engine's own stages filled (a player's log on a
+GTX 970 with Reflex: up to four frames at once, 46 ms). Now the built-in timing also runs under a vendor's mode; it stops only
+with `off`. The modes are chosen by what the driver offers, never by the card's name; the
 choice is one function for both renderers (`backend/low_latency_mode.h`). The panel lists the modes the GPU has; `d1-native.log` says which were found and which is in use.
 
 ## A frame's way
@@ -25,10 +28,10 @@ choice is one function for both renderers (`backend/low_latency_mode.h`). The pa
 
 A frame that owes several ticks runs in passes; only the first reads input, so only it is held back. Reflex' wait is a timeline
 semaphore, waited for a tenth of a second at most; a driver that doesn't answer five times in a row isn't asked again
-and the built-in mode takes over. The swapchain is made for Reflex, and a new one is put in the mode again.
+and the built-in mode is left alone. The swapchain is made for Reflex, and a new one is put in the mode again.
 
 On Direct3D 12 (`gfx/dx12/latency.h`) the marks are the same, set by `Display` and `Device::present`; the driver's own sleep
-call does the waiting. A driver that says no once isn't asked again, and the built-in mode takes over. `libxell.dll` isn't in this repository: it is in
+call does the waiting. A driver that says no once isn't asked again, and the built-in mode is left alone. `libxell.dll` isn't in this repository: it is in
 Intel's XeSS SDK (github.com/intel/xess, `bin/`), which may be passed on with its `LICENSE.txt`.
 
 ## How it is checked

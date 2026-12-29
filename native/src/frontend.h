@@ -26,5 +26,8 @@ bool handles(Handles& out);
 void drawable_size(uint32_t& w, uint32_t& h);
 // Shown in the title bar (frames per second and the like); any thread.
 void set_status(const char* text);
+// Before the game's first frame, on the window's own thread: what is being done and how far it is, in the middle of the window.
+// Null: done. False: the window was closed.
+bool show_progress(const char* what, const char* how_far);
 
 }  // namespace d1::frontend

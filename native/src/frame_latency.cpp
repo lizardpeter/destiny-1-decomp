@@ -90,19 +90,22 @@ void watch() {
 }
 }  // namespace
 
-bool start() {
+int64_t start() {
     // (the driver's mode may hold the frame back here: it begins after that)
     static std::atomic<uint64_t> number{0};
-    const bool held = nb::low_latency().start(++number);
-    line().start(now_ms());
-    return held;
+    const double called = now_ms();
+    nb::low_latency().start(++number);
+    const double now = now_ms();
+    double world = 0;
+    line().start(now, &world);
+    return int64_t((now - called + world) * 1000);
 }
 
 int64_t next_start(int64_t now_us, bool (*stages_empty)()) {
-    using enum nb::LowLatency;
-    const auto mode = nb::low_latency().mode();
-    if (mode == Off) return now_us;
-    return now_us + int64_t(line().wait(now_ms, mode == BuiltIn ? FrameLine::Hold::timing : FrameLine::Hold::line, stages_empty(), 4) * 1000);
+    // (under a driver's mode too: that one sees only what lies in its own queue, where this engine never has more than one
+    // frame; it knows nothing of the engine's three stages before it)
+    if (nb::low_latency().mode() == nb::LowLatency::Off) return now_us;
+    return now_us + int64_t(line().wait(now_ms, stages_empty(), 4) * 1000);
 }
 
 void ready() {

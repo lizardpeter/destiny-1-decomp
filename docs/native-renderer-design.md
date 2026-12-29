@@ -473,7 +473,7 @@ hitches were texture uploads (for example 24 MiB in 52.8 ms in one frame).
 No shader is converted while the game is played. `backend/shader_library.{h,cpp}` holds the game's shaders as
 SPIR-V in one file, `data\shader_cache\native_pipelines.bin.shaders`:
 
-- **Filled at the first start** (`d1::pkg::convert_all_shaders`, native/src/package_scan.cpp), on every core,
+- **Filled at the first start** (`d1::pkg::prepare_shaders`, native/src/package_scan.cpp), on every core,
   before anything is drawn; the window's title shows how far it is. Once per build of the recompiler (marker
   `converted`; the file starts with the recompiler's id, a SHA-256 of its sources and the C++ compiler, so a
   build that does not change them keeps the file). Measured on two cores, packages
@@ -566,12 +566,14 @@ translations (3,728 before: pixel shaders are no longer translated once per vert
 
 ## The driver's part of the first start
 
-`d1::pkg::start_shader_precompile` then compiles every shader of the library into its pipeline library, on
-background threads (half the hardware threads, at most 8) while the game runs; the result goes into the
-driver's pipeline cache (marker `precompiled`: recompiler and GPU). Module and library are destroyed again, so
-memory stays flat. It works from the library alone (`ng::precompile_shaders`, chunk by chunk). A draw that
-needs a shader before its turn builds it then. Lavapipe keeps no pipeline cache, so the effect on the
-driver's compile time has to be measured on a real driver.
+`d1::pkg::prepare_shaders` converts every shader and then compiles each into its pipeline library, on every core, before the
+game starts; the window shows how far it is. The result goes into the driver's pipeline cache, saved before the marker
+(`precompiled`: recompiler and GPU) says so; closing the window saves what is there. Module and library are destroyed again, so
+memory stays flat. It works from the library alone (`ng::precompile_shaders`, chunk by chunk).
+
+The second part ran behind the game until B0394. On a player's GTX 970 it took 213 s, on half of the hardware threads, and he
+was in a level by then: draws whose shader hadn't had its turn compiled it on the spot, 30 to 200 ms a frame. Measured here
+(lavapipe, two cores): 16 s to convert, 47 s to compile, then the title.
 
 
 ## Status 2026-12-14: the corrupted UI text again (test-84 on the Intel Arc)

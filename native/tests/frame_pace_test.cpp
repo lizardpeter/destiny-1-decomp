@@ -1,6 +1,8 @@
 // Frame pacing (frame_pace.h) on a model of the engine's pipeline: game, render and submission stages that each hold
 // one frame, and a GPU that gets one only when it is done with the one before. Paced frames must come as often as unpaced ones, wait
 // less, and leave no line behind a long one.
+#include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -10,6 +12,10 @@
 using d1::frame_latency::Pace;
 
 struct Result { double interval, delay, worst; int most; };
+
+// How far the world's steps are off the time between the frames as they are finished (root mean square, in ms), by the starts and by
+// the WorldClock. The game stage makes a pass for every tick of 1/120 s, so its cost follows the frame before.
+struct Steps { double by_start, by_clock; };
 
 // Stage times per frame come from `cost(frame, stage)`: 0 game, 1 render, 2 submission, 3 GPU.
 template <class F>
@@ -63,6 +69,52 @@ static Result run(F cost, bool paced, int frames = 4000) {
     return {(f.back().done - f[from].done) / double(f.size() - 1 - from), sum / double(delays.size()), delays[delays.size() * 99 / 100], most};
 }
 
+static Steps steps(double jitter, double hitch) {
+    unsigned seed = 7;
+    const auto r = [&] { return 1 + jitter * (double((seed = seed * 1103515245 + 12345) >> 16 & 0x7fff) / 16384 - 1); };
+    struct Frame { double start = 0, game = 0, render = 0, ready = 0, handed = 0, done = 0, world = 0; };
+    std::vector<Frame> f;
+    Pace pace;
+    d1::frame_latency::WorldClock clock;
+    size_t told_ready = 0, told = 0;
+    double owed = 0;
+    for (int i = 0; i < 6000; ++i) {
+        const Frame a = i ? f[size_t(i) - 1] : Frame{}, b = i > 1 ? f[size_t(i) - 2] : Frame{};
+        double start = std::max({a.start, a.game, b.render});
+        for (;;) {
+            while (told_ready < f.size() && f[told_ready].ready <= start) pace.prepared(f[told_ready].ready - f[told_ready].start), ++told_ready;
+            for (; told < f.size() && f[told].done <= start; ++told) {
+                pace.drawn(f[told].done - f[told].handed);
+                if (told) clock.finished(f[told].done - f[told - 1].done);
+            }
+            size_t cpu = 0, gpu = 0;
+            bool waiting = false;
+            for (size_t k = told; k < f.size(); ++k) f[k].handed > start ? ++cpu : ++gpu, waiting |= f[k].ready <= start && f[k].handed > start;
+            if (pace.next(cpu, waiting, gpu, told < f.size() ? f[told].handed : 0, start) <= start + 1e-9) break;
+            start += 0.1;
+        }
+        Frame x;
+        x.start = start, x.world = clock.at(start);
+        owed += std::min(x.world - a.world, 100.0) / (1000.0 / 120);
+        const double ticks = std::floor(owed);
+        owed -= ticks;
+        x.game = start + (5 + 1.6 * std::max(1.0, ticks)) * r();
+        x.ready = x.render = std::max(x.game, a.render) + 9 * r();
+        x.handed = std::max(x.ready, a.done);
+        const double given = x.handed + 3 * r();
+        x.render = std::max(x.render, a.handed);
+        x.done = given + (hitch > 0 && i % 200 == 0 ? hitch : 13.5 * r());
+        f.push_back(x);
+    }
+    Steps s{0, 0};
+    for (size_t i = 2000; i < f.size(); ++i) {
+        const double seen = f[i].done - f[i - 1].done, start = f[i].start - f[i - 1].start, world = f[i].world - f[i - 1].world;
+        s.by_start += (seen - start) * (seen - start) / 4000, s.by_clock += (seen - world) * (seen - world) / 4000;
+    }
+    if (std::fabs(f.back().world - f.back().start) > 20) std::puts("FAILED: the world leaves the clock"), std::exit(1);
+    return {std::sqrt(s.by_start), std::sqrt(s.by_clock)};
+}
+
 static void check(const char* name, Result off, Result on, double most_slower, double least_gain, int most) {
     std::printf("%-28s %6.2f -> %6.2f ms a frame (%+.1f%%), delay %6.2f -> %6.2f ms, 1 in 100 %6.2f -> %6.2f, at once %d -> %d\n", name, off.interval, on.interval,
                 (on.interval / off.interval - 1) * 100, off.delay, on.delay, off.worst, on.worst, off.most, on.most);
@@ -86,16 +138,21 @@ static void booting() {
         if (f.number != started || f.ready < f.start) std::puts("FAILED: the frame's own flip"), std::exit(1);
         line.finished(f, now += 6);
     }
-    for (int i = 0; i < 100; ++i) line.wait([&] { return now; }, d1::frame_latency::FrameLine::Hold::timing, true, 0);
-    if (line.wait([&] { return now; }, d1::frame_latency::FrameLine::Hold::timing, true, 0) > 0) std::puts("FAILED: nothing on its way, and it waits"), std::exit(1);
+    for (int i = 0; i < 100; ++i) line.wait([&] { return now; }, true, 0);
+    if (line.wait([&] { return now; }, true, 0) > 0) std::puts("FAILED: nothing on its way, and it waits"), std::exit(1);
     // Work without a flip: held back for a while, not for good.
     line.start(now += 1), line.ready(now += 1);
-    for (int i = 0; line.wait([&] { return now; }, d1::frame_latency::FrameLine::Hold::timing, true, 0) > 0; ++i, now += 1)
+    for (int i = 0; line.wait([&] { return now; }, true, 0) > 0; ++i, now += 1)
         if (i > 100) std::puts("FAILED: it waits for good"), std::exit(1);
 }
 
 int main() {
     booting();
+    for (const auto& [jitter, hitch, most] : {std::array{0.0, 0.0, 0.5}, std::array{0.1, 0.0, 1.5}, std::array{0.2, 0.0, 2.7}, std::array{0.1, 60.0, 6.0}}) {
+        const Steps s = steps(jitter, hitch);
+        std::printf("%.0f%% jitter, hitches of %.0f ms: the world's steps are off by %.2f ms by the starts, %.2f by its clock\n", jitter * 100, hitch, s.by_start, s.by_clock);
+        if (s.by_clock > most || s.by_clock > s.by_start + 0.3) std::puts("FAILED"), std::exit(1);
+    }
     unsigned seed = 1;
     const auto jitter = [&](double amount) { return 1 + amount * (double((seed = seed * 1103515245 + 12345) >> 16 & 0x7fff) / 16384 - 1); };
     const auto steady = [](double g, double r, double s, double gpu) {

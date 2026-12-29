@@ -134,6 +134,7 @@ add_library(d1_gfx STATIC
   gfx/backend/images.cpp
   gfx/backend/render_sync.cpp
   gfx/backend/descriptors.cpp
+  gfx/backend/pipeline_cache.cpp
   gfx/backend/samplers.cpp
   gfx/backend/shader_library.cpp
   gfx/backend/displays.cpp

@@ -34,6 +34,7 @@
 #endif
 #include "../gfx/backend/window_wish.h"
 #include "../gfx/backend/display_notice.h"
+#include "notice_card.h"
 #ifndef D1_DX12
 #include "../gfx/render_api.h"
 #endif
@@ -1032,6 +1033,29 @@ void set_status(const char* text) {
     std::lock_guard lk(g_title_m);
     g_status = text;
     g_status_dirty = true;
+}
+
+bool show_progress(const char* what, const char* how_far) {
+    if (!g_window) return true;
+    SDL_PumpEvents();  // (or the system calls the window one that doesn't answer)
+    const bool go_on = !SDL_HasEvent(SDL_QUIT);
+    if (!what) {
+        SDL_DestroyWindowSurface(g_window);  // (the graphics card's from here on)
+        return go_on;
+    }
+    SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+    SDL_SetWindowTitle(g_window, (std::string(what) + " " + how_far).c_str());
+    SDL_Surface* const s = SDL_GetWindowSurface(g_window);
+    if (!s) return go_on;
+    const auto card = notice_card(std::nullopt, what, how_far, 0x3d7fc4, std::clamp(ng::notice_scale(uint32_t(s->w), uint32_t(s->h)) * 1.5, 0.5, 6.0));
+    SDL_FillRect(s, nullptr, SDL_MapRGB(s->format, 0, 0, 0));
+    if (SDL_Surface* const c = SDL_CreateRGBSurfaceWithFormatFrom(card->rgba.data(), int(card->pixels_w), int(card->pixels_h), 32, int(card->pixels_w) * 4, SDL_PIXELFORMAT_RGBA32)) {
+        SDL_Rect to{(s->w - c->w) / 2, (s->h - c->h) / 2, c->w, c->h};
+        SDL_BlitSurface(c, nullptr, s, &to);
+        SDL_FreeSurface(c);
+    }
+    SDL_UpdateWindowSurface(g_window);
+    return go_on;
 }
 
 }  // namespace d1::frontend

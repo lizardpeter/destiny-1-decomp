@@ -56,7 +56,7 @@ the next frame one tick period after the last.
 
 ## When a frame starts (P0087)
 
-NVIDIA Reflex and AMD Anti-Lag 2 take this over on GPUs that have them ([low-latency.md](low-latency.md)).
+A vendor's low latency mode, when chosen, waits in addition to this ([low-latency.md](low-latency.md)).
 
 
 A frame's input is as old as the frame's way is long. The engine starts frames as early as it can and has up to five on
@@ -92,6 +92,19 @@ In the game (Earth patrol, a stand-in GPU that takes 140 ms a frame, two CPU cor
 frames at once. The timing before this: 207 ms between frames, 222 ms delay. It left
 the GPU idle for 60 ms of each frame there.
 Not measured on a GPU. Not covered on Vulkan: with `vsync = on` a frame also waits for the display, which this doesn't see.
+
+## The world's time in a frame (P0231)
+
+How far the world moves in a frame used to be the time between two frames' *starts*. Those are uneven even when the frames
+are shown evenly (a start waits for whatever is behind), so the world moved by unequal steps between evenly shown pictures:
+judder, worst while moving (B0394). `WorldClock` (`frame_pace.h`) gives each frame the world time at which it will be seen:
+the last one's plus the usual time between finished frames, drawn 5% a frame towards the real clock, and set to it when they
+are more than one and a half frames apart (a hitch, a loading screen). `main_loop` gets the difference to the clock from its
+`starting` hook; without one it behaves as the original.
+
+In a model of the test (17 ms frames with a player's log's variation) a step was off by 11 to 26% of a frame, 60% with the
+rule in force that day under Reflex, and by 1 to 6% with the clock. In the game here, on two cores and no GPU, the steps came
+out steadier (39 to 47 ms where they were 26 to 67) but the pictures' own times are too uneven to show a gain.
 
 ## Ticks and frames apart (P0130, P0139)
 

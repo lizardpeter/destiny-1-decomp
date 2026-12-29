@@ -21,12 +21,11 @@ public:
         uint64_t number = 0;           // from 1; 0: none
         double start = 0, ready = 0;   // ready: the GPU could have begun
     };
-    // What holds a frame back: nothing; a frame that lies ready for the GPU (the graphics driver's own mode does the
-    // rest); or that and our timing.
-    enum class Hold { nothing, line, timing };
-
-    uint64_t start(double now) {
+    // `world`: how far the world's time in this frame is from `now` (WorldClock).
+    uint64_t start(double now, double* world = nullptr) {
         std::lock_guard lk(m_);
+        const double at = clock_.at(now);
+        if (world) *world = at - now;
         // (starts without a flip, as while loading, when the engine never got to say that its stages are empty)
         if (started_.size() >= 8) {
             started_.clear(), ready_ours_ = false;
@@ -82,14 +81,14 @@ public:
         changed_.notify_all();
         if (!counted) return;
         pace_.drawn(std::max(0.0, now - std::max(done_, f.ready)));
+        if (done_ > 0) clock_.finished(now - done_);
         done_ = now;
         history_.add({now, now - f.start, pace_.gpu()});
     }
     // How long until the next frame may start; 0: now. stages_empty: the engine's stages are done with every frame it
     // started. While only another frame's progress can tell, waits for that here, up to `patience`.
     template <class Clock>
-    double wait(Clock clock, Hold hold, bool stages_empty, double patience) {
-        if (hold == Hold::nothing) return 0;
+    double wait(Clock clock, bool stages_empty, double patience) {
         std::unique_lock lk(m_);
         if (stages_empty && !ready_ && started_.size() > ours()) started_.resize(ours());  // (it drew nothing)
         const double first = clock();
@@ -102,7 +101,7 @@ public:
                 waiting = false, on_gpu = 1, begun = ready_;
                 if (ready_ours_ && on_cpu) --on_cpu;
             }
-            const double due = hold == Hold::line ? (waiting ? Pace::kNever : 0) : pace_.next(on_cpu, waiting, on_gpu, begun, now);
+            const double due = pace_.next(on_cpu, waiting, on_gpu, begun, now);
             if (due < Pace::kNever) return std::max(0.0, due - now);
             const double left = first + patience - now;
             if (left <= 0) return 0.1;
@@ -138,6 +137,7 @@ private:
     uint64_t number_ = 0;
     size_t most_ = 0;
     Pace pace_;
+    WorldClock clock_;
     FrameHistory history_;
 };
 

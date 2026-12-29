@@ -19,7 +19,7 @@ camera: in Earth patrol some 220 of a frame's 1,900 stages, 1,700 vec4. `stage_b
 out by a small program from blocks the engine fills (View, Shadow, the model's matrix).
 
 1. `view_facing` (`00920240`) leaves, for the first-person camera (`008e6980`), the mouse's totals that are in it, the turn
-   one count gives (sensitivity and zoom), and how far it may turn: 1 degree and twice this frame's turn, at most 12,
+   one count gives (sensitivity and zoom), and how far it may turn: 2 degrees, 60 ms at the rate the mouse turns, and twice what came in since the input, at most 12,
    and not past straight up or down.
 2. `render_view_final` (`00812d70`) works out the scene's matrices, with the engine's own functions, for five more cameras:
    turned by that most to either side, up or down, and both. It culls with a projection that is as much wider.

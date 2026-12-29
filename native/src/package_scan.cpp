@@ -384,13 +384,13 @@ void mark(const std::string& path, const std::string& text) {
 double seconds_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
-}  // namespace
+constexpr const char* kPreparing = "Preparing shaders, once for this version";
 
-void convert_all_shaders(const std::string& app0, const std::string& cache_dir, const std::function<void(const char*)>& progress) {
+bool convert_all_shaders(const std::string& app0, const std::string& cache_dir, const Progress& progress) {
     const std::string marker = cache_dir + "/converted", want = gcn::recompiler_build_id() + "\n";
     uint64_t shaders = 0, bytes = 0;
     ng::shader_library_state(shaders, bytes);
-    if (shaders && marked(marker, want)) return;
+    if (shaders && marked(marker, want)) return true;
     const auto t0 = std::chrono::steady_clock::now();
     const size_t packages = package_names(app0).size();
     log("shaders: converting the game's, once for this build (%zu packages)", packages);
@@ -422,40 +422,61 @@ void convert_all_shaders(const std::string& app0, const std::string& cache_dir, 
             --running;
         });
     }
+    bool go_on = true;
     while (running) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
-        char line[128];
-        std::snprintf(line, sizeof line, "preparing shaders (first start): %zu%%", std::min(next.load(), packages) * 100 / std::max<size_t>(packages, 1));
-        progress(line);
+        char line[64];
+        std::snprintf(line, sizeof line, "Step 1 of 2: %zu%%", std::min(next.load(), packages) * 100 / std::max<size_t>(packages, 1));
+        if (!progress(kPreparing, line)) go_on = false, next = packages;
     }
     for (auto& t : pool) t.join();
     ng::shader_library_state(shaders, bytes);
     log("shaders: %u programs converted, %u unusable; %u made, the library holds %llu (%.1f MiB), %.1f s", programs - failed, failed.load(),
         made.load(), (unsigned long long)shaders, double(bytes) / 1048576.0, seconds_since(t0));
-    mark(marker, want);
+    if (go_on) mark(marker, want);
+    return go_on;
 }
 
-void start_shader_precompile(const std::string& app0, const std::string& cache_dir) {
+// The driver's code, too, is all made before the game starts. It was made behind the running game: a level reached before the end
+// had half of the processor, and each shader that wasn't there yet held its frame up for 30 to 200 ms (B0394).
+bool compile_all_shaders(const std::string& cache_dir, const Progress& progress) {
     std::remove((cache_dir + "/native_pipelines.bin.specs.v6").c_str());  // (held each pipeline again and again: B0285)
-    const std::string marker = cache_dir + "/precompiled";
-    const std::string want = gcn::recompiler_build_id() + "|" + ng::gpu_name() + "\n";
-    std::thread([app0, cache_dir, marker, want] {
-        if (marked(marker, want)) log("shader precompile: done on an earlier launch (this build, this GPU)");
-        else {
-            const auto t0 = std::chrono::steady_clock::now();
-            std::atomic<uint32_t> part{0}, done{0};
-            std::vector<std::thread> pool;
-            for (unsigned t = 0, n = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 8u); t < n; ++t)
-                pool.emplace_back([&] {
-                    os::background_thread();  // (the game is running: 33,000 compiles took half its frame rate)
-                    while (ng::precompile_shaders(part++, done)) {}
-                });
-            for (auto& t : pool) t.join();
-            log("shader precompile: %u shaders compiled by the driver in %.0f s", done.load(), seconds_since(t0));
-            mark(marker, want);
-        }
-        check_shaders(app0, cache_dir);
-    }).detach();
+    const std::string marker = cache_dir + "/precompiled", want = gcn::recompiler_build_id() + "|" + ng::gpu_name() + "\n";
+    if (marked(marker, want)) {
+        log("shader precompile: done on an earlier launch (this build, this GPU)");
+        return true;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    uint64_t shaders = 0, bytes = 0;
+    ng::shader_library_state(shaders, bytes);
+    std::atomic<uint32_t> part{0}, done{0}, running{0};
+    std::atomic<bool> go_on{true};
+    std::vector<std::thread> pool;
+    for (unsigned t = 0, n = std::max(1u, std::thread::hardware_concurrency()); t < n; ++t) {
+        ++running;
+        pool.emplace_back([&] {
+            while (go_on && ng::precompile_shaders(part++, done)) {}
+            --running;
+        });
+    }
+    while (running) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        char line[64];
+        std::snprintf(line, sizeof line, "Step 2 of 2: %llu%%", (unsigned long long)std::min<uint64_t>(100, uint64_t(done) * 100 / std::max<uint64_t>(shaders, 1)));
+        if (!progress(kPreparing, line)) go_on = false;
+    }
+    for (auto& t : pool) t.join();
+    log("shader precompile: %u shaders compiled by the driver in %.0f s", done.load(), seconds_since(t0));
+    ng::save_precompiled();  // (first: the mark says that they are on the disk)
+    if (go_on) mark(marker, want);
+    return go_on;
+}
+}  // namespace
+
+bool prepare_shaders(const std::string& app0, const std::string& cache_dir, const Progress& progress) {
+    if (!convert_all_shaders(app0, cache_dir, progress) || !compile_all_shaders(cache_dir, progress)) return false;
+    std::thread([app0, cache_dir] { check_shaders(app0, cache_dir); }).detach();
+    return true;
 }
 
 }  // namespace d1::pkg

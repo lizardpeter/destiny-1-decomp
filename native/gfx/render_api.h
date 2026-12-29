@@ -217,9 +217,9 @@ private:
     std::unique_ptr<Out> out_;
 };
 void shader_library_state(uint64_t& shaders, uint64_t& bytes);
-// Then, while it runs: the driver's code for one part of the library (0, 1, ... until false), into the pipeline
-// cache. Any thread.
+// Then the driver's code for one part of the library (0, 1, ... until false), into the pipeline cache. Any thread.
 bool precompile_shaders(uint32_t part, std::atomic<uint32_t>& done);
+void save_precompiled();  // the pipeline cache to the disk, before the game runs
 // The engine's CPU wrote a dynamic texture (a render-target record with no target): the image of the record's
 // fill takes the rows at that write.
 void target_written(uint32_t id, const uint8_t* rows, uint32_t pitch);

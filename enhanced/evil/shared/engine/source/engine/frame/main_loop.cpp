@@ -40,7 +40,8 @@ D1_GAME_ABI void main_loop_enhanced() {
             // (waited in pieces of 4 ms, asked again after each: the GPU may run out of work sooner than expected)
             return std::min(paced, now + 4000);
         },
-        [] { return passes_left() == 0 && frame_latency::start(); });  // P0146
+        // (a further pass takes the time of its frame's first)
+        [] { return passes_left() == 0 ? frame_latency::start() : int64_t(0); });  // P0146, P0231
 }
 D1_ENHANCED(00594460, main_loop_enhanced);
 

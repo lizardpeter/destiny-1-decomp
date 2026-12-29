@@ -8,8 +8,8 @@
 
 namespace d1::frame_latency {
 // The main loop starts a frame: held back here as the low latency mode says (gfx/backend/low_latency.h).
-// True: it may have been.
-bool start();
+// How far the world's time in this frame is from the moment this is called, in microseconds (WorldClock, frame_pace.h).
+int64_t start();
 // When the next frame may start, on the main loop's microseconds: now, or later, so that no frame waits in line
 // (frame_line.h). stages_empty: the engine's stages are done with every frame started. May wait some milliseconds itself
 // for another frame to get further.
