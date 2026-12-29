@@ -64,7 +64,7 @@ void Display::present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixe
     const auto mode = nb::window_wish().mode.load(std::memory_order_relaxed);
     const auto serial = device.present(follow_settings ? mode == nb::PresentMode::Fifo : vsync,
                                        pixels, !follow_settings || mode == nb::PresentMode::Immediate);
-    const auto frame = line.submitted(frame_ms());
+    const auto frame = line.submitted();
     guard.lock();
     check_worker();
     pending[sent % pending.size()] = {serial, arg, label, value, device.interrupt, device.current, frame};

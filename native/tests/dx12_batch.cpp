@@ -51,7 +51,7 @@ int main() {
         using Hold = d1::frame_latency::FrameLine::Hold;
         static double clock = 0;
         const auto now = [] { return clock; };
-        line.handed(1), line.finished(line.submitted(1), 2); // boot present
+        line.handed(1), line.finished(line.submitted(), 2); // boot present
         for (unsigned i = 1; i <= 12; ++i) {
             const double at = 10.0 * i;
             line.start(at);
@@ -60,7 +60,7 @@ int main() {
             clock = at + 2;
             CHECK(line.wait(now, Hold::line, false, 0) > 0);  // it lies ready
             line.handed(at + 3);
-            const auto frame = line.submitted(at + 3);
+            const auto frame = line.submitted();
             CHECK(frame.number == i && frame.ready == at + 1);
             clock = at + 3;
             CHECK(line.wait(now, Hold::line, false, 0) == 0);

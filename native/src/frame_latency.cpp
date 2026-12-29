@@ -117,7 +117,7 @@ void submitted() {
     static std::once_flag once;
     std::call_once(once, [] { std::thread(watch).detach(); });
     const uint64_t serial = ng::last_frame_serial();
-    const FrameLine::Frame f = line().submitted(now_ms(), serial != 0);
+    const FrameLine::Frame f = line().submitted(serial != 0);
     if (!f.number) return;
     Queue& q = queue();
     {

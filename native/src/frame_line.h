@@ -54,7 +54,7 @@ public:
         return started_.empty() ? 0 : started_.front().number;
     }
     // The GPU has the oldest started frame, all of it (counted: finished() will follow).
-    Frame submitted(double now, bool counted = true) {
+    Frame submitted(bool counted = true) {
         std::lock_guard lk(m_);
         // (while booting there are flips without a frame's start: their time goes too, or every later frame would
         // be measured from the one before it)
