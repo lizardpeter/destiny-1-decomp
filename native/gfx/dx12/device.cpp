@@ -29,6 +29,7 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     BOOL tearing = FALSE;
     if (SUCCEEDED(factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof tearing)) && tearing)
         flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     DXGI_SWAP_CHAIN_DESC1 desc{};
     desc.Width = w;
     desc.Height = h;
@@ -41,6 +42,8 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     ComPtr<IDXGISwapChain1> created;
     check(factory->CreateSwapChainForHwnd(queue.Get(), hwnd, &desc, nullptr, nullptr, &created));
     check(created.As(&chain));
+    check(chain->SetMaximumFrameLatency(1));
+    display_free = chain->GetFrameLatencyWaitableObject();
     check(factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER));
     D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, count * (1 + max_targets)};
     check(gpu->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&rtvs)));
@@ -137,6 +140,7 @@ void Device::drain() {
 }
 Device::~Device() {
     try { drain(); } catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); }
+    if (display_free) CloseHandle(display_free);
 }
 Buffer Device::buffer(UINT bytes, D3D12_HEAP_TYPE type, const void* initial) {
     if ((type != D3D12_HEAP_TYPE_UPLOAD && type != D3D12_HEAP_TYPE_READBACK) ||
@@ -798,6 +802,9 @@ UINT64 Device::present(bool vsync, Buffer* readback, bool tear) {
     transition(tail.Get(), before, D3D12_RESOURCE_STATE_PRESENT);
     check(tail->Close());
     ordered[list_count++] = tail.Get();
+    // With vsync one frame waits for the display, no more: this one is handed over, with the newest mouse, when that one
+    // is shown (frame_line.h holds the next frame's start back meanwhile). Without, the count is only kept.
+    if (display_free) WaitForSingleObjectEx(display_free, vsync ? 1000 : 0, FALSE);
     if (!scenes.empty()) {
         int32_t x, y;
         input::mouse_totals(x, y);
@@ -805,7 +812,7 @@ UINT64 Device::present(bool vsync, Buffer* readback, bool tear) {
             frames[current].workers[i].camera.apply(scenes, x, y);
     }
     queue->ExecuteCommandLists(list_count, ordered.data());
-    const HRESULT shown = chain->Present(vsync ? 1 : 0, !vsync && tear && flags ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    const HRESULT shown = chain->Present(vsync ? 1 : 0, !vsync && tear && flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING ? DXGI_PRESENT_ALLOW_TEARING : 0);
     check(queue->Signal(fence.Get(), ++serial));
     frames[current].done = serial;
     {

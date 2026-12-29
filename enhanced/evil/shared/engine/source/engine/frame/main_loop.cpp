@@ -7,8 +7,8 @@
 // own that runs every frame. Here the next frame is due at the PC's frame pacing (render::frame_period_us: 0,
 // the default, for as fast as the renderer and display allow, or 1 / fps), while the time control's period
 // stays the tick period. Look and camera then follow the latest input every frame; the world ticks at its
-// fixed rate. P0087: nor is a frame started before the GPU can take it: started earlier it would wait in line,
-// up to three frames long, and its input with it (native/src/frame_pace.h). P0146: or NVIDIA Reflex or AMD
+// fixed rate. P0087: a frame starts so that it is ready when the GPU gets free for it: started
+// earlier it would wait in line, up to three frames long, and its input with it (native/src/frame_line.h). P0146: or NVIDIA Reflex or AMD
 // Anti-Lag 2 holds it back (native/gfx/backend/low_latency.h). Everything else is the faithful loop
 // (include/engine/frame/frame_scheduler.h).
 #include <algorithm>
@@ -19,6 +19,14 @@
 
 namespace d1::engine {
 
+namespace {
+// The last frame started is through the engine's three stages: the last job of its GPU stage is done (or never was).
+bool stages_empty() {
+    const JobHandle& last = frame_scheduler()->job_38;
+    return !job_valid(last) || game_function<D1_GAME_ABI bool(uint64_t)>(0x000fba50)(job_bits(last));
+}
+}  // namespace
+
 D1_GAME_ABI void main_loop_enhanced() {
     main_loop_paced(
         [](int64_t now) {
@@ -26,10 +34,11 @@ D1_GAME_ABI void main_loop_enhanced() {
             // A frame that owes several ticks runs in passes; those after the first read no input and draw nothing but the
             // last, so there is no GPU to wait for.
             if (passes_left() != 0) return due;
-            const int64_t paced = frame_latency::next_start(frame_scheduler()->frame_start_us);  // P0087
-            if (paced <= due) return due;
+            if (due > now) return due;
+            const int64_t paced = frame_latency::next_start(now, stages_empty);  // P0087
+            if (paced <= now) return due;
             // (waited in pieces of 4 ms, asked again after each: the GPU may run out of work sooner than expected)
-            return std::min(paced, std::max(due, now + 4000));
+            return std::min(paced, now + 4000);
         },
         [] { return passes_left() == 0 && frame_latency::start(); });  // P0146
 }

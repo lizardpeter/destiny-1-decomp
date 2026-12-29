@@ -211,6 +211,7 @@ private:
     ComPtr<ID3D12Device> gpu;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<IDXGISwapChain3> chain;
+    HANDLE display_free = nullptr;  // the display took the last frame (the swapchain's waitable object)
     ComPtr<ID3D12DescriptorHeap> rtvs, dsvs, views, samplers;
     ComPtr<ID3D12RootSignature> root;
     Buffer quad_indices{};

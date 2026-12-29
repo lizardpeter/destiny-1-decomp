@@ -12,12 +12,12 @@ int64_t g_period = -1;  // -1: the time control's own period
 int64_t d1::render::frame_period_us() {
     return g_period >= 0 ? g_period : reinterpret_cast<const d1::engine::TimeControl*>(g_tc)->period_us;
 }
-// The pacing's own part (frame_pace.h has its test): no wait, or the test's distance between starts.
+// The pacing's own part (frame_line.h, frame_pace.h have their tests): no wait, or the test's distance between starts.
 int64_t g_pace = 0;
 int32_t g_started = 0;
 namespace d1::frame_latency {
 bool start() { return ++g_started, false; }
-int64_t next_start(int64_t last) { return last + g_pace; }
+int64_t next_start(int64_t, bool (*)()) { return d1::engine::frame_scheduler()->frame_start_us + g_pace; }
 }
 namespace d1::engine {
 D1_GAME_ABI void main_loop_enhanced();

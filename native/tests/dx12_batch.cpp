@@ -1,6 +1,6 @@
 #include "../gfx/dx12/batch.h"
 #include "../gfx/dx12/latch.h"
-#include "../gfx/dx12/pacing.h"
+#include "../src/frame_line.h"
 #include "../gfx/dx12/texture.h"
 #include "../src/native_query_result.h"
 #include "../gfx/dx12/primitives.h"
@@ -47,26 +47,35 @@ int main() {
         CHECK(!rows.reserve(scenes, scenes.add({}), 1, valid));
     }
     {
-        Pacing pacing;
-        pacing.finish(pacing.submit(1), 2); // boot present
+        d1::frame_latency::FrameLine line;
+        using Hold = d1::frame_latency::FrameLine::Hold;
+        static double clock = 0;
+        const auto now = [] { return clock; };
+        line.handed(1), line.finished(line.submitted(1), 2); // boot present
         for (unsigned i = 1; i <= 12; ++i) {
-            double at = 10.0 * i;
-            pacing.start(at);
-            pacing.ready(at + 1);
-            pacing.ready(at + 2);
-            auto frame = pacing.submit(at + 3);
+            const double at = 10.0 * i;
+            line.start(at);
+            line.ready(at + 1);
+            line.ready(at + 2);
+            clock = at + 2;
+            CHECK(line.wait(now, Hold::line, false, 0) > 0);  // it lies ready
+            line.handed(at + 3);
+            const auto frame = line.submitted(at + 3);
             CHECK(frame.number == i && frame.ready == at + 1);
-            if (i == 12) {
-                CHECK(pacing.next(100) > 100);
-                pacing.enabled = false;
-                CHECK(pacing.next(100) == 100);
-                pacing.enabled = true;
-            }
-            pacing.finish(frame, at + 8);
-            CHECK(pacing.next(100) == 100);
+            clock = at + 3;
+            CHECK(line.wait(now, Hold::line, false, 0) == 0);
+            // one on the GPU since at + 1 for 7 ms, the CPU's 1, the reserve
+            if (i == 12) CHECK(line.wait(now, Hold::timing, false, 0) > 3.6 && line.wait(now, Hold::timing, false, 0) < 3.8);
+            CHECK(line.wait(now, Hold::nothing, false, 0) == 0);
+            line.finished(frame, at + 8);
+            clock = at + 8;
+            CHECK(line.wait(now, Hold::timing, true, 0) == 0);
         }
-        auto summary = pacing.recent(129);
-        CHECK(summary.any && summary.fps == 100 && summary.delay > 7.999999 && summary.delay < 8.000001 && summary.gpu == 7);
+        // a start that never drew does not count once the engine's stages are empty
+        line.start(130), clock = 130;
+        CHECK(line.wait(now, Hold::timing, false, 0) > 0 && line.wait(now, Hold::timing, true, 0) == 0);
+        const auto summary = line.recent(129);
+        CHECK(summary.any && summary.fps == 100 && summary.delay > 7.999999 && summary.delay < 8.000001 && summary.gpu > 6.999 && summary.gpu < 7.001);
     }
     Batch batch;
     TablePool pool;

@@ -253,9 +253,13 @@ destinations receive no writes.
 SDR gamma 1 bypasses postprocessing. Other positive exponents use a
 frame-owned copy and fullscreen DXIL pass before readback and Present.
 DX12 carries the input start and queue-ready times with the submitted
-fence. The completion worker feeds the shared built-in frame pacing
-algorithm and history. Set `display.pacing.enabled` to false to disable
-the pacing delay. No vendor latency extension is used.
+fence. The completion worker feeds the frame line both renderers share
+(`src/frame_line.h`), which starts a frame so that it is ready when the GPU
+gets free and starts none while one lies ready. Set `display.pacing` to false
+to turn that off. The swapchain has Windows' frame latency waitable object at
+a depth of one: with vsync the submitting thread waits for it right before
+the mouse is latched and the lists are sent, so one frame at most waits for
+the display. No vendor latency extension is used.
 
 ## Camera late latching
 

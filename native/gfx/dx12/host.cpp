@@ -1,4 +1,5 @@
 // Windows game host. Use the game's SDL window, input and settings.
+#include "pacing.h"
 #include "runtime.h"
 #include "../backend/window_wish.h"
 #include "frontend.h"
@@ -38,12 +39,12 @@ bool native_gfx_install() {
         auto patches = asset(directory / "patches.d1pt");
         log("DX12: %zu triangle patch techniques", runtime.pipelines.load_patches(patches));
     }
-    runtime.display.pacing.enabled = st.low_latency != "off";
+    runtime.display.pacing = st.low_latency != "off";
     runtime.display.follow_settings = true;
     log("DX12: %u x %u, %zu techniques", st.render_width, st.render_height, runtime.materials->size());
     return true;
 }
-void dx12::set_pacing(bool enabled) { Display::active().pacing.enabled = enabled; }
+void dx12::set_pacing(bool enabled) { Display::active().pacing = enabled; }
 void print_gpu_summary() {
     log("DX12: %llu completed submissions", (unsigned long long)dx12::Display::active().finished());
 }

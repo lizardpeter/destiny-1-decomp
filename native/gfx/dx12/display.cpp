@@ -20,11 +20,15 @@ WindowWish& window_wish() {
 }
 }
 namespace d1::frame_latency {
-bool start() { dx12::Display::active().pacing.start(frame_ms()); return false; }
-int64_t next_start(int64_t last) { return dx12::Display::active().pacing.next(last); }
-void ready() { dx12::Display::active().pacing.ready(frame_ms()); }
-uint64_t drawing() { return dx12::Display::active().pacing.drawing(); }
-FrameSummary recent() { return dx12::Display::active().pacing.recent(frame_ms()); }
+bool start() { dx12::Display::active().line.start(frame_ms()); return false; }
+int64_t next_start(int64_t now, bool (*stages_empty)()) {
+    auto& display = dx12::Display::active();
+    if (!display.pacing) return now;
+    return now + int64_t(display.line.wait(frame_ms, FrameLine::Hold::timing, stages_empty(), 4) * 1000);
+}
+void ready() { dx12::Display::active().line.ready(frame_ms()); }
+uint64_t drawing() { return dx12::Display::active().line.next_drawn(); }
+FrameSummary recent() { return dx12::Display::active().line.recent(frame_ms()); }
 }
 namespace d1::dx12 {
 namespace {
@@ -56,13 +60,14 @@ void Display::present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixe
     changed.wait(guard, [&] { return failed || sent - done < pending.size(); });
     check_worker();
     guard.unlock();
-    const auto sample = pacing.submit(frame_ms());
+    line.handed(frame_ms());
     const auto mode = nb::window_wish().mode.load(std::memory_order_relaxed);
     const auto serial = device.present(follow_settings ? mode == nb::PresentMode::Fifo : vsync,
                                        pixels, !follow_settings || mode == nb::PresentMode::Immediate);
+    const auto frame = line.submitted(frame_ms());
     guard.lock();
     check_worker();
-    pending[sent % pending.size()] = {serial, arg, label, value, device.interrupt, device.current, sample};
+    pending[sent % pending.size()] = {serial, arg, label, value, device.interrupt, device.current, frame};
     ++sent;
     guard.unlock();
     changed.notify_all();
@@ -75,7 +80,7 @@ void Display::run() try {
         const auto job = pending[done % pending.size()];
         guard.unlock();
         device.wait(job.fence);
-        pacing.finish(job.sample, frame_ms());
+        line.finished(job.sample, frame_ms());
         device.publish_queries(job.frame, job.fence);
         guard.lock();
         if (job.label) std::atomic_ref(*job.label).store(job.value, std::memory_order_release);

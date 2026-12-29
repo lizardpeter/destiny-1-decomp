@@ -59,25 +59,39 @@ the next frame one tick period after the last.
 NVIDIA Reflex and AMD Anti-Lag 2 take this over on GPUs that have them ([low-latency.md](low-latency.md)).
 
 
-The engine works on up to four frames at once: game, render, submission, GPU. It submits a frame only when the GPU
-has finished the one before (`device_submit_queued` waits for its label, because what that frame read is written
-again). Started as early as possible, frames therefore wait in line whenever the GPU is the slowest, each with the
-input it began with.
+A frame's input is as old as the frame's way is long. The engine starts frames as early as it can and has up to five on
+their way (its game, render and submission stages each hold one, the GPU one, and one ready behind it). Wherever one
+stage is slower than those before it, frames wait in line there. The pacer keeps that line empty. Its design is Forge's
+(the user's own engine, `src/frame_pacer.rs`), whose CPU side is one thread; here it is three stages.
 
-- Measured (`frame_latency.cpp`): when the frame started, when it was ready for the GPU, when the GPU finished it.
-- The next frame starts one GPU frame after the last, later by a fifth of what the last frame's wait exceeds a
-  reserve (0.5 ms + a tenth of the GPU's frame), sooner when it waited less (`frame_pace.h`). With `fps` set, the
-  later of the two starts holds. When the CPU is the slowest, nothing is held back.
-- The GPU's time per frame is measured from when it could begin, so holding frames back never makes it longer. (A
-  first version took it from one frame's end to the next and slowed down without end; a second lost frames of
-  over a second and did the same.) And once every started frame is done, the next starts whatever was measured.
+- **One CPU, one GPU.** With the GPU the slower: one frame being prepared, one being drawn. A frame starts so that it is
+  ready right as the GPU gets free: when the frames ahead are predicted to be done, less the CPU's usual time.
+- **No line, whatever was predicted.** None starts while a frame lies ready behind the GPU's. So one long frame holds
+  back those after it instead of leaving a line that takes seconds to work off (up to four frames were seen in players' logs).
+- **The CPU the slower:** its three stages go on overlapping, no frame waits, and nothing is held back. A hard limit of
+  two frames was tried here in the model and cost 4 to 64% of the frame rate.
+- **Predictions** follow a real change at once and leave a hitch out. They allow for how far the GPU's frames usually are off.
+- **One for both renderers:** `native/src/frame_line.h` (every frame's way) and `frame_pace.h` (when the next starts), used
+  by `frame_latency.cpp` (Vulkan) and `gfx/dx12/display.cpp`. The engine says when its stages are empty (`job_38`, the last
+  of a frame), so that a frame that drew nothing holds nothing up. DX12 also waits for the display's own ready signal.
 - The log says it every 15 seconds: `frame delay: ... ms on average from a frame's start (its input) to the GPU
-  finishing it`.
-- Checked on lavapipe (software rendering, the GPU's work on the CPU, 0.7 s a frame), the character screen, twice
-  each way: 2.6 to 2.7 s without, 1.8 to 1.9 s with, at about the same frame time. The Earth patrol in the world, one run
-  each way: 13.2 s without, 8.9 s with, 3.7 and 3.5 s a frame. In the model of the test
-  (8 ms GPU, 6 ms CPU): 39 to 15 ms at the same frame rate. Not measured on a GPU.
-- Not covered: with `vsync = on` a frame also waits for the display, which this doesn't see.
+  finishing it ... up to N frames at once`.
+
+In the model of the test (`frame_pace_test.cpp`), a frame's delay without and with it:
+
+| | without | with |
+|---|---|---|
+| GPU the slower (9 ms a frame) | 35.0 ms | 14.3 ms |
+| the same, a 60 ms hitch every 200 frames | 39.0 ms | 14.8 ms |
+| GPU and CPU alike | 34.0 ms | 23.3 ms |
+
+At most two frames at once where the GPU is the slower, and no frame rate lost; with the CPU the slower nothing changes; with
+the GPU's frames off by up to 30%, frames take 1.2% longer.
+
+In the game (Earth patrol, a stand-in GPU that takes 140 ms a frame, two CPU cores): 147 ms between frames, 241 ms delay, two
+frames at once. The timing before this: 207 ms between frames, 222 ms delay. It left
+the GPU idle for 60 ms of each frame there.
+Not measured on a GPU. Not covered on Vulkan: with `vsync = on` a frame also waits for the display, which this doesn't see.
 
 ## Ticks and frames apart (P0130, P0139)
 

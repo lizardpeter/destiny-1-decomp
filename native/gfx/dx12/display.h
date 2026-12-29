@@ -1,7 +1,9 @@
 #pragma once
 #include "device.h"
-#include "pacing.h"
+#include "../../src/frame_line.h"
 #include "native_submission.h"
+#include <array>
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -17,7 +19,8 @@ public:
     Display(const Display&) = delete;
     static Display& active();
     Device& device;
-    Pacing pacing;
+    frame_latency::FrameLine line;
+    std::atomic<bool> pacing{true};
     bool follow_settings = false;
     void present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixels = nullptr);
     NativeFlipCompletion status();
@@ -34,7 +37,7 @@ private:
         uint32_t value;
         bool interrupt;
         UINT frame;
-        Pacing::Sample sample;
+        frame_latency::FrameLine::Frame sample;
     };
     void run();
     void check_worker() const;

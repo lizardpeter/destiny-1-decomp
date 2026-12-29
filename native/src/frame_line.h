@@ -1,0 +1,131 @@
+#pragma once
+// Every frame's way from its start (just before the game reads the input for it) to the GPU finishing it, and when the
+// next may start (frame_pace.h). Both renderers keep one: frame_latency.cpp (Vulkan) and gfx/dx12/display.cpp.
+// All times in ms on one clock.
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <mutex>
+#include <utility>
+
+#include "frame_pace.h"
+#include "frame_stats.h"
+
+namespace d1::frame_latency {
+
+class FrameLine {
+public:
+    struct Frame {
+        uint64_t number = 0;           // from 1; 0: none
+        double start = 0, ready = 0;   // ready: the GPU could have begun
+    };
+    // What holds a frame back: nothing; a frame that lies ready for the GPU (the graphics driver's own mode does the
+    // rest); or that and our timing.
+    enum class Hold { nothing, line, timing };
+
+    uint64_t start(double now) {
+        std::lock_guard lk(m_);
+        // (starts without a flip, as while loading, when the engine never got to say that its stages are empty)
+        if (started_.size() >= 8) started_.clear();
+        started_.push_back({++number_, now});
+        most_ = std::max(most_, started_.size() + drawing_.size());
+        return number_;
+    }
+    // The engine has work of a frame ready for the GPU (the first call for a frame counts). Its number; 0: none new.
+    uint64_t ready(double now) {
+        std::lock_guard lk(m_);
+        if (ready_) return 0;
+        ready_ = now;
+        changed_.notify_all();
+        return handed_.size() < started_.size() ? started_[handed_.size()].number : 0;
+    }
+    // ... and queued its flip: the GPU is free for it. From here on it counts as the GPU's: what is left of the CPU's work,
+    // and any wait inside the driver, keep the GPU from the next one just the same.
+    void handed(double now) {
+        std::lock_guard lk(m_);
+        handed_.push_back(ready_ ? ready_ : now);
+        ready_ = 0;
+    }
+    // The number of the oldest started frame, whose lists the GPU gets now (0: none).
+    uint64_t next_drawn() {
+        std::lock_guard lk(m_);
+        return started_.empty() ? 0 : started_.front().number;
+    }
+    // The GPU has the oldest started frame, all of it (counted: finished() will follow).
+    Frame submitted(double now, bool counted = true) {
+        std::lock_guard lk(m_);
+        // (while booting there are flips without a frame's start: their time goes too, or every later frame would
+        // be measured from the one before it)
+        if (handed_.empty()) return {};
+        const double ready = handed_.front();
+        handed_.pop_front();
+        changed_.notify_all();
+        if (started_.empty()) return {};
+        Frame f = started_.front();
+        started_.pop_front();
+        f.ready = ready;
+        if (!counted) return {};
+        pace_.prepared(f.ready - f.start);
+        drawing_.push_back(f);
+        return f;
+    }
+    // It finished the frame (counted: at `now`; else nobody knows when).
+    void finished(const Frame& f, double now, bool counted = true) {
+        if (!f.number) return;
+        std::lock_guard lk(m_);
+        while (!drawing_.empty() && drawing_.front().number <= f.number) drawing_.pop_front();
+        changed_.notify_all();
+        if (!counted) return;
+        pace_.drawn(std::max(0.0, now - std::max(done_, f.ready)));
+        done_ = now;
+        history_.add({now, now - f.start, pace_.gpu()});
+    }
+    // How long until the next frame may start; 0: now. stages_empty: the engine's stages are done with every frame it
+    // started. While only another frame's progress can tell, waits for that here, up to `patience`.
+    template <class Clock>
+    double wait(Clock clock, Hold hold, bool stages_empty, double patience) {
+        if (hold == Hold::nothing) return 0;
+        std::unique_lock lk(m_);
+        if (stages_empty && !ready_ && started_.size() > handed_.size()) started_.resize(handed_.size());  // (it drew nothing)
+        const double first = clock();
+        for (;;) {
+            const double now = clock();
+            const bool waiting = ready_ != 0;
+            const size_t on_gpu = drawing_.size() + handed_.size(), on_cpu = started_.size() - std::min(started_.size(), handed_.size());
+            const double begun = std::max(done_, !drawing_.empty() ? drawing_.front().ready : !handed_.empty() ? handed_.front() : 0);
+            const double due = hold == Hold::line ? (waiting ? Pace::kNever : 0) : pace_.next(on_cpu, waiting, on_gpu, begun, now);
+            if (due < Pace::kNever) return std::max(0.0, due - now);
+            const double left = first + patience - now;
+            if (left <= 0) return 0.1;
+            changed_.wait_for(lk, std::chrono::duration<double, std::milli>(left));
+        }
+    }
+    double gpu() {
+        std::lock_guard lk(m_);
+        return pace_.gpu();
+    }
+    FrameSummary recent(double now) {
+        std::lock_guard lk(m_);
+        return history_.summary(now);
+    }
+    size_t take_most() {  // the most frames on their way at once since the last call
+        std::lock_guard lk(m_);
+        return std::exchange(most_, 0);
+    }
+
+private:
+    std::mutex m_;
+    std::condition_variable changed_;
+    std::deque<Frame> started_, drawing_;  // not with the GPU yet; with it, not finished
+    std::deque<double> handed_;            // of the oldest started, when they were ready: with the queue's thread
+    double ready_ = 0;                     // of the one after them: ready since (0: not)
+    double done_ = 0;                      // when the GPU finished the last one
+    uint64_t number_ = 0;
+    size_t most_ = 0;
+    Pace pace_;
+    FrameHistory history_;
+};
+
+}  // namespace d1::frame_latency
