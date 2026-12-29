@@ -1,5 +1,6 @@
 #pragma once
 #include "device.h"
+#include "latency.h"
 #include "../../src/frame_line.h"
 #include "native_submission.h"
 #include <array>
@@ -20,7 +21,8 @@ public:
     static Display& active();
     Device& device;
     frame_latency::FrameLine line;
-    std::atomic<bool> pacing{true};
+    std::string latency_modes;  // which there are, for the log
+    Latency latency;
     bool follow_settings = false;
     void present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixels = nullptr);
     NativeFlipCompletion status();

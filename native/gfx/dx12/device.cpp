@@ -19,6 +19,8 @@ Device::Device(HWND hwnd, UINT w, UINT h, bool warp) : width(w), height(h) {
     check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)));
     ComPtr<IDXGIAdapter1> adapter;
     if (warp) check(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)));
+    else if (ComPtr<IDXGIFactory6> fast; SUCCEEDED(factory.As(&fast)))  // the fastest graphics card, not the first one
+        fast->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter));
     check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&gpu)));
     D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_0};
     check(gpu->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof model));
@@ -781,7 +783,8 @@ void Device::draw(Commands& commands, ID3D12PipelineState* pso, const Mesh& mesh
         commands.list->DrawIndexedInstanced(n, instances, first, 0, 0);
     } else commands.list->DrawInstanced(n, instances, first, 0);
 }
-UINT64 Device::present(bool vsync, Buffer* readback, bool tear) {
+UINT64 Device::present(bool vsync, Buffer* readback, bool tear, const Latency* latency, uint64_t frame) {
+    const auto mark = [&](Mark what) { if (latency) latency->mark(frame, what); };
     if (phase != Phase::Finished) throw std::logic_error("DX12 lists not ready");
     read_queries(frames[current]);
     apply_gamma(frames[current]);
@@ -811,8 +814,11 @@ UINT64 Device::present(bool vsync, Buffer* readback, bool tear) {
         for (UINT i = 0; i < list_count - 2; ++i)
             frames[current].workers[i].camera.apply(scenes, x, y);
     }
+    mark(Mark::submit_start);
     queue->ExecuteCommandLists(list_count, ordered.data());
+    mark(Mark::submit_end), mark(Mark::present_start);
     const HRESULT shown = chain->Present(vsync ? 1 : 0, !vsync && tear && flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    mark(Mark::present_end);
     check(queue->Signal(fence.Get(), ++serial));
     frames[current].done = serial;
     {

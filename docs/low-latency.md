@@ -6,12 +6,13 @@ gets old there. A low latency mode holds the game back at a frame's start, befor
 
 | Mode | Needs | Who decides the wait |
 |---|---|---|
-| built in (P0087) | any GPU | `native/src/frame_pace.h`, from what the GPU took for the last frames |
-| NVIDIA Reflex, Reflex + Boost (P0146) | `VK_NV_low_latency2`, `VK_KHR_present_id` | the driver, from the marks each frame sets |
-| AMD Radeon Anti-Lag 2 (P0146) | `VK_AMD_anti_lag` | the driver, inside `vkAntiLagUpdateAMD` |
+| built in (P0087) | any GPU | `native/src/frame_line.h`, from what the GPU took for the last frames |
+| NVIDIA Reflex, Reflex + Boost (P0146, P0230) | Vulkan: `VK_NV_low_latency2`, `VK_KHR_present_id`; Direct3D 12: `nvapi64.dll`, part of the driver | the driver, from the marks each frame sets |
+| AMD Radeon Anti-Lag 2 (P0146, P0230) | Vulkan: `VK_AMD_anti_lag`; Direct3D 12: `IAmdExtAntiLagApi` of `amdxc64.dll`, part of the driver | the driver, inside its update call |
+| Intel Xe Low Latency (P0230) | Direct3D 12 only: `libxell.dll`, Intel's library, next to `d1-dx12.exe` | Intel's library, from the marks |
 
-`auto` takes the vendor's where the driver has it. They are chosen by extension, never by vendor. Intel's XeLL has no Vulkan
-interface. The panel lists the modes the GPU has; `d1-native.log` says which were found and which is in use.
+`auto` takes the vendor's where the driver has it. They are chosen by what the driver offers, never by the card's name; the
+choice is one function for both renderers (`backend/low_latency_mode.h`). The panel lists the modes the GPU has; `d1-native.log` says which were found and which is in use.
 
 ## A frame's way
 
@@ -26,8 +27,12 @@ A frame that owes several ticks runs in passes; only the first reads input, so o
 semaphore, waited for a tenth of a second at most; a driver that doesn't answer five times in a row isn't asked again
 and the built-in mode takes over. The swapchain is made for Reflex, and a new one is put in the mode again.
 
+On Direct3D 12 (`gfx/dx12/latency.h`) the marks are the same, set by `Display` and `Device::present`; the driver's own sleep
+call does the waiting. A driver that says no once isn't asked again, and the built-in mode takes over. `libxell.dll` isn't in this repository: it is in
+Intel's XeSS SDK (github.com/intel/xess, `bin/`), which may be passed on with its `LICENSE.txt`.
+
 ## How it is checked
 
 `low-latency-test`: a driver played by the test (every call in order with its frame's number, a new swapchain, a driver that
 never answers). By hand: Earth patrol against a stand-in Vulkan library that offers the extensions and logs the calls. Not
-checked: the vendors' drivers, and how much delay they save.
+checked: the vendors' drivers, and how much delay they save. Direct3D 12: `dx12-latency-test`, a driver played the same way.

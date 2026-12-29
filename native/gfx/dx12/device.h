@@ -14,6 +14,7 @@
 #include "../backend/display_notice.h"
 #include "batch.h"
 #include "latch.h"
+#include "latency.h"
 #include "package.h"
 #include "targets.h"
 #include "primitives.h"
@@ -137,7 +138,9 @@ struct Device {
     void constants(Commands& commands, const std::array<D3D12_CONSTANT_BUFFER_VIEW_DESC, 32>& table, uint32_t used);
     void draw_patches(Commands&, ID3D12PipelineState*, const Mesh&, UINT count, UINT instances, UINT first, bool indexed);
     void draw(Commands& commands, ID3D12PipelineState* pipeline, const Mesh& mesh, UINT indices, UINT instances, UINT first, bool indexed, UINT primitive);
-    UINT64 present(bool vsync, Buffer* readback = nullptr, bool tear = true);
+    // latency: marked with what happens to `frame` here.
+    UINT64 present(bool vsync, Buffer* readback = nullptr, bool tear = true, const Latency* latency = nullptr, uint64_t frame = 0);
+    ID3D12Device* d3d() const { return gpu.Get(); }
     void drain();
     void size(UINT& w, UINT& h) const { w = width; h = height; }
     void begin_recording();

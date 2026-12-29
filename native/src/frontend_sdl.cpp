@@ -654,10 +654,11 @@ void open_menu() {
     };
     const auto saved = [&](const std::string& key) { return key == "overlay" || key == "fullscreen" ? running(key) : d1::setting_text(key); };
 #ifndef D1_DX12
-    g_menu = std::make_unique<d1::SettingsMenu>(d1::settings_menu(d1::frontend::refresh_rates(), size, saved, running, d1::nb::low_latency().has_reflex(), d1::nb::low_latency().has_anti_lag()));
+    const d1::nb::LowLatencyFound modes = d1::nb::low_latency().has();
 #else
-    g_menu = std::make_unique<d1::SettingsMenu>(d1::settings_menu(d1::frontend::refresh_rates(), size, saved, running, false, false));
+    const d1::nb::LowLatencyFound modes = d1::dx12::low_latency_found();
 #endif
+    g_menu = std::make_unique<d1::SettingsMenu>(d1::settings_menu(d1::frontend::refresh_rates(), size, saved, running, modes));
     g_menu_gives_back = g_captured;
     set_capture(false);
     d1::input::set_focus(false, false);  // (every key goes up for the game)
@@ -678,7 +679,7 @@ void menu_changed(const std::string& key, const std::string& value) {
 #ifndef D1_DX12
     if (key == "low_latency") d1::nb::low_latency().wish(d1::nb::low_latency_wish(value));
 #else
-    if (key == "low_latency") d1::dx12::set_pacing(value != "off");
+    if (key == "low_latency") d1::dx12::low_latency_wish(d1::nb::low_latency_wish(value));
 #endif
     if (key == "overlay") d1::stats_overlay::show(value == "true");
 }

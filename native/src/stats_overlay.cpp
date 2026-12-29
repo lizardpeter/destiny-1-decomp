@@ -11,6 +11,8 @@
 
 #ifndef D1_DX12
 #include "../gfx/backend/low_latency.h"
+#else
+#include "../gfx/dx12/pacing.h"
 #endif
 #include "../gfx/backend/window_wish.h"
 #include "../gfx/backend/display_notice.h"
@@ -70,10 +72,10 @@ void run() {
             std::snprintf(output, sizeof output, "%dx%d in %ux%u", st.render_width, st.render_height, w, h);
             const FrameSummary f = frame_latency::recent();
 #ifndef D1_DX12
-            ng::notices().panel(stats_panel(stats_text(f, *std::max_element(recent, recent + 4), audio::output_delay_ms(), output, vsync, nb::LowLatencyModes::name(nb::low_latency().mode()), ng::gpu_name()), f.times,
+            ng::notices().panel(stats_panel(stats_text(f, *std::max_element(recent, recent + 4), audio::output_delay_ms(), output, vsync, nb::low_latency_name(nb::low_latency().mode()), ng::gpu_name()), f.times,
                                             std::clamp(ng::notice_scale(w, h), 0.5, 4.0)));
 #else
-            ng::notices().panel(stats_panel(stats_text(f, *std::max_element(recent, recent + 4), audio::output_delay_ms(), output, vsync, st.low_latency == "off" ? "off" : "built in", "Direct3D 12"), f.times,
+            ng::notices().panel(stats_panel(stats_text(f, *std::max_element(recent, recent + 4), audio::output_delay_ms(), output, vsync, nb::low_latency_name(dx12::low_latency_mode()), "Direct3D 12"), f.times,
                                             std::clamp(ng::notice_scale(w, h), 0.5, 4.0)));
 #endif
         }

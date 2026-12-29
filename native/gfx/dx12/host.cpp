@@ -39,12 +39,15 @@ bool native_gfx_install() {
         auto patches = asset(directory / "patches.d1pt");
         log("DX12: %zu triangle patch techniques", runtime.pipelines.load_patches(patches));
     }
-    runtime.display.pacing = st.low_latency != "off";
+    runtime.display.latency.wish(nb::low_latency_wish(st.low_latency));
     runtime.display.follow_settings = true;
+    log("DX12: low latency modes: %s", runtime.display.latency_modes.c_str());
     log("DX12: %u x %u, %zu techniques", st.render_width, st.render_height, runtime.materials->size());
     return true;
 }
-void dx12::set_pacing(bool enabled) { Display::active().pacing = enabled; }
+void dx12::low_latency_wish(nb::LowLatencyWish wish) { Display::active().latency.wish(wish); }
+nb::LowLatency dx12::low_latency_mode() { return Display::active().latency.mode(); }
+nb::LowLatencyFound dx12::low_latency_found() { return Display::active().latency.has(); }
 void print_gpu_summary() {
     log("DX12: %llu completed submissions", (unsigned long long)dx12::Display::active().finished());
 }

@@ -96,7 +96,7 @@ if(D1_DX12)
       DEPENDS gfx/dx12/gamma.hlsl VERBATIM)
   endforeach()
   add_library(d1_gfx STATIC gamma_vs.h gamma_ps.h
-    gfx/dx12/assets.cpp gfx/dx12/context.cpp gfx/dx12/device.cpp gfx/dx12/display.cpp
+    gfx/dx12/assets.cpp gfx/dx12/context.cpp gfx/dx12/device.cpp gfx/dx12/display.cpp gfx/dx12/latency.cpp
     gfx/dx12/gamma.cpp gfx/dx12/package.cpp gfx/dx12/queries.cpp gfx/dx12/targets.cpp
     gfx/backend/engine_shaders.cpp gfx/gcn_decode.cpp gfx/assets/tiling.cpp)
   target_compile_definitions(d1_gfx PUBLIC D1_DX12)
@@ -415,6 +415,8 @@ add_test(NAME frame-pace COMMAND frame-pace-test)
 add_executable(low-latency-test tests/low_latency_test.cpp gfx/backend/low_latency.cpp)
 target_include_directories(low-latency-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
 add_test(NAME low-latency COMMAND low-latency-test)
+add_executable(dx12-latency-test tests/dx12_latency.cpp)
+add_test(NAME dx12-latency COMMAND dx12-latency-test)
 add_executable(camera-latch-test tests/camera_latch_test.cpp gfx/backend/camera_latch.cpp gfx/backend/gpu_memory.cpp gfx/backend/video_memory.cpp gfx/vk/vk_context.cpp)
 target_include_directories(camera-latch-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
 target_link_libraries(camera-latch-test PRIVATE ${CMAKE_DL_LIBS})

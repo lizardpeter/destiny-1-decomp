@@ -8,24 +8,17 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
-#include <string>
 
 #include "../vk/vk.h"
+#include "low_latency_mode.h"
 
 namespace d1::nb {
-
-enum class LowLatency : uint8_t { Off, BuiltIn, Reflex, ReflexBoost, AntiLag };  // Boost: and the GPU's clocks kept up
-enum class LowLatencyWish : uint8_t { Auto, Off, BuiltIn, Reflex, ReflexBoost, AntiLag };
-LowLatencyWish low_latency_wish(const std::string& setting);  // the setting's text (low_latency in d1-native.cfg)
 
 class LowLatencyModes {
 public:
     void wish(LowLatencyWish w) { wish_ = w; }
-    // What the wish comes to on this GPU: Auto, or one it hasn't, is Reflex or Anti-Lag 2 where there is one, else built in.
-    LowLatency mode() const;
-    static const char* name(LowLatency mode);
-    bool has_reflex() const { return reflex_; }
-    bool has_anti_lag() const { return anti_lag_; }
+    LowLatency mode() const { return low_latency_mode(wish_, has()); }
+    LowLatencyFound has() const { return {.reflex = reflex_, .anti_lag = anti_lag_}; }  // (Xe Low Latency is for Direct3D 12 only)
 
     void open(const vk::Context& ctx);
     // A new swapchain, or none (before the old one is destroyed). In between nobody names it.

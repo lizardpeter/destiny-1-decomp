@@ -20,13 +20,24 @@ WindowWish& window_wish() {
 }
 }
 namespace d1::frame_latency {
-bool start() { dx12::Display::active().line.start(frame_ms()); return false; }
+bool start() {
+    // (the driver's mode may hold the frame back here: it begins after that)
+    static std::atomic<uint64_t> number{0};
+    auto& display = dx12::Display::active();
+    const bool held = display.latency.start(++number);
+    display.line.start(frame_ms());
+    return held;
+}
 int64_t next_start(int64_t now, bool (*stages_empty)()) {
     auto& display = dx12::Display::active();
-    if (!display.pacing) return now;
-    return now + int64_t(display.line.wait(frame_ms, FrameLine::Hold::timing, stages_empty(), 4) * 1000);
+    const auto mode = display.latency.mode();
+    if (mode == nb::LowLatency::Off) return now;
+    return now + int64_t(display.line.wait(frame_ms, mode == nb::LowLatency::BuiltIn ? FrameLine::Hold::timing : FrameLine::Hold::line, stages_empty(), 4) * 1000);
 }
-void ready() { dx12::Display::active().line.ready(frame_ms()); }
+void ready() {
+    auto& display = dx12::Display::active();
+    if (const uint64_t frame = display.line.ready(frame_ms())) display.latency.mark(frame, dx12::Mark::simulation_end);
+}
 uint64_t drawing() { return dx12::Display::active().line.next_drawn(); }
 FrameSummary recent() { return dx12::Display::active().line.recent(frame_ms()); }
 }
@@ -34,7 +45,7 @@ namespace d1::dx12 {
 namespace {
 Display* display = nullptr;
 }
-Display::Display(Device& d, bool sync) : device(d), vsync(sync) {
+Display::Display(Device& d, bool sync) : device(d), latency(find_latency_driver(d.d3d(), latency_modes)), vsync(sync) {
     if (display) throw std::logic_error("DX12 display already registered");
     worker = std::thread(&Display::run, this);
     display = this;
@@ -63,7 +74,8 @@ void Display::present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixe
     line.handed(frame_ms());
     const auto mode = nb::window_wish().mode.load(std::memory_order_relaxed);
     const auto serial = device.present(follow_settings ? mode == nb::PresentMode::Fifo : vsync,
-                                       pixels, !follow_settings || mode == nb::PresentMode::Immediate);
+                                       pixels, !follow_settings || mode == nb::PresentMode::Immediate,
+                                       &latency, line.next_drawn());
     const auto frame = line.submitted();
     guard.lock();
     check_worker();

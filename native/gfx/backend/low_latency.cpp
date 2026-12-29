@@ -9,7 +9,6 @@ namespace {
 // The longest wait for a driver to say that a frame may begin; one that doesn't answer several times in a row is not asked again.
 constexpr uint64_t kLongest = 100'000'000;
 constexpr int kUnanswered = 5;
-bool is_reflex(LowLatency m) { return m == LowLatency::Reflex || m == LowLatency::ReflexBoost; }
 thread_local uint64_t t_draws = 0;
 thread_local bool t_submitted = false;
 }  // namespace
@@ -17,40 +16,6 @@ thread_local bool t_submitted = false;
 LowLatencyModes& low_latency() {
     static LowLatencyModes& l = *new LowLatencyModes;
     return l;
-}
-
-LowLatencyWish low_latency_wish(const std::string& s) {
-    return s == "off"            ? LowLatencyWish::Off
-           : s == "built-in"     ? LowLatencyWish::BuiltIn
-           : s == "reflex"       ? LowLatencyWish::Reflex
-           : s == "reflex-boost" ? LowLatencyWish::ReflexBoost
-           : s == "anti-lag"     ? LowLatencyWish::AntiLag
-                                 : LowLatencyWish::Auto;
-}
-
-LowLatency LowLatencyModes::mode() const {
-    switch (wish_.load()) {
-    case LowLatencyWish::Off: return LowLatency::Off;
-    case LowLatencyWish::BuiltIn: return LowLatency::BuiltIn;
-    case LowLatencyWish::ReflexBoost:
-        if (reflex_) return LowLatency::ReflexBoost;
-        break;
-    case LowLatencyWish::AntiLag:
-        if (anti_lag_) return LowLatency::AntiLag;
-        break;
-    default: break;
-    }
-    return reflex_ ? LowLatency::Reflex : anti_lag_ ? LowLatency::AntiLag : LowLatency::BuiltIn;
-}
-const char* LowLatencyModes::name(LowLatency mode) {
-    switch (mode) {
-    case LowLatency::Off: return "off";
-    case LowLatency::BuiltIn: return "built in";
-    case LowLatency::Reflex: return "NVIDIA Reflex";
-    case LowLatency::ReflexBoost: return "NVIDIA Reflex + Boost";
-    case LowLatency::AntiLag: return "AMD Anti-Lag 2";
-    }
-    return "";
 }
 
 void LowLatencyModes::open(const Context& ctx) {
@@ -103,7 +68,7 @@ bool LowLatencyModes::start(uint64_t frame) {
         }
         if (before == LowLatency::AntiLag) anti_lag(VK_ANTI_LAG_MODE_OFF_AMD, VK_ANTI_LAG_STAGE_INPUT_AMD, 0);
         told_ = true, unanswered_ = 0;
-        log("low latency: %s", name(now));
+        log("low latency: %s", low_latency_name(now));
     }
     if (is_reflex(now)) {
         VkResult r = VK_ERROR_UNKNOWN;

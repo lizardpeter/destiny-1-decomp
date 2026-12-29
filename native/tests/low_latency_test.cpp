@@ -92,7 +92,7 @@ int main() {
         LowLatencyModes l;
         l.open(gpu);
         l.swapchain(VkSwapchainKHR(1));
-        CHECK(l.mode() == LowLatency::Reflex && l.has_reflex() && !l.has_anti_lag());
+        CHECK(l.mode() == LowLatency::Reflex && l.has().reflex && !l.has().anti_lag);
         frame(l, 1, 3);
         CALLS("mode1:on sleep1 sim#1 input#1 sim-end#1 submit#1 submit-end#1 present#1 PRESENT present-end#1 ");
         frame(l, 2, 1);

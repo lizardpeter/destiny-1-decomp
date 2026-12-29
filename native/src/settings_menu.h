@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../gfx/backend/display_notice.h"
+#include "../gfx/backend/low_latency_mode.h"
 #include "os.h"
 
 namespace d1 {
@@ -155,7 +156,7 @@ private:
 // value: a setting's text, as in the file; running: as the game runs with it; reflex, anti_lag: whether the GPU has them.
 inline SettingsMenu settings_menu(const std::vector<int>& rates, const std::string& desktop, const std::function<std::string(const std::string&)>& value,
                                   const std::function<std::string(const std::string&)>& running,
-                                  bool reflex = false, bool anti_lag = false) {
+                                  nb::LowLatencyFound has = {}) {
     SettingsMenu menu;
     const auto choice = [&](const char* key, const char* label, const char* help, std::vector<std::pair<std::string, std::string>> choices, bool restart = false) {
         MenuItem m;
@@ -189,9 +190,10 @@ inline SettingsMenu settings_menu(const std::vector<int>& rates, const std::stri
     choice("render_resolution", "Render resolution", "The size the game draws at. Higher is sharper and harder on the graphics card.", list, true);
     choice("vsync", "V-sync", "Off is the fastest to respond. Without tearing shows the newest frame at each refresh.",
            {{"off-tearing", "Off"}, {"off", "Off, without tearing"}, {"on", "On"}});
-    list = {{"auto", reflex ? "Automatic (NVIDIA Reflex)" : anti_lag ? "Automatic (Anti-Lag 2)" : "Automatic (built in)"}, {"off", "Off"}, {"built-in", "Built in"}};
-    if (reflex) list.push_back({"reflex", "NVIDIA Reflex"}), list.push_back({"reflex-boost", "NVIDIA Reflex + Boost"});
-    if (anti_lag) list.push_back({"anti-lag", "AMD Anti-Lag 2"});
+    list = {{"auto", std::string("Automatic (") + nb::low_latency_name(nb::low_latency_mode(nb::LowLatencyWish::Auto, has)) + ")"}, {"off", "Off"}, {"built-in", "Built in"}};
+    if (has.reflex) list.push_back({"reflex", "NVIDIA Reflex"}), list.push_back({"reflex-boost", "NVIDIA Reflex + Boost"});
+    if (has.anti_lag) list.push_back({"anti-lag", "AMD Anti-Lag 2"});
+    if (has.xell) list.push_back({"xell", "Intel Xe Low Latency"});
     choice("low_latency", "Low latency mode", "Keeps frames from waiting in line for the graphics card with old input.", list);
     choice("late_latch", "Late latch", "Turns the finished camera by the mouse's newest movement, last thing before it is drawn.",
            {{"off", "Off"}, {"cpu", "On the processor"}, {"gpu", "On the graphics card"}});
