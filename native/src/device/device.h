@@ -192,10 +192,10 @@ inline std::deque<std::pair<uint64_t, std::vector<uint8_t*>>> g_retired;
 }  // namespace nd
 void gnm_signal_eop();  // presenter.cpp
 
-// The queue owns detached native lists, not pointers into the engine's
+// The queue owns a detached native list, not pointers into the engine's
 // reusable console-shaped command buffers. The retail record address is the boundary key.
 struct NativeSubmission {
-    std::vector<nd::List*> lists;
+    nd::List* list;
 };
 
 // Engine-thread time spent in the draw calls (statistics): one call in 64 timed, for all of them (reading the clock and

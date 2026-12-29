@@ -23,7 +23,6 @@ void Renderer::begin_record() {
     Sub& sb = subs[rc().cur];
     sb.ring_begin = ring_head;
     sb.state = Sub::Recording;
-    sb.completion_fence=sb.fence;
     sb.submit_no = rc().lr ? rc().submit_no : submit_seq.load();  // (the renderer's own work, a present or a latch, is no list: from now on)
     if (!sb.clean) clean_slot(sb);  // (one recorded and never submitted)
     sb.clean = false;
@@ -111,61 +110,8 @@ void Renderer::submit_sub(uint32_t i, const VkSemaphoreSubmitInfo* wait, const V
         std::_Exit(1);
     }
     sb.serial = serial_next++;
-    sb.completion_fence=sb.fence;
     sb.state = Sub::Inflight;
     inflight.push_back(i);
-}
-
-// Consolidate independent command-buffer submissions into one driver
-// call without changing their queue order, barriers or logical serials.
-// Only an already-recorded list group is eligible; never delay a live
-// submission/EOP boundary to collect unrelated future work.
-void Renderer::submit_recorded_group(const uint32_t* slots,size_t count){
-    if(!count)return;
-    if(count==1){submit_sub(slots[0]);return;}
-    constexpr size_t cap=32;
-    if(count>cap)std::abort();
-    std::array<VkCommandBufferSubmitInfo,cap> commands{};
-    std::array<VkSemaphoreSubmitInfo,cap> signals{};
-    std::array<VkSubmitInfo2,cap> infos{};
-    VkLatencySubmissionPresentIdNV frame;
-    const void* const named=nb::low_latency().submission(frame);
-    const auto fence=subs[slots[count-1]].fence;
-    {
-        std::lock_guard dl(done_m);
-        for(size_t j=0;j<count;++j){
-            const auto i=slots[j];
-            auto& sb=subs[i];
-            const uint64_t serial=serial_next+j;
-            commands[j]={VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-            commands[j].commandBuffer=sb.cmd;
-            infos[j]={VK_STRUCTURE_TYPE_SUBMIT_INFO_2,named};
-            infos[j].commandBufferInfoCount=1;
-            infos[j].pCommandBufferInfos=&commands[j];
-            signals[j]={VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
-            signals[j].semaphore=timeline;signals[j].value=serial;
-            signals[j].stageMask=VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-            infos[j].signalSemaphoreInfoCount=1;
-            infos[j].pSignalSemaphoreInfos=&signals[j];
-            done_subs.push_back({serial,i});
-        }
-    }
-    done_cv.notify_one();
-    const uint64_t start=now_ns();
-    const auto result=vkQueueSubmit2(ctx.queue,uint32_t(count),infos.data(),fence);
-    st.t_submit+=now_ns()-start;
-    if(result!=VK_SUCCESS){
-        log("native renderer: grouped queue submission failed (%d)",int(result));
-        std::_Exit(1);
-    }
-    for(size_t j=0;j<count;++j){
-        auto& sb=subs[slots[j]];
-        sb.serial=serial_next++;sb.completion_fence=fence;sb.state=Sub::Inflight;
-        inflight.push_back(slots[j]);
-    }
-    // The owner of the shared fence is last in FIFO retirement order.
-    // It cannot be reset until every earlier member has retired.
-    ++grouped_submissions;queue_calls_saved+=count-1;
 }
 
 void Renderer::retire_one(bool known_complete,bool reclaim) {
@@ -175,7 +121,7 @@ void Renderer::retire_one(bool known_complete,bool reclaim) {
     Sub& sb = subs[i];
     if(!known_complete){
         const uint64_t tw=now_ns();
-        const VkResult waited=vkWaitForFences(ctx.device,1,&sb.completion_fence,VK_TRUE,UINT64_MAX);
+        const VkResult waited=vkWaitForFences(ctx.device,1,&sb.fence,VK_TRUE,UINT64_MAX);
         st.t_wait+=now_ns()-tw;
         if(waited!=VK_SUCCESS){
             log("native renderer: completion fence failed (%d); refusing to publish unfinished GPU results",int(waited));
@@ -265,7 +211,7 @@ void Renderer::retire_completed() {
     VkFence completed=VK_NULL_HANDLE;
     bool retired=false;
     while(!inflight.empty()){
-        const auto fence=subs[inflight.front()].completion_fence;
+        const auto fence=subs[inflight.front()].fence;
         if(fence!=completed){
             const auto status=vkGetFenceStatus(ctx.device,fence);
             if(status==VK_NOT_READY)break;
@@ -296,9 +242,8 @@ void Renderer::wait_serial(uint64_t serial) {
 constinit thread_local Renderer::Recorder* Renderer::tr = nullptr;
 
 // The recorded lists of one submission, after the shared upload slot.
-void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
+void Renderer::submit_recorded(uint32_t list) {
     const uint64_t t0 = now_ns();
-    struct Account { Renderer* g; uint64_t t0; ~Account() { g->lr_sub_ns += now_ns() - t0; } } account{this, t0};
     record_buffer_copies();
     if (up_rec.cur != UINT32_MAX) {
         Recorder* const prev_tr = tr;
@@ -306,20 +251,13 @@ void Renderer::submit_recorded(const std::vector<uint32_t>& handles) {
         submit();
         tr = prev_tr;
     }
-    if (nb::camera_latch().due(handles)) begin_record(), nb::camera_latch().record(rc().cmd, handles), submit();
-    // Preserve logical per-list serials and completion results while
-    // avoiding one host/driver crossing for each already-recorded list.
-    std::array<uint32_t,32> group;
-    size_t n=0;
-    for(uint32_t h:handles){
-        if(h>=subs.size()||subs[h].state!=Sub::Recorded)continue;
-        if(std::find(group.begin(),group.begin()+n,h)!=group.begin()+n)continue;
-        group[n++]=h;
-        if(n==group.size()){submit_recorded_group(group.data(),n);n=0;}
+    if (list != UINT32_MAX) {
+        if (nb::camera_latch().due({list})) begin_record(), nb::camera_latch().record(rc().cmd, {list}), submit();
+        submit_sub(list);
     }
-    submit_recorded_group(group.data(),n);
     retire_completed();
     submitted.notify_all();
+    lr_sub_ns += now_ns() - t0;
 }
 
 void Renderer::discard_recorded(uint32_t h) {

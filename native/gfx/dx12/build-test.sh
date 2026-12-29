@@ -17,11 +17,11 @@ assets=("$gfx/dx12/assets.cpp" "$gfx/backend/engine_shaders.cpp" "$gfx/gcn_decod
 includes=(-I"$root/include" -I"$root/native/src" -I"$gfx")
 g++ -std=c++20 -O0 -c "${includes[@]}" -I"$SPIRV_CROSS" -DD1_RECOMPILER_HASH='"dx12-test"' \
     "$SPIRV_CROSS"/{spirv_cross,spirv_parser,spirv_cross_parsed_ir,spirv_cfg,spirv_glsl,spirv_hlsl}.cpp \
-    "$gfx"/{spirv,recompile}.cpp "$gfx/dx12/shader.cpp" "$gfx/backend/shader_library.cpp" "${assets[@]}"
+    "$gfx"/{spirv,recompile,own_programs}.cpp "$gfx/dx12/shader.cpp" "$gfx/backend/shader_library.cpp" "${assets[@]}"
 g++ -std=c++20 "${includes[@]}" "$tests/dx12_shaders.cpp" ./*.o -lzstd -o shaders
 g++ -std=c++20 -pthread -I"$gfx" "$gfx/dx12/export.cpp" ./*.o -lzstd -o "$out/dx12-export"
 g++ -std=c++20 "${includes[@]}" "$gfx/dx12/import.cpp" "$root/src/evil/shared/engine/source/engine/gfx/fetch_shader.cpp" ./*.o -lzstd -o "$out/dx12-import"
-g++ -std=c++20 -I"$gfx" "$gfx/dx12/control_points.cpp" shader.o spirv_*.o recompile.o spirv.o gcn_decode.o -o "$out/dx12-points"
+g++ -std=c++20 -I"$gfx" "$gfx/dx12/control_points.cpp" shader.o spirv_*.o recompile.o own_programs.o spirv.o gcn_decode.o -o "$out/dx12-points"
 g++ -std=c++20 -I"$gfx" "$gfx/dx12/patch_stages.cpp" gcn_decode.o -o "$out/dx12-patches"
 g++ -std=c++20 -I"$gfx" "$tests/dx12_patch_library.cpp" -o "$out/dx12-check-patches"
 ./shaders

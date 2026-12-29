@@ -184,10 +184,10 @@ void sampler_loaded(void* descriptor) { if (g) g->samplers.load(descriptor); }
 void target_written(uint32_t id, const uint8_t* rows, uint32_t pitch) { if (g && rows) g->target_written(id, rows, pitch); }
 uint64_t texture_source_writes() { return g ? g->source_writes.exchange(0) : 0; }
 
-void submit_recorded(const std::vector<uint32_t>& handles) {
+void submit_recorded(uint32_t list) {
     if (!g) return;
     auto lk = queue_lock();
-    g->submit_recorded(handles);
+    g->submit_recorded(list);
 }
 
 void discard_recorded(uint32_t handle) {

@@ -186,7 +186,6 @@ struct Sub {
     VkCommandPool cpool = VK_NULL_HANDLE;  // its own (lists are recorded on several threads at once)
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
-    VkFence completion_fence = VK_NULL_HANDLE; // shared with the last slot in a submitted group
     uint64_t serial = 0;
     enum State : uint8_t { Idle, Recording, Recorded, Inflight } state = Idle;
     uint64_t submit_no = 0;   // the first recording that used it (what it may reference)
@@ -306,7 +305,6 @@ struct Renderer {
     std::unique_ptr<Image> make_image(VkFormat f, uint32_t w, uint32_t h, uint32_t d, uint32_t layers, uint32_t levels,
                                       bool cube, bool is3d, bool depth, bool stencil, bool target = false);
     void to_copy(Image* src, Image* dst);  // copied from and to next, outside a pass (either may be null)
-    bool target_layouts = false, color_layouts = false;  // depth and colour targets change layout with their use
     void destroy_image(Image* img);
     ViewHandle view(Image* img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level, bool depth_aspect, bool stencil_aspect = false);
     uint64_t ring_alloc(uint64_t size, uint64_t align = 256);
@@ -652,7 +650,7 @@ struct Renderer {
     void draw_reading(ListRecording& L, Bound& d, const DrawCall& call, const AttachmentRead* reads, uint32_t n);
     bool recording_end(ListRecording& L, uint32_t& handle);
     void recording_abort(ListRecording& L);
-    void submit_recorded(const std::vector<uint32_t>& handles);
+    void submit_recorded(uint32_t list);
     void discard_recorded(uint32_t handle);
     Recorder main_rec;
     static constinit thread_local Recorder* tr;  // this thread's recorder (null: the main one)
@@ -666,8 +664,6 @@ struct Renderer {
     void submit(const VkSemaphoreSubmitInfo* wait = nullptr, const VkSemaphoreSubmitInfo* signal = nullptr);
     void submit_sub(uint32_t i, const VkSemaphoreSubmitInfo* wait = nullptr, const VkSemaphoreSubmitInfo* signal = nullptr, uint32_t waits = 1);
     void submit_acquired(uint32_t i);
-    void submit_recorded_group(const uint32_t* slots,size_t count);
-    uint64_t grouped_submissions=0,queue_calls_saved=0;
     uint64_t min_live_submit() const;
     uint64_t oldest_ring() const;
     uint64_t ring_oldest = 0;  // a lower bound of oldest_ring()

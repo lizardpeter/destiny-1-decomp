@@ -74,8 +74,6 @@ void print_stats() {
             "%.1f state bindings per draw, %.0f ns each (summed over threads) | pipeline memo %llu hits, %llu misses",
             n / std::max(1.0, double(s.frames - s.t_frames)), 100.0 * double(g->par_draws) / n, double(s.t_pipe) / n, double(s.t_cmd) / n,
             double(s.binds) / n, s.binds ? double(s.t_set) / double(s.binds) : 0.0, (unsigned long long)s.memo_hits, (unsigned long long)s.memo_misses);
-    log("native renderer: grouped queue submissions %llu, driver calls avoided %llu",(unsigned long long)g->grouped_submissions,(unsigned long long)g->queue_calls_saved);
-    g->grouped_submissions=g->queue_calls_saved=0;
     s.memo_hits = s.memo_misses = 0, g->par_draws = 0;
     if (const double f = double(s.frames - s.t_frames); f > 0 && g->list_rec)
         log("native renderer: lists recorded on the engine's threads: %.1f per frame, %.2f ms per frame of their time "

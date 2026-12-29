@@ -106,7 +106,7 @@ else()
 add_library(d1_gfx STATIC
   gfx/gcn_decode.cpp
   gfx/spirv.cpp
-  gfx/recompile.cpp
+  gfx/recompile.cpp gfx/own_programs.cpp
   gfx/assets/tiling.cpp
   gfx/formats.cpp
   gfx/assets/texture_asset.cpp
@@ -159,7 +159,7 @@ set_source_files_properties(gfx/check/gcn_interp.cpp gfx/check/shader_check.cpp 
 # not the time it was built: the shader cache and the precompile marker stay valid across builds that
 # don't change the translator. A change to one of these files re-runs this hash (configure dependency).
 set(D1_RECOMPILER_SOURCES gfx/gcn.h gfx/gcn_decode.cpp gfx/spirv.h gfx/spirv.cpp gfx/recompile.h gfx/recompile.cpp
-    gfx/backend/shader_library.h gfx/backend/shader_library.cpp gfx/backend/engine_shaders.cpp)
+    gfx/own_programs.h gfx/own_programs.cpp gfx/own/ambient_occlusion.inc gfx/own/edge_smoothing.inc gfx/backend/shader_library.h gfx/backend/shader_library.cpp gfx/backend/engine_shaders.cpp)
 set(d1_recompiler_text "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 foreach(f IN LISTS D1_RECOMPILER_SOURCES)
   file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${f}" h)
@@ -343,17 +343,17 @@ target_include_directories(settings-update-test PRIVATE src)
 add_test(NAME settings-update COMMAND settings-update-test)
 add_test(NAME frame-time-contract COMMAND frame-time-contract-test)
 
-add_executable(shader-cache-test tests/shader_cache_test.cpp gfx/recompile.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
+add_executable(shader-cache-test tests/shader_cache_test.cpp gfx/recompile.cpp gfx/own_programs.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
 target_include_directories(shader-cache-test PRIVATE gfx)
 add_test(NAME shader-cache COMMAND shader-cache-test)
 
 add_executable(shader-library-test tests/shader_library_test.cpp gfx/backend/shader_library.cpp gfx/backend/engine_shaders.cpp
-  gfx/recompile.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
+  gfx/recompile.cpp gfx/own_programs.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
 target_include_directories(shader-library-test PRIVATE gfx)
 target_link_libraries(shader-library-test PRIVATE libzstd_static)
 add_test(NAME shader-library COMMAND shader-library-test)
 
-add_executable(own-pixel-test tests/own_pixel_test.cpp gfx/recompile.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
+add_executable(own-pixel-test tests/own_pixel_test.cpp gfx/recompile.cpp gfx/own_programs.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
 target_include_directories(own-pixel-test PRIVATE gfx)
 add_test(NAME own-pixel COMMAND own-pixel-test)
 

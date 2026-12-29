@@ -208,6 +208,21 @@ not checked (1,200 where every output depends on precision, 36 constant reads pa
 random inputs, 27 the recompiler reports, 3 loops that do not end with random constants); 1,350 s
 alongside the game on two cores.
 
+## Programs of our own
+
+Some of the game's programs cost the GPU far more than the picture they give needs, and no translation changes that. For
+these there is a program written for a PC's GPU (`native/gfx/own/*.frag`), which `recompile()` gives in place of the
+game's by a hash of its code (`own_programs.cpp`). Vulkan and DX12 both start from that result, so both get them, and
+`d1-shadertool check` compares them with the original like any translated program.
+
+| Program | Share of the frame's pixel work (instructions) | Size, translated -> ours (SPIR-V words) | What costs less |
+|---|---|---|---|
+| ambient occlusion | 18% | 21,424 -> 2,808 | nothing is worked out where the effect has faded out (the sky); the rest four depths at a time |
+| edge smoothing and film grain (the last filter) | 12% | 13,831 -> 4,450 | each pixel stops when it is done, where the console's runs 64 until the last is; no emulated execution mask |
+
+Checked with 200 sets of inputs each: every pixel compared agrees. The size is not the time: what they save has not been
+measured on a GPU yet (`D1_NG_GPU_TIMING=1` shows it per pass).
+
 ## Binding model
 
 A recompiled shader declares exactly what it reads:

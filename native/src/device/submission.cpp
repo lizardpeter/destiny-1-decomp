@@ -3,98 +3,66 @@
 
 namespace d1 {
 
-NativeSubmission* capture_native_list(nd::List* submitted) {
-    if(!submitted) {
+NativeSubmission* native_device_capture_record(uint64_t record) {
+    nd::List* const list = nd::g_records.take_record(record);
+    if (!list) {
         log("nd: unknown or already consumed native submission record");
         std::abort();
     }
-    auto batch=std::make_unique<NativeSubmission>();
-    nd::clear_current(submitted->dev, submitted);
-    batch->lists.push_back(submitted);
+    nd::clear_current(list->dev, list);
     // These labels outlive the submission API. Capture the destination's
     // identity here, before the GPU queue is allowed to delay the operation.
-    for (nd::List* list : batch->lists)
-        for (nd::Item& item : list->items)
-            item.mapping = guest_mapping_identity(item.dst, item.data.size());
-    return batch.release();
+    for (nd::Item& item : list->items) item.mapping = guest_mapping_identity(item.dst, item.data.size());
+    return new NativeSubmission{list};
 }
 
-NativeSubmission* native_device_capture_record(uint64_t record) {
-    return capture_native_list(nd::g_records.take_record(record));
+// The engine wrote this label's data when it recorded the list; it goes to its place once the GPU has done the list.
+static void write_label(nd::Item& label) {
+    auto& bytes = label.data;
+    if (label.timestamp && bytes.size() >= 8) {
+        const uint64_t t = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::high_resolution_clock::now().time_since_epoch()).count());
+        std::memcpy(bytes.data(), &t, 8);
+    }
+    const auto write = [](void* dest, void* data) {
+        const auto& value = *static_cast<const std::vector<uint8_t>*>(data);
+        std::memcpy(dest, value.data(), value.size());
+    };
+    if (guest_write_current_mapping(label.dst, bytes.size(), label.mapping, write, &bytes)) return;
+    static std::atomic<unsigned> expired{0};
+    if (expired.fetch_add(1, std::memory_order_relaxed) < 16)
+        log("nd: expired EOP destination %#llx; not writing into a different allocation", (unsigned long long)label.dst);
 }
 
-void native_device_execute_submit(NativeSubmission* batch) {
-    if (!batch) return;
-    std::unique_ptr<NativeSubmission> owned(batch);
-    auto& lists = owned->lists;
+void native_device_execute_submit(NativeSubmission* submission) {
+    if (!submission) return;
+    nd::List* const list = std::unique_ptr<NativeSubmission>(submission)->list;
     // Only abandoned *unpublished* lists are reclaimed here. A published
     // record may legitimately wait behind a worker; never age it out.
-    std::vector<nd::List*> orphans = nd::g_records.take_abandoned();
-    for (nd::List* l : orphans) {
+    for (nd::List* l : nd::g_records.take_abandoned()) {
         if (l->recorded) ng::discard_recorded(l->handle);
         nd::free_list(l);
     }
-    struct PendingLabel { uint64_t addr, mapping; bool timestamp; std::vector<uint8_t> bytes; };
-    std::vector<PendingLabel> labels;
     if (!ng::active()) {
         log("native GPU: submission lost its native Vulkan device");
         std::abort();
     }
-
-    // One engine submission becomes one native submission. Its completion labels and end-of-pipe
-    // events are written once all of its work has finished on the GPU: never before the work that
-    // precedes them, and never split into a Vulkan submission per label (the console engine issues
-    // about 166 of them per frame; each Vulkan submission costs a driver call and a fence).
-    std::vector<uint32_t> recorded;
-    auto flush_recorded = [&] {
-        if (recorded.empty()) return;
+    // One engine submission is one of ours. Its labels and end-of-pipe event come once all of its work has finished on
+    // the GPU. (A list with items was recorded when it was closed; an empty one only ends.)
+    std::vector<nd::Item> labels;
+    if (list->recorded) {
+        labels = std::move(list->items);
         const auto t0 = std::chrono::steady_clock::now();
-        ng::submit_recorded(recorded);
+        ng::submit_recorded(list->handle);
         nr::g_exec_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
         nr::g_frame_executed = true;
-        recorded.clear();
-    };
-    unsigned eops = 0;
-    auto complete = [&](bool eop) { eops += eop; };
-    auto finish = [&] {
-        flush_recorded();
-        if (labels.empty() && !eops) return;
-        ng::after_gpu([pending = std::move(labels), eops]() mutable {
-            for (auto& label : pending) {
-                auto& bytes = label.bytes;
-                if (label.timestamp && bytes.size() >= 8) {
-                    const uint64_t t = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::high_resolution_clock::now().time_since_epoch()).count());
-                    std::memcpy(bytes.data(), &t, 8);
-                }
-                if (!guest_write_current_mapping(label.addr, bytes.size(), label.mapping,
-                        [](void* dest, void* data) {
-                            const auto& value = *static_cast<const std::vector<uint8_t>*>(data);
-                            std::memcpy(dest, value.data(), value.size());
-                        }, &bytes)) {
-                    static std::atomic<unsigned> expired{0};
-                    if (expired.fetch_add(1, std::memory_order_relaxed) < 16)
-                        log("nd: expired EOP destination %#llx; not writing into a different allocation",
-                            (unsigned long long)label.addr);
-                }
-            }
-            for (unsigned k = 0; k < eops; ++k) gnm_signal_eop();
-        });
-        labels.clear();
-        eops = 0;
-    };
-
-    for (nd::List* l : lists) {
-        // Every list with items was recorded when it was closed (record); an empty one only ends.
-        if (l->recorded) {
-            // The list's labels, written when the GPU completes it.
-            for (nd::Item& it : l->items) labels.push_back({it.dst, it.mapping, it.timestamp, std::move(it.data)});
-            recorded.push_back(l->handle);
-        }
-        if (l->eop) complete(true);
     }
-    finish();
-    for (nd::List* l : lists) nd::free_list(l);
+    if (!labels.empty() || list->eop)
+        ng::after_gpu([labels = std::move(labels), eop = list->eop]() mutable {
+            for (nd::Item& label : labels) write_label(label);
+            if (eop) gnm_signal_eop();
+        });
+    nd::free_list(list);
 }
 
 // The video-out registration's display buffers: the targets the engine renders its frames into and

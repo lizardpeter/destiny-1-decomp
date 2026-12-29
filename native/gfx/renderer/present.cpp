@@ -104,7 +104,7 @@ void Renderer::present(uint64_t addr) {
         if (!make_swapchain(ww, wh)) return;
         sc.settled = sc.drawable;
     }
-    if (!up_tickets.empty()) submit_recorded({});  // (a frame that drew nothing: its image's beginning)
+    if (!up_tickets.empty()) submit_recorded(UINT32_MAX);  // (a frame that drew nothing: its image's beginning)
     begin_record();
     if (rc().cur == UINT32_MAX) return;  // (before an image is acquired: it couldn't be given back)
     nb::WindowFrames::Frame f;

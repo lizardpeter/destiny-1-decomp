@@ -1,6 +1,8 @@
 // GCN (gfx7) -> SPIR-V recompiler. See recompile.h for the execution model.
 #include "recompile.h"
 
+#include "own_programs.h"
+
 #include <algorithm>
 #include <cmath>
 #include <array>
@@ -2230,6 +2232,7 @@ Result recompile(const ShaderDesc& d) {
         r = {};
         Recompiler(d, r).run();
     }
+    if (const auto own = own_program(d); !own.empty()) r.spirv.assign(own.begin(), own.end());  // (what it reads stays the game's)
     return r;
 }
 

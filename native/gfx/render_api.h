@@ -147,8 +147,8 @@ void recording_predicate(ListRecording* list, uint64_t base, bool visible);  // 
 void recording_draw(ListRecording* list, Bound& bound, const DrawCall& call);
 bool recording_end(ListRecording* list, uint32_t& handle);
 void recording_abort(ListRecording* list);
-// GPU memory copies and data writes of a recorded list, applied at its submission, in its order.
-void submit_recorded(const std::vector<uint32_t>& handles);
+// A recorded list goes to the GPU, after what was uploaded for it.
+void submit_recorded(uint32_t list);
 // The engine bound a texture (resource types 1-3), moved its memory, or changed its resident
 // mips; its descriptor at `obj` is current. The renderer owns one image per texture object.
 // Engine textures (resource types 1-3) are native textures; the engine object carries the id

@@ -32,12 +32,7 @@ bool Renderer::init(const Options& o) {
     gcn::g_keeps_special_floats = ctx.special_floats;
     log("native renderer: exact infinities and NaN in shaders: %s", ctx.special_floats ? "yes" : "NO, the driver has no such mode: shaders may differ from the console's");
     log("native renderer: depth bounds test %s, unified image layouts %s", ctx.depth_bounds ? "yes" : "no (each shadow cascade covers the screen)", ctx.unified_layouts ? "yes" : "no");
-    {   // (a colour target its pass only samples is left out of the pass, or it would need a layout for both)
-        const char* const general = std::getenv("D1_NG_GENERAL_LAYOUT");
-        target_layouts = general ? !std::atoi(general) : !ctx.unified_layouts;
-        color_layouts = target_layouts && ctx.unused_attachments;
-        log("native renderer: render targets in the layout of their use: depth %s, colour %s", target_layouts ? "yes" : "no", color_layouts ? "yes" : "no");
-    }
+    images.choose_layouts();
     heap.video.init(ctx);
     nb::low_latency().open(ctx);
     if (const char* v = std::getenv("D1_NG_GPU_TIMING"); v && std::atoi(v)) {
@@ -264,9 +259,7 @@ std::unique_ptr<Image> Renderer::make_image(VkFormat f, uint32_t w, uint32_t h, 
                                             uint32_t levels, bool cube, bool is3d, bool depth, bool stencil, bool target) {
     auto img = std::make_unique<Image>();
     nb::ImageTimes t;
-    const VkImageLayout rest = !target || !(depth ? target_layouts : color_layouts) ? VK_IMAGE_LAYOUT_GENERAL
-                             : depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    const bool ok = images.create(*img, {f, w, h, d, layers, levels, cube, is3d, depth, stencil, rest}, rc().cmd, t);
+    const bool ok = images.create(*img, {f, w, h, d, layers, levels, cube, is3d, depth, stencil, target}, rc().cmd, t);
     st.t_vkimg += t.create, st.t_heap += t.memory, st.t_bind += t.bind;
     return ok ? std::move(img) : nullptr;
 }

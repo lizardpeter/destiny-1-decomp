@@ -50,7 +50,7 @@ struct ImageDesc {
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t w = 1, h = 1, d = 1, layers = 1, levels = 1;
     bool cube = false, is3d = false, depth = false, stencil = false;
-    VkImageLayout rest = VK_IMAGE_LAYOUT_GENERAL;
+    bool target = false;  // rendered to: it changes layout with its use, where the driver gains from it
 };
 
 // Time spent in the driver (ns), for the renderer's statistics.
@@ -59,6 +59,7 @@ struct ImageTimes { uint64_t create = 0, memory = 0, bind = 0; };
 class Images {
 public:
     void init(const vk::Context& ctx, GpuMemory& memory, Bindless& bindless) { ctx_ = &ctx, memory_ = &memory, bindless_ = &bindless; }
+    void choose_layouts();  // once the device is open
     VkFormatProperties format_props(VkFormat f);
     // Makes img (an empty one) the image desc describes; the change to its layout at rest is recorded into
     // cmd. False when the driver or the memory refused it (img left empty). Under the caller's lock.
@@ -77,6 +78,7 @@ private:
     const vk::Context* ctx_ = nullptr;
     GpuMemory* memory_ = nullptr;
     Bindless* bindless_ = nullptr;
+    bool depth_layouts_ = false, color_layouts_ = false;
     std::mutex fmt_m_;
     std::unordered_map<uint32_t, VkFormatProperties> fmt_props_;
 };
