@@ -58,7 +58,7 @@ int main() {
             line.ready(at + 1);
             line.ready(at + 2);
             clock = at + 2;
-            CHECK(line.wait(now, Hold::line, false, 0) > 0);  // it lies ready
+            CHECK(line.wait(now, Hold::line, false, 0) == 0);  // it lies ready, and nothing keeps the GPU from it
             line.handed(at + 3);
             const auto frame = line.submitted();
             CHECK(frame.number == i && frame.ready == at + 1);
@@ -70,6 +70,15 @@ int main() {
             line.finished(frame, at + 8);
             clock = at + 8;
             CHECK(line.wait(now, Hold::timing, true, 0) == 0);
+        }
+        {   // one on the GPU, one ready behind it: no other
+            d1::frame_latency::FrameLine two;
+            two.start(1), two.ready(2), two.handed(3);
+            const auto drawn = two.submitted();
+            two.start(4), two.ready(5);
+            CHECK(two.wait(now, Hold::line, true, 0) > 0 && two.wait(now, Hold::timing, true, 0) > 0);
+            two.finished(drawn, 6);
+            CHECK(two.wait(now, Hold::line, true, 0) == 0);
         }
         // a start that never drew does not count once the engine's stages are empty
         line.start(130), clock = 130;
