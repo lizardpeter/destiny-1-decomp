@@ -129,6 +129,19 @@ int64_t block_says(const TickCount& e, int32_t elapsed) {
         const uint8_t* const p = at(e.block);
         return p[0] == 0xe9 ? -1 : p[e.at + 3];
     }
+    if (e.block == 0x0020cd0e) {  // add edx, n; cmp edx, [now] (edx is 0): the first `now` it isn't above is n
+        const Stop stop(e.block + size);
+        int32_t least = 0, most = 4096;
+        while (least < most) {
+            const int32_t now = (least + most) / 2;
+            *reinterpret_cast<int32_t*>(kData + 8) = now;
+            run_block(reinterpret_cast<uint64_t>(at(e.block)), &r, kData);
+            r.r12 = kData;
+            if (greater(r.flags)) least = now + 1;
+            else most = now;
+        }
+        return least;
+    }
     {
         const Stop stop(e.block + size);
         run_block(reinterpret_cast<uint64_t>(at(e.block)), &r, kData);

@@ -588,15 +588,69 @@ pub fn mission_dir(world: &str) -> Option<PathBuf> {
     if world.starts_with("patrol_") {
         return None;
     }
+    let of = |b: &PathBuf| b.join(world).join("es").join(world);
+    script_dirs().iter().map(of).find(|d| d.join(format!("{world}.es")).is_file())
+}
+
+/// The rows of an activity's world that belong to its public areas: those the areas' own scripts name and the mission's do not. The area's
+/// host (a public instance) has them and the mission's host has the others: a row from both, one of them idle, puts away
+/// whom the other placed.
+pub fn area_rows(world: &str) -> Arc<HashSet<RowKey>> {
+    static OF: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Arc<HashSet<RowKey>>>>> = std::sync::OnceLock::new();
+    static AREAS: std::sync::OnceLock<HashSet<RowKey>> = std::sync::OnceLock::new();
+    let rows = |missions: &[Mission]| -> HashSet<RowKey> {
+        let groups: HashSet<u32> = missions.iter().flat_map(|m| m.encounter_groups()).collect();
+        let Ok(names) = RowNames::load(&rows_file(), &groups) else { return HashSet::new() };
+        missions.iter().flat_map(|m| m.named(&names)).collect()
+    };
+    let load = |world: &str, dir: PathBuf| Mission::load(world, &dir).map_err(|e| warn!("script: {world}: {e}")).ok();
+    let mut of = OF.get_or_init(Default::default).lock().unwrap();
+    of.entry(world.to_string()).or_insert_with(|| {
+        let areas = AREAS.get_or_init(|| {
+            let dirs: std::collections::BTreeSet<(String, PathBuf)> = ambient_dirs().values().cloned().collect();
+            rows(&dirs.into_iter().filter_map(|(w, d)| load(&w, d)).collect::<Vec<_>>())
+        });
+        let own = mission_dir(world).and_then(|d| load(world, d)).map_or(HashSet::new(), |m| rows(&[m]));
+        Arc::new(areas.difference(&own).copied().collect())
+    }).clone()
+}
+
+fn script_dirs() -> Vec<PathBuf> {
     let beside = || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("data").join("scripts"))).filter(|p| p.is_dir());
-    let bases = match std::env::var_os("D1B_SCRIPTS_DIR").map(PathBuf::from).or_else(beside) {
+    match std::env::var_os("D1B_SCRIPTS_DIR").map(PathBuf::from).or_else(beside) {
         Some(b) => vec![b],
         None => ["p3n1cillin__d1reimagined-source__4c6d3229", "p3n1cillin__d1reimagined-source"]
             .map(|c| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../third_party")).join(c).join("ps4/scripts/56578"))
             .to_vec(),
-    };
-    let of = |b: &PathBuf| b.join(world).join("es").join(world);
-    bases.iter().map(of).find(|d| d.join(format!("{world}.es")).is_file())
+    }
+}
+
+/// The scripts of a public area: the world's name and folder for the first of `groups` that has some.
+pub fn ambient_dir(groups: &HashSet<u32>) -> Option<(String, PathBuf)> {
+    let of = ambient_dirs();
+    let mut found: Vec<_> = groups.iter().filter(|g| of.contains_key(g)).collect();
+    found.sort();
+    found.first().map(|g| of[g].clone())
+}
+
+/// D1 Reimagined's `ambient_<world>` folders: who lives in the public areas, a file for each bundle, by its group.
+fn ambient_dirs() -> &'static HashMap<u32, (String, PathBuf)> {
+    static OF: std::sync::OnceLock<HashMap<u32, (String, PathBuf)>> = std::sync::OnceLock::new();
+    OF.get_or_init(|| {
+        let mut of = HashMap::new();
+        for e in script_dirs().iter().filter_map(|b| std::fs::read_dir(b).ok()).flatten().flatten() {
+            let world = e.file_name().to_string_lossy().into_owned();
+            let dir = e.path().join("es").join(&world);
+            let Some(files) = world.starts_with("ambient_").then(|| std::fs::read_dir(dir.join(&world)).ok()).flatten() else { continue };
+            for f in files.flatten() {
+                let group = f.path().file_stem().and_then(|s| s.to_str()?.strip_prefix("bundle_")).and_then(|h| u32::from_str_radix(h, 16).ok());
+                if let Some(group) = group {
+                    of.entry(group).or_insert_with(|| (world.clone(), dir.clone()));
+                }
+            }
+        }
+        of
+    })
 }
 
 /// The region (its name hash) in which `world`'s scripts begin.
@@ -665,12 +719,28 @@ impl Mission {
                 phases.push((d.name.clone(), f));
             }
         }
-        if phases.is_empty() {
+        if phases.is_empty() && !world.starts_with("ambient_") {
             return Err("no phases".to_string());
         }
         let files = || phases.iter().map(|(_, f)| f).chain(classes.values()).chain(encounters.values().map(|(_, f)| f)).chain([&root]);
         let own_members = own_members(files().collect());
         Ok(Mission { world: world.to_string(), group: hash_of(&name), root, phases, classes, encounters, own_members })
+    }
+
+    /// Only the bundles of these groups: a public area's host runs its own.
+    pub fn keep(&mut self, groups: &HashSet<u32>) {
+        self.encounters.retain(|_, (g, _)| groups.contains(g));
+    }
+
+    /// The rows its bundles' files name: `amb_x` is `amb_x._squad[0]`, `amb_x._objective`, ...
+    fn named(&self, names: &RowNames) -> HashSet<RowKey> {
+        let mut of: HashMap<u32, HashSet<&str>> = HashMap::new();
+        for (g, f) in self.encounters.values() {
+            of.entry(*g).or_default().extend(f.decls.iter().map(|d| d.name.as_str()));
+        }
+        let base = |n: &str| n.split(['.', '[']).next().unwrap_or(n).to_string();
+        names.0.iter().filter(|((g, n), _)| of.get(g).is_some_and(|d| d.contains(base(n).as_str())))
+            .map(|((g, _), &(kind, index))| RowKey { group: *g, kind, index }).collect()
     }
 
     pub fn encounter_groups(&self) -> impl Iterator<Item = u32> + '_ {
@@ -3046,6 +3116,21 @@ mod tests {
         }
         assert!(failed.is_empty(), "{loaded} loaded; failed: {failed:#?}");
         assert_eq!(loaded, 95);
+    }
+
+    #[test]
+    fn an_area_and_a_mission_in_it_share_no_rows() {
+        let folders: HashSet<_> = ambient_dirs().values().cloned().collect();
+        assert_eq!(folders.len(), 6);
+        for (world, dir) in &folders {
+            let m = Mission::load(world, dir).unwrap();
+            assert!(m.phases.is_empty() && !m.named(&RowNames::load(&rows_file(), &m.encounter_groups().collect()).unwrap()).is_empty(), "{world}");
+        }
+        // the Devils' Lair begins in the Rocketyard, where others live too
+        let areas = area_rows("cosmo_portal_1");
+        let m = Mission::load("cosmo_portal_1", &mission_dir("cosmo_portal_1").unwrap()).unwrap();
+        let own = m.named(&RowNames::load(&rows_file(), &m.encounter_groups().collect()).unwrap());
+        assert!(!areas.is_empty() && !own.is_empty() && own.iter().all(|k| !areas.contains(k)));
     }
 
     #[test]

@@ -840,7 +840,11 @@ by it, and the Abandoned Quest Kiosk (vendor 34) then sells a quest's step for n
   bounties, 57.
 - Not seen: Crucible goals, patrols, public events, a fireteam's kills together, damage taken, days passing.
 
-**Kills.** The body of a kill's incident is `0x80803021`: a header (the place, the bubble, the damage type: 1 Void, 2 Arc, 3 Solar), the
+**The first start's setup.** The account's client state (`0x80801716`, sent by the client as request 0x2bd and stored) holds its preferences
+(`0x808017D6`). Their flag at +0x10 says the setup (screen bounds, brightness) is done; an account without them gets the client's own first
+values with the flag set (`account_client_state`, B0391).
+
+**Kills.** The body of a kill's incident is `0x80803021` (`0x80803023`, with two more names, when an enemy killed an enemy: nobody is paid): a header (the place, the bubble, the damage type: 1 Void, 2 Arc, 3 Solar), the
 killer, the victim, up to 9 that helped, and three lists of tags: of the damage, the killer, the victim. A tag is the FNV-1 hash of a
 word (some words are not known; those of the weapon types are named by us). A scout rifle's kill of a Dreg: scout rifle, primary, `direct hunter female human` / `hunter female human` / `dreg` and one unnamed. All
 225 tags are in `80aacb82`, 91 with a name found. `1864` and the like in the chain after `kill` are kinds of kill, each with a

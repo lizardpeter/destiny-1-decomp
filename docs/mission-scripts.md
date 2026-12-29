@@ -434,10 +434,25 @@ A new Titan at level 2 with the Khvostov, a program walking, aiming and firing (
 - **The hangar:** "Find the ship", then "Clear out the Fallen": both squads killed, the activity completes, rewards, the outro played to its end, results 30 s later.
 - D1 Reimagined's notes say of many missions' triggers "declared and not waited on". Others may hold a player up in the same way; not checked.
 
+### The public areas
+
+A patrol, and a strike's or raid's way in, is a public area with a host of its own (instance kind 2) beside the mission's (kind 1), on
+another connection. Three things follow from it (B0387, B0390):
+
+- **Who lives there** is in D1 Reimagined's six `ambient_<world>` folders, a file per bundle. An area's host runs the folder that has a
+  bundle of the slice set it stands for (`script::ambient_dir`). It places the squads, flies the dropships and begins the public events.
+- **Each row has one host.** The rows the areas' scripts name are the area's, unless the mission's own scripts name them too; the rest are the
+  mission's (`script::area_rows`, `ah.rs` `ours`). A row that the second host sends as idle has generation 0, and the client puts the squad away.
+- **What happens there** the client reports to the area's host alone: that the player has come, triggers, things used, kills and deaths. The
+  mission's scripts, quests and wipes need them, so the area's host hands each report on (`tell_mission`, `read_inbox`).
+
+With several players in an area, each player's connection has its own run of the area's scripts; that was not tried. In the Devils' Lair's
+Rocketyard the residents fight each other: such a kill has another body, `0x80803023`, and pays nobody.
+
 ### D1 Reimagined's scripts of 2026-12-27
 
 Their copy (c3de6033) replaces that of 2026-12-23, but for the three raids. Those were written anew, King's Fall with commands per player (`next_user`,
-`holder`, `announce`), and ours for Crota's End and King's Fall go with the older files: `p3n1cillin__d1reimagined-source__4c6d3229`. The patrols' scripts (the beacons'
+`holder`, `announce`), and ours for Crota's End and King's Fall go with the older files: `p3n1cillin__d1reimagined-source__4c6d3229`. The patrols' scripts `patrol_*` (the beacons'
 missions) are not run yet. All others run to their end in the audit. What the new ones needed:
 
 | Command | Here |
@@ -744,7 +759,7 @@ the script console (below), not to shots.
 
 - **The world did not load** before: the host gave slice set 0 to all 15 bubbles, and only 0, 2 and 4 have one. Bubbles
   without slice sets are -1 now (`absent_bubbles` in `activities.tsv`; 47 of 165 worlds have some).
-- **The Hellmouth.** The bridge builds and carries. The jump killed the player ("Misadventure") until the phase's own kill
+- **The Hellmouth.** The bridge builds, a piece a second, and carries once each piece's device is at 1 (B0389). The jump killed the player ("Misadventure") until the phase's own kill
   volume was switched off with the bridge (`moon_raid_1_mission1.esp`, ours).
 - **The Abyss** loads during the fall, and the party lands by the torches. Its triggers bring Thrall; the ground around the
   plate, held, grows the bridge a piece at a time; over it the gate opens, and in the light behind it the next part begins.

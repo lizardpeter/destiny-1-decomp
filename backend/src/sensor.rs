@@ -1289,6 +1289,14 @@ impl WorldTables {
 
     /// Every row the client declares in `world` at `slice_set`: the slice set's bundles (rows for
     /// every bubble and for its own) and the activity's own bundle (group `activity_group`).
+    /// The groups that are loaded in every slice set of a world: the activity's own and the global ones.
+    pub fn everywhere(&self, world: &str, activity_group: u32) -> std::collections::BTreeSet<u32> {
+        let sets = self.slice_sets.keys().filter(|(w, _)| w == world).map(|(_, s)| *s);
+        let mut groups = sets.map(|s| self.rows(world, s, activity_group).into_iter().map(|d| d.key.group).collect::<std::collections::BTreeSet<_>>());
+        let first = groups.next().unwrap_or_default();
+        groups.fold(first, |a, b| &a & &b)
+    }
+
     pub fn rows(&self, world: &str, slice_set: i32, activity_group: u32) -> Vec<Declared> {
         let mut out = std::collections::BTreeSet::new();
         let Some((bubble, tags)) = self.slice_sets.get(&(world.to_string(), slice_set)) else { return Vec::new() };

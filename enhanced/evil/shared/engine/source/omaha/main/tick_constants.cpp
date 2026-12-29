@@ -31,6 +31,8 @@ constexpr TickCount kCounts[] = {
     {0x001f7129, "2b431483f821", 3, 33, Use::kBelow, "since a record's tick"},
     {0x004d7581, "412b85dc00000083f80e", 7, 14, Use::kAtMost, "the ground's samples are used"},
     {0x004d7e83, "4d8dbc24dc00000083f80e", 8, 14, Use::kAtMost, "the ground's samples are used"},
+    // (one more than the vehicles' two above: they let a query go while it is still theirs. Freed by both, its list is a circle.)
+    {0x0020cd0e, "83c20f413b542408", 0, 15, Use::kAmount, "a ray query nobody has taken is dropped"},
     {0x007376fa, "448bb3cc0900004183c602", 7, 2, Use::kAmount, "waiting for an answer"},
     {0x0073d3a4, "83c00289842484010000", 0, 2, Use::kAmount, "waiting for an answer"},
     {0x0072e67a, "4183fc02", 0, 2, Use::kBelow, "waiting for an answer"},

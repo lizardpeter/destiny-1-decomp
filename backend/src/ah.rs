@@ -610,6 +610,8 @@ struct Instance {
     /// the slice sets the party has been in, in the order in which it first came to them
     way: Vec<i32>,
     wipe: crate::wipe::Wipe,
+    /// a mission host: what its members' clients told a public area's host, by member connection (`tell_mission`)
+    inbox: std::collections::HashMap<u64, Vec<Vec<u8>>>,
 }
 
 impl Instance {
@@ -652,8 +654,8 @@ impl Instance {
 }
 
 /// The region an instance of an activity starts in: the mission host's (`Scenario::mission_start`).
-/// A public instance hosts the region its starter was heading for (`Instance::public_region`,
-/// set when it is linked to its mission host); before that, region 0.
+/// A public instance hosts the region its starter was heading for (`Instance::public_region`, set when that player joins);
+/// before that, region 0.
 fn start_region(kind: u8, activity_index: i32) -> i32 {
     match (kind, scenario_for(activity_index)) {
         (INSTANCE_PRIVATE, Some(sc)) => sc.mission_start(),
@@ -670,6 +672,22 @@ fn mission_host_of(all: &std::collections::HashMap<u64, Instance>, me: u64, acti
         .filter(|(_, i)| i.members.iter().any(|(_, p, _)| machine_of(&p.identity) == *machine))
         .map(|(id, _)| *id)
         .max()
+}
+
+/// Which rows of a world a host has. A public area's: those of the area's own scripts, and what is loaded everywhere. The mission's: all others.
+fn ours(kind: u8, t: &crate::sensor::WorldTables, world: &str, group: u32) -> impl Fn(&crate::sensor::RowKey) -> bool {
+    let area = crate::script::area_rows(world);
+    let everywhere = if kind == INSTANCE_PUBLIC { t.everywhere(world, group) } else { Default::default() };
+    move |k| match kind {
+        INSTANCE_PUBLIC => area.contains(k) || everywhere.contains(&k.group),
+        _ => !area.contains(k),
+    }
+}
+
+/// The region the player on `machine` is heading for, as its mission host knows it.
+fn heading_for(mission: &Instance, machine: &Option<Value>) -> i64 {
+    let slot = mission.members.iter().find(|(_, p, _)| machine_of(&p.identity) == *machine);
+    slot.map_or(mission.start_region() as i64, |(c, _, _)| mission.region_of(*c))
 }
 
 fn instances() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Instance>> {
@@ -835,17 +853,31 @@ impl Host {
 
     /// The sensor rows' frame due now, if any (called every sensor::TICK).
     /// Run the mission's scripts (crate::script, P0033) on the mission host.
+    /// A public area's host runs the scripts of that area: who lives there.
     fn start_scripts(&mut self, world: &str) {
-        if self.kind == INSTANCE_PUBLIC || self.script.is_some() {
+        if self.script.is_some() {
             return;
         }
-        let Some(dir) = crate::script::mission_dir(world) else {
-            info!("activity host: no mission scripts for {world}");
-            self.people_the_tower();
+        let area: Option<std::collections::HashSet<u32>> = (self.kind == INSTANCE_PUBLIC).then(|| self.rows.as_ref().map_or(Default::default(), |t| t.groups().into_iter().collect()));
+        let found = match &area {
+            Some(groups) => crate::script::ambient_dir(groups),
+            None => crate::script::mission_dir(world).map(|d| (world.to_string(), d)),
+        };
+        let Some((world, dir)) = found else {
+            info!("activity host: no scripts for {world}{}", if area.is_some() { ", a public area" } else { "" });
+            if area.is_none() {
+                self.people_the_tower();
+            }
             return;
         };
+        let world = world.as_str();
         let mission = match crate::script::Mission::load(world, &dir) {
-            Ok(m) => m,
+            Ok(mut m) => {
+                if let Some(groups) = &area {
+                    m.keep(groups);
+                }
+                m
+            }
             Err(e) => {
                 warn!("activity host: scripts: {world}: {e}");
                 return;
@@ -867,6 +899,30 @@ impl Host {
         let from = start_slice().and_then(|r| crate::sensor::world_tables()?.region(world, r));
         crate::script::start(std::sync::Arc::new(mission), std::sync::Arc::new(names), shared.clone(), from);
         self.script = Some(shared);
+    }
+
+    /// In a public area the client reports what happens to that area's host alone: that the player is in the world, the
+    /// triggers, kills and objects used. The mission's scripts wait for the same reports on its own host, so they go there too (taken
+    /// up with its next tick). False: this is the mission's host, or there is none.
+    fn tell_mission(&self, incident: &[u8]) -> bool {
+        if self.kind != INSTANCE_PUBLIC {
+            return false;
+        }
+        let mut all = instances().lock().unwrap();
+        let mission = mission_host_of(&all, self.instance, self.activity.map_or(-1, |a| a.0), &self.machine);
+        let Some(inst) = mission.and_then(|m| all.get_mut(&m)) else { return false };
+        let Some(slot) = inst.members.iter().find(|(c, p, _)| *c != 0 && machine_of(&p.identity) == self.machine).map(|m| m.0) else { return false };
+        inst.inbox.entry(slot).or_default().push(incident.to_vec());
+        true
+    }
+
+    /// Take up what `tell_mission` left.
+    fn read_inbox(&mut self) {
+        let told = instances().lock().unwrap().get_mut(&self.instance).and_then(|i| i.inbox.remove(&self.connection));
+        for data in told.unwrap_or_default() {
+            let answers = self.on_client(&ClientMessage { target: self.instance, ty: CLIENT_INCIDENT, data: &data });
+            self.outbox.extend(answers);
+        }
     }
 
     /// Apply what the scripts asked for since the last tick.
@@ -1589,6 +1645,7 @@ impl Host {
     }
 
     pub fn sensor_tick(&mut self) -> Vec<(u32, Vec<u8>)> {
+        self.read_inbox();
         self.script_tick();
         self.wipe_tick();
         self.cinematic_when_there();
@@ -1692,9 +1749,10 @@ impl Host {
     fn declare_regions(&mut self, regions: &[i32], from: i32) {
         let (Some((index, _)), Some(table), Some(t)) = (self.activity, self.rows.as_mut(), crate::sensor::world_tables()) else { return };
         let Some((world, _, group)) = t.activity(index) else { return };
+        let mine = ours(self.kind, t, world, group);
         for &r in regions {
             let now = std::time::Instant::now();
-            let rows = t.rows(world, r, group);
+            let rows: Vec<_> = t.rows(world, r, group).into_iter().filter(|d| mine(&d.key)).collect();
             let added = table.declare(&rows, now);
             if added == 0 {
                 // back in a slice set it had left: it binds that set's rows afresh, but not those of the one it is in
@@ -1728,7 +1786,8 @@ impl Host {
         if start != table_start {
             info!("activity host: rows for slice set {start}, where this instance starts (the tables' start is {table_start})");
         }
-        let mut declared = t.rows(world, start, group);
+        let mine = ours(self.kind, t, world, group);
+        let mut declared: Vec<_> = t.rows(world, start, group).into_iter().filter(|d| mine(&d.key)).collect();
         // Research input: D1B_SENSOR_CLIENTS=<file> replaces the derived list with the client's own
         // (lines `GROUP KIND INDEX HAS_A HAS_B`, as d1-native's D1_TRACE_PENDING_ALL lists them).
         if let Some(path) = std::env::var_os("D1B_SENSOR_CLIENTS") {
@@ -1800,7 +1859,7 @@ impl Host {
     pub fn register(&mut self, id: u64) {
         self.instance = id;
         if let Some(a) = self.activity {
-            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), sessions: Vec::new(), public_region: None, slice_sets: Default::default(), teleport: None, way: Vec::new(), wipe: Default::default() });
+            instances().lock().unwrap().insert(id, Instance { activity: a, kind: self.kind, members: Vec::new(), sessions: Vec::new(), public_region: None, slice_sets: Default::default(), teleport: None, way: Vec::new(), wipe: Default::default(), inbox: Default::default() });
         }
     }
 
@@ -1841,6 +1900,14 @@ impl Host {
                         _ => None,
                     };
                     self.machine = player.as_ref().and_then(machine_of);
+                    if self.kind == INSTANCE_PUBLIC {
+                        let mut all = instances().lock().unwrap();
+                        let region = mission_host_of(&all, self.instance, self.activity.map_or(-1, |a| a.0), &self.machine)
+                            .and_then(|m| Some(heading_for(all.get(&m)?, &self.machine)));
+                        if let (Some(region), Some(inst)) = (region, all.get_mut(&self.instance)) {
+                            inst.public_region.get_or_insert(region);
+                        }
+                    }
                     self.start_rows();
                     // identity {machine[8], player[8], account, character @+0x18, fireteam}
                     let character = match &player {
@@ -1891,16 +1958,10 @@ impl Host {
                             // a player joining another instance of the activity its mission host runs:
                             // that is the public host of the region that player is heading for
                             let private = mission_host_of(&all, me, activity.0, &this_machine);
-                            let mut hosted = None;
+                            let hosted = all.get(&me).and_then(|i| i.public_region);
                             if let Some(pid) = private {
                                 if let Some(pi) = all.get_mut(&pid) {
-                                    // the region that machine is heading for on its mission host
-                                    let region = pi
-                                        .members
-                                        .iter()
-                                        .find(|(_, p, _)| machine_of(&p.identity) == this_machine)
-                                        .map_or(pi.start_region() as i64, |(c, _, _)| pi.region_of(*c));
-                                    hosted = Some(region);
+                                    let region = hosted.unwrap_or_else(|| heading_for(pi, &this_machine));
                                     if !pi.sessions.iter().any(|r| r.region == region) {
                                         pi.sessions.push(RegionSession { data: Vec::new(), host: 0, region });
                                     }
@@ -1911,9 +1972,6 @@ impl Host {
                                         pi.push_membership(0);
                                     }
                                 }
-                            }
-                            if let (Some(region), Some(inst)) = (hosted, all.get_mut(&me)) {
-                                inst.public_region.get_or_insert(region);
                             }
                             players
                         }
@@ -2120,6 +2178,8 @@ impl Host {
                 Vec::new()
             }
             CLIENT_INCIDENT => {
+                // whose the player's own doings are: its mission host's, where there is one
+                let mine = !self.tell_mission(m.data);
                 let envelope = parse_envelope(m.data).unwrap_or_default();
                 let incidents = envelope.incidents.clone();
                 let names: Vec<String> = incidents.iter().map(|&t| format!("{t} {}", incident_name(t))).collect();
@@ -2128,34 +2188,36 @@ impl Host {
                 }
                 let back = [INCIDENT_PLAYER_SPAWNED, INCIDENT_PLAYER_SPAWNED_INITIAL, INCIDENT_PLAYER_RESURRECTED].iter().any(|i| incidents.contains(i));
                 let died = incidents.contains(&INCIDENT_PLAYER_DIED);
-                if died || back {
+                if mine && (died || back) {
                     if let Some(i) = instances().lock().unwrap().get_mut(&self.instance) {
                         if died { i.wipe.died(self.connection) } else { i.wipe.came_back(self.connection) }
                     }
                 }
-                if died {
+                if mine && died {
                     crate::quests::fought(None);
                     self.score.deaths += 1;
                 }
-                if incidents.contains(&crate::loot::INCIDENT_TUTORIAL_CHEST) && !std::mem::replace(&mut self.chest_opened, true) {
+                if mine && incidents.contains(&crate::loot::INCIDENT_TUTORIAL_CHEST) && !std::mem::replace(&mut self.chest_opened, true) {
                     match crate::loot::open_tutorial_chest() {
                         Ok(item) => info!("activity host: the chest gives item {item}"),
                         Err(e) => warn!("activity host: the chest gives nothing: {e}"),
                     }
                 }
                 // A kill the player made: one envelope whose chain names `kill` (1825) after
-                // `any_kill` (734), with qualifiers (D1 Reimagined's reading of a PvE capture: each
-                // console reports its own player's kills; a death is `player_died`, 2079). The body
-                // (selector 1, 0x80800AAB) names who; it is not decoded, so the combatant is 0.
-                if incidents.contains(&INCIDENT_KILL) && !incidents.contains(&INCIDENT_PLAYER_DIED) {
+                // `any_kill` (734), with qualifiers; a death is `player_died`, 2079. A public area's combatants
+                // kill one another too, and that is reported alike: the body says who did it.
+                if mine && incidents.contains(&INCIDENT_KILL) && !incidents.contains(&INCIDENT_PLAYER_DIED) {
                     let names: Vec<&str> = incidents.iter().map(|&t| incident_name(t)).collect();
                     let report = kill_report(&envelope.body);
-                    info!("activity host: the player killed something ({}): {report:x?}", names.join(", "));
+                    let by = if report.as_ref().is_some_and(|k| k.by_combatant) { "a combatant" } else { "the player" };
+                    info!("activity host: {by} killed something ({}): {report:x?}", names.join(", "));
                     if let Some(kill) = report.filter(|k| !k.by_combatant && !k.of_player) {
                         crate::quests::fought(Some(kill));
                     }
-                    self.score.kills += 1;
-                    crate::rewards::activity_event(crate::rewards::ActivityEvent::Kill { combatant: 0 });
+                    if by == "the player" {
+                        self.score.kills += 1;
+                        crate::rewards::activity_event(crate::rewards::ActivityEvent::Kill { combatant: 0 });
+                    }
                 }
                 // The object's sense says the same (`script_senses`), but not every usable object is sensed.
                 if incidents.contains(&INCIDENT_INTERACTION) {
@@ -2340,6 +2402,10 @@ mod tests {
         assert!(k.how.contains(&tag("dreg")) && k.how.contains(&tag("direct")) && k.killer_tags.contains(&tag("dreg")));
         assert_eq!(kill_report(&body[..100]), None);
         assert!(k.of_player && k.element == 2);
+        // in a public area: one combatant killed another
+        let k = kill_report(&crate::pb::unhex("7772eede4400000000e1cf9e77fbfa1ccbf86e1cecdfc207eaae16004282200001fa44b08b00000028e00000000041800000000120418008000000001880000139ffee4e251db268e214d934710a60000000000000001000000000000000080000000000000004aa67d5ce145702393b8b811c9dc58000000000000000400000000000000020000000000000001811c9dc5c08e4ee28201dbb23a3ebad532d491355b6bc9830184c4fe8c15491355b6bc9830193afd41e1ad49581480000000000000000"));
+        let k = k.unwrap();
+        assert!(k.by_combatant && !k.of_player && k.victim == tag("fallen_dreg") && k.victim_tags.contains(&tag("dreg")));
         // the player's burning grenade killed a Dreg
         let k = kill_report(&crate::pb::unhex("4cd427014400000000e1cf9e77fd2a1f8e0e8e2227c27a0cafb58600427f000000882a2b85000000072000000000383000002006803830300000000018800000302393b8ae0cc08e4ee2e04727716400000000e1cf9e74d31414800000001894d554e5ad8acf4caa67d5ce145702393b8b75fa83c38000000000000000400000000000000020000000000000000082000008cb3dc27f44e2f15ec501206bf06ca39abcf6a2d98a82facc46501206bf06ca39abcf6a2d984ebf50786b525605200000000000000000")).unwrap();
         assert_eq!((k.by_combatant, k.of_player, k.element, k.victim), (false, false, 3, tag("fallen_dreg")));
@@ -2395,6 +2461,33 @@ mod tests {
         h.script = Some(shared.clone());
         h.rows = Some(crate::sensor::RowTable::new(0, &declared, rows[0].group));
         (h, shared)
+    }
+
+    #[test]
+    fn a_missions_scripts_hear_what_happens_in_a_public_area() {
+        // The client tells the area's host alone that the player is in the world.
+        let me = Value::Struct(vec![Some(Value::Int(77))]);
+        let host = |kind, connection| Instance {
+            activity: (78, -1), kind, members: vec![(connection, Player { identity: me.clone(), properties: None }, None)], sessions: Vec::new(),
+            public_region: None, slice_sets: Default::default(), teleport: None, way: Vec::new(), wipe: Default::default(), inbox: Default::default(),
+        };
+        let (mission, area) = (0x7e57_0001, 0x7e57_0002);
+        instances().lock().unwrap().extend([(mission, host(INSTANCE_PRIVATE, 7001)), (area, host(INSTANCE_PUBLIC, 7002))]);
+        let ear = |instance, connection, kind| {
+            let (mut h, w) = scripted(&[crate::sensor::RowKey { group: 0x10, kind: crate::sensor::kind::OBJECT, index: 1 }]);
+            (h.instance, h.connection, h.kind, h.activity, h.machine) = (instance, connection, kind, Some((78, -1)), machine_of(&me));
+            (h, w)
+        };
+        let ((mut m, heard), (mut a, _)) = (ear(mission, 7001, INSTANCE_PRIVATE), ear(area, 7002, INSTANCE_PUBLIC));
+        let spawned = encode_envelope(&Incidents { incidents: vec![INCIDENT_PLAYER_SPAWNED, INCIDENT_PLAYER_SPAWNED_INITIAL], body: vec![0; 76] });
+        a.on_client(&ClientMessage { target: area, ty: CLIENT_INCIDENT, data: &spawned });
+        assert!(!heard.lock().unwrap().ready);
+        m.read_inbox();
+        assert!(heard.lock().unwrap().ready);
+        // and once only
+        assert!(instances().lock().unwrap()[&mission].inbox.is_empty());
+        let mut all = instances().lock().unwrap();
+        (all.remove(&mission), all.remove(&area));
     }
 
     #[test]
@@ -2667,7 +2760,7 @@ mod instance_tests {
         assert!(table.contains("9]}, 6}}"), "{table}");
         // a public instance keeps no region records; it starts in the region it hosts
         let mut inst = Instance { activity: (93, -1), kind: INSTANCE_PUBLIC, members: Vec::new(), sessions: Vec::new(),
-                                  public_region: None, slice_sets: Default::default(), teleport: None, way: Vec::new(), wipe: Default::default() };
+                                  public_region: None, slice_sets: Default::default(), teleport: None, way: Vec::new(), wipe: Default::default(), inbox: Default::default() };
         inst.slice_sets.insert(1, SliceSets::start(56));
         assert!(inst.regions().is_empty());
         assert_eq!(inst.start_region(), 0);
@@ -2682,7 +2775,7 @@ mod instance_tests {
         assert_eq!(inst.region_of(1), 48);
         // a second public instance is linked to the mission host, not to the first public one
         let member = |kind| Instance { activity: (93, 0), kind, members: inst.members.clone(), sessions: Vec::new(), public_region: None,
-                                       slice_sets: Default::default(), teleport: None, way: Vec::new(), wipe: Default::default() };
+                                       slice_sets: Default::default(), teleport: None, way: Vec::new(), wipe: Default::default(), inbox: Default::default() };
         let all: std::collections::HashMap<u64, Instance> =
             [(1, member(INSTANCE_PRIVATE)), (2, member(INSTANCE_PUBLIC)), (3, member(INSTANCE_PUBLIC))].into_iter().collect();
         let machine = machine_of(&Value::Int(0));
@@ -2820,8 +2913,9 @@ pub fn parse_envelope(data: &[u8]) -> Option<Incidents> {
     Some(Incidents { incidents: list(0).into_iter().map(|t| t as u32).collect(), body: list(2).into_iter().map(|b| b as u8).collect() })
 }
 
-/// The body of an incident of selector 1, a kill's among them (`0x80803021`; both recorded ones end at their last member).
-const KILL_BODY: &str = "0x80803021";
+/// The bodies of a kill's incident, and where the lists of tags start among their members: a player's kill or death, and one
+/// combatant killed by another (which has two more names after the victim).
+const KILL_BODIES: [(&str, usize); 2] = [("0x80803021", 5), ("0x80803023", 7)];
 
 /// Who killed whom with what, as the client reports it. The tags are FNV-1 hashes of plain words (`dreg`, `hunter`, `direct`).
 #[derive(Clone, Debug, PartialEq)]
@@ -2846,23 +2940,26 @@ pub fn tag_hash(name: &str) -> u32 {
 }
 
 fn kill_report(body: &[u8]) -> Option<KillReport> {
-    let mut r = crate::invest::BitReader::new(body);
-    let v = crate::invest::decode(&mut r, KILL_BODY);
-    if r.overrun {
-        return None;
-    }
+    KILL_BODIES.iter().find_map(|&(ty, lists)| {
+        let mut r = crate::invest::BitReader::new(body);
+        let v = crate::invest::decode(&mut r, ty);
+        (!r.overrun).then(|| kill_of(&v, lists)).flatten()
+    })
+}
+
+fn kill_of(v: &Value, lists: usize) -> Option<KillReport> {
     let at = |v: &Value, i: usize| if let Value::Struct(f) = v { f.get(i).cloned().flatten() } else { None };
     let who = |i: usize| -> Option<(bool, u32)> {
-        let e = at(&at(&v, i)?, 0)?;
+        let e = at(&at(v, i)?, 0)?;
         Some((matches!(at(&e, 0), Some(Value::Bool(true))), at(&e, 3).map_or(0, |h| h.int() as u32)))
     };
     let tags = |i: usize| -> Vec<u32> {
-        let Some(Value::Array(a)) = at(&v, i).and_then(|l| at(&l, 1)) else { return vec![] };
+        let Some(Value::Array(a)) = at(v, i).and_then(|l| at(&l, 1)) else { return vec![] };
         a.iter().flatten().filter_map(|t| at(t, 0).map(|h| h.int() as u32).or(if let Value::Int(n) = t { Some(*n as u32) } else { None })).collect()
     };
     let ((by_combatant, killer), (of_combatant, victim)) = (who(1)?, who(2)?);
-    let element = at(&at(&v, 0)?, 2).map_or(0, |e| e.int());
-    Some(KillReport { by_combatant, of_player: !of_combatant, element, killer, victim, how: tags(5), killer_tags: tags(6), victim_tags: tags(7) })
+    let element = at(&at(v, 0)?, 2).map_or(0, |e| e.int());
+    Some(KillReport { by_combatant, of_player: !of_combatant, element, killer, victim, how: tags(lists), killer_tags: tags(lists + 1), victim_tags: tags(lists + 2) })
 }
 
 /// What an `interaction` incident's body (`0x80802F35`, filled by `003c60c0`) names: at `+0x40` the identifier

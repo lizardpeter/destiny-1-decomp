@@ -895,6 +895,31 @@ fn stored_state(hex_state: Option<String>, ty: &str) -> Option<Value> {
     Some(decode(&mut BitReader::new(&bytes), ty))
 }
 
+/// The account's client state as it is sent: what is stored, with the console's first-start setup marked as done (preferences 0x808017D6,
+/// +0x10: 0057f5e0, 0079da10). Its screens set the margin of a television and the brightness; a PC's display needs neither, and both are in the
+/// game's settings. An account without preferences gets the client's own first ones, as it reported them.
+fn account_client_state(stored: Option<String>) -> Value {
+    use Value::*;
+    let mut state = match stored_state(stored, TYPE_ACCOUNT_CLIENT_STATE) {
+        Some(Struct(s)) => s,
+        _ => vec![None, None],
+    };
+    let mut preferences = match state[1].take() {
+        Some(Struct(p)) if matches!(p.get(1), Some(Some(Struct(_)))) => p,
+        _ => {
+            let first = [0, 0, 2, 0, 1, 0, 3, 0, 0, 0, 0, 8, 6].map(|n| Some(Int(n)));
+            let flags = [false, false, false, false, true, false].map(|b| Some(Bool(b)));
+            let own = std::iter::once(Some(Bool(true))).chain(first).chain(flags).chain([Some(Int(3))]).collect();
+            vec![None, Some(Struct(own)), None]
+        }
+    };
+    if let Some(Some(Struct(own))) = preferences.get_mut(1) {
+        own[0] = Some(Bool(true));
+    }
+    state[1] = Some(Struct(preferences));
+    Struct(state)
+}
+
 /// An account client state (hex of 0x80801716) with every "seen" bit set (0x8080172C: 128 x u64
 /// and 4 x u32; dismissing the Destiny 2 offer sets bits 11/15/16 of u32 [0], "Armsday" lives in
 /// the u32s too): the one-time screens (the Destiny 2 pre-order offer, Armsday, ...) do not come
@@ -1234,7 +1259,7 @@ pub fn profile_baseline() -> FamilyUpdate {
     let active = active_character();
     let mut profile: Vec<Option<Value>> = vec![Some(Int(account_id())), Some(character_list()), None, active.as_ref().map(|c| Int(c.id))];
     profile.resize(15, None);
-    profile[5] = stored_state(crate::account::read(|a| a.client_state.clone()), TYPE_ACCOUNT_CLIENT_STATE);
+    profile[5] = Some(account_client_state(crate::account::read(|a| a.client_state.clone())));
     // member 6 (+0x4C0, 0x80800FE6): the account's inventory list (inventory.rs): the vault's
     // items, each in the vault section the vault vendor transfers its bucket to, and the
     // account-wide currencies (Glimmer, Silver, Legendary Marks), also those a character carries
@@ -1669,6 +1694,26 @@ fn vendor_transfer(vendor: i64, category: i64, instance: i64, index: i64, quanti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The console's setup screens do not come up: not on a new account, an imported one, or one that was asked before.
+    #[test]
+    fn the_first_start_setup_is_done() {
+        let asked = {
+            let Value::Struct(mut s) = account_client_state(None) else { panic!() };
+            let Some(Value::Struct(p)) = &mut s[1] else { panic!() };
+            let Some(Value::Struct(own)) = &mut p[1] else { panic!() };
+            (own[0], own[12]) = (Some(Value::Bool(false)), Some(Value::Int(5)));
+            let mut w = BitWriter::default();
+            encode(&mut w, TYPE_ACCOUNT_CLIENT_STATE, &Value::Struct(s));
+            hex(&w.finish())
+        };
+        for (stored, brightness) in [(None, 8), (Some(seen_everything_state()), 8), (Some(asked), 5)] {
+            let mut w = BitWriter::default();
+            encode(&mut w, TYPE_ACCOUNT_CLIENT_STATE, &account_client_state(stored));
+            let sent = show(&decode(&mut BitReader::new(&w.finish()), TYPE_ACCOUNT_CLIENT_STATE));
+            assert!(sent.contains(&format!("{{true, 0, 0, 2, 0, 1, 0, 3, 0, 0, 0, 0, {brightness}, 6,")), "{}", &sent[sent.len() - 300..]);
+        }
+    }
 
     #[test]
     fn create_character_roundtrip() {

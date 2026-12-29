@@ -6,6 +6,8 @@
 # and that is the only way on. Seen in the game: it kills above the bridge-complete trigger, which lies in
 # the pit, so it has to be off before the jump. That it goes off when the bridge stands, and so only keeps
 # the party from going down too soon, is inferred from that and from the two names.
+#
+# Theirs creates the bridge's pieces and leaves their devices alone: light, and no floor.
 moon_raid_1_objective raid1_hellmouth_descent_obj
 object invis_device_controller_sigil
 moon_raid_1_hellmouth_bridge hellmouth_bridge
@@ -29,7 +31,12 @@ script main():
     pt_raid1_hellmouth_descent.reset()
     sleep_until(pt_raid1_hellmouth_descent.is_triggered())
     invis_device_controller_sigil.create()
-    hellmouth_bridge.build()
+    # a piece at a time, in the order of their letters
+    for segment in [hellmouth_bridge.o_bridge_segment_a, hellmouth_bridge.o_bridge_segment_b, hellmouth_bridge.o_bridge_segment_c, hellmouth_bridge.o_bridge_segment_d, hellmouth_bridge.o_bridge_segment_e, hellmouth_bridge.o_bridge_segment_f, hellmouth_bridge.o_bridge_segment_g, hellmouth_bridge.o_bridge_end]:
+        segment.create()
+        # until its device is at 1 a piece is light without a floor (seen here too: one falls through it)
+        segment.set_device_position(1)
+        sleep(1)
     t_kill_volume.deactivate()
     pt_bridge_complete.reset()
     sleep_until(pt_bridge_complete.is_triggered() or raid1_abyss_maze.entered())
