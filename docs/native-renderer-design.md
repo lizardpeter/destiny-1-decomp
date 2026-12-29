@@ -363,6 +363,11 @@ and thread-count dependence found these (lavapipe forgives all of them):
   them (`begin_pass`); the others are `vkCmdClearAttachments`.
 - **Images** are never of a mutable format (each view has the image's own), and `VK_KHR_unified_image_layouts`
   is asked for where offered: both let a driver keep a target compressed in the one layout, GENERAL.
+- Where it is not offered (Intel's Windows driver 101.9261), a render target is in the layout of its use: attached, copied, or at rest,
+  where shaders may read it (`Image::rest`, `RenderSync::order`). Every command buffer finds and leaves all at rest, so lists are still
+  recorded apart. A colour target its pass only samples is left out of the pass (`VK_EXT_dynamic_rendering_unused_attachments`; without
+  that extension only depth targets change layout). Textures and the window's images stay in GENERAL. `D1_NG_GENERAL_LAYOUT=1` keeps
+  everything there, `0` does not, whatever the driver offers: for comparing the two. No gain has been measured yet.
 - **End-of-pipe labels.** EOP label writes (32/64-bit and GPU-clock) and the EOP interrupt used
   to happen at submission, before readbacks and occlusion counts reached memory. They now run
   on a completion thread (`ng::after_gpu`) once the timeline semaphore passes the submission.

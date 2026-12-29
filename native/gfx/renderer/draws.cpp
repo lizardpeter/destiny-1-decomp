@@ -405,7 +405,17 @@ inline void Renderer::recording_draw(ListRecording& L, Bound& d, const DrawCall&
             for (uint32_t m = d.active_tex_mask[s] & ~d.native_tex_ready[s]; m; m &= m - 1) {
                 const uint32_t slot = __builtin_ctz(m);
                 Image* const x = reinterpret_cast<Image*>(d.tex_target[s][slot] & ~uintptr_t(2));
-                if (!x || (x != L.depth && std::find(L.colors, L.colors + 5, x) == L.colors + 5) || x->is3d || x->layers > 1) continue;
+                if (!x) continue;
+                if (x != L.depth && std::find(L.colors, L.colors + 5, x) == L.colors + 5) {
+                    // One an earlier pass rendered. The engine says when that may be read, but not always (the glow, which
+                    // the final picture reads next: B0392).
+                    if (R.sync.flush(x) == nb::RenderSync::Ask::now) {
+                        const nb::Image* const rendered = x;
+                        end_pass(), R.sync.make_readable(R.cmd, &rendered, 1), ++read_unflushed;
+                    }
+                    continue;
+                }
+                if (x->is3d || x->layers > 1) continue;
                 reads[n++] = {uint8_t(s), uint8_t(slot), uint8_t(d.tex_target[s][slot] & 2 ? 2 : 1), false, x, {}};
             }
         L.reads_none = n == 0;

@@ -71,7 +71,7 @@ bool Bindless::init(const vk::Context& ctx, const VkImageView* placeholders, VkS
     return true;
 }
 
-uint16_t Bindless::add_view(VkImageView v, uint8_t dim, uint8_t kind) {
+uint16_t Bindless::add_view(VkImageView v, uint8_t dim, uint8_t kind, VkImageLayout layout) {
     if (!v || !set_) return 0;
     std::lock_guard lk(m_);
     const uint32_t binding = uint32_t(dim) * 3 + uint32_t(kind);
@@ -80,7 +80,7 @@ uint16_t Bindless::add_view(VkImageView v, uint8_t dim, uint8_t kind) {
         if (++view_exhausted <= 8) log("native renderer: sampled descriptor binding %u exhausted (%u live)", binding, view_slots_.live(binding));
         return 0;
     }
-    VkDescriptorImageInfo ii{VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo ii{VK_NULL_HANDLE, v, layout};
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set_, binding, id, 1,
                            VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii, nullptr, nullptr};
     vkUpdateDescriptorSets(ctx_->device, 1, &w, 0, nullptr);

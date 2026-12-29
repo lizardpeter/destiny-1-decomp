@@ -1,7 +1,8 @@
 // The native backend's images: Vulkan images in device memory (gpu_memory.h), created straight into
-// the GENERAL layout every image lives in, and destroyed with their views. The renderer's images extend
+// their layout at rest, and destroyed with their views. The renderer's images extend
 // nb::Image with what they keep about one.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <unordered_map>
@@ -28,6 +29,17 @@ struct Image {
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t w = 1, h = 1, d = 1, layers = 1, levels = 1;
     bool depth = false, stencil = false, cube = false, is3d = false;
+    // The layout its sampled views name, and what every command buffer finds and leaves it in (render_sync.h moves it
+    // away and back). GENERAL: it is in no other, ever (textures, the window's images, and every image where the
+    // driver promises that GENERAL costs nothing).
+    VkImageLayout rest = VK_IMAGE_LAYOUT_GENERAL;
+    std::atomic<bool> local_read{false};  // a draw has read it as an input attachment while it rendered to it
+    VkImageLayout as(VkImageLayout wanted) const { return rest == VK_IMAGE_LAYOUT_GENERAL ? rest : wanted; }
+    // While a pass writes it.
+    VkImageLayout rendered() const {
+        return as(depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                  : local_read.load(std::memory_order_relaxed) ? VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    }
     VkImageView attachment = VK_NULL_HANDLE;
     VkImageAspectFlags att_aspect = 0;  // attachment view made when first rendered to (0: none)
     std::unordered_map<uint64_t, VkImageView> slice_attachments;
@@ -38,6 +50,7 @@ struct ImageDesc {
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t w = 1, h = 1, d = 1, layers = 1, levels = 1;
     bool cube = false, is3d = false, depth = false, stencil = false;
+    VkImageLayout rest = VK_IMAGE_LAYOUT_GENERAL;
 };
 
 // Time spent in the driver (ns), for the renderer's statistics.
@@ -47,7 +60,7 @@ class Images {
 public:
     void init(const vk::Context& ctx, GpuMemory& memory, Bindless& bindless) { ctx_ = &ctx, memory_ = &memory, bindless_ = &bindless; }
     VkFormatProperties format_props(VkFormat f);
-    // Makes img (an empty one) the image desc describes; the layout change to GENERAL is recorded into
+    // Makes img (an empty one) the image desc describes; the change to its layout at rest is recorded into
     // cmd. False when the driver or the memory refused it (img left empty). Under the caller's lock.
     bool create(Image& img, const ImageDesc& desc, VkCommandBuffer cmd, ImageTimes& times);
     // Destroys its views (sampled: their slots back), image and memory.

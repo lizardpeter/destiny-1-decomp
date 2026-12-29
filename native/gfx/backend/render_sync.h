@@ -1,5 +1,6 @@
 // When the GPU must wait: the order of one command buffer's passes, copies and engine waits, as Vulkan barriers.
-// (Images stay in the GENERAL layout: a barrier only orders and makes visible. Texture uploads order themselves.)
+// (Texture uploads order themselves.) With them go the images' layouts: a target is in the one for what is done to it
+// next, and in its own (Image::rest) whenever shaders may read it, so at both ends of every command buffer.
 //
 // - The engine says when what it rendered may be read: its wait for the GPU (gpu_flush_wait, 007e03a0) for
 //   everything so far, its flushes of named targets (flush_render_targets, 007df6e0; resolve_depth, 007e08a0).
@@ -30,9 +31,13 @@ public:
     void begin_pass(const Image* const* attachments, uint32_t read_only);
     // It ended: records what the engine asked for meanwhile. True if there was anything.
     bool end_pass(VkCommandBuffer cmd);
-    // These images are attached, or copied from or to, next: what ended passes wrote to them comes first. The
-    // number that had to be ordered.
-    uint32_t order(VkCommandBuffer cmd, const Image* const* images, uint32_t count);
+    // What is done to an image next, attached or copied from or to: the layout it needs. discard: what it holds is not kept.
+    struct Use { const Image* image; VkImageLayout layout; bool discard = false; };
+    // What ended passes wrote to them, and what reads another layout, comes first. The number of images waited for.
+    uint32_t order(VkCommandBuffer cmd, const Use* uses, uint32_t count);
+    VkImageLayout layout(const Image* x) const;  // it is in here
+    void uploaded(const Image* x);               // the caller's own barrier brought it back to rest
+    void finish(VkCommandBuffer cmd);            // the command buffer ends: every image to its layout at rest
 
     // Work recorded: draws into the open pass, or (outside) any other.
     void drew() { idle_ = false; }
@@ -47,7 +52,8 @@ public:
 private:
     using List = std::vector<const Image*>;
     bool attached(const Image* x) const;
-    void record(VkCommandBuffer cmd, const Image* const* images, uint32_t count, bool to_shaders);
+    struct Held { const Image* image; VkImageLayout layout; };
+    void move(const Image* x, VkImageLayout to);
 
     const Image* attachments_[kAttachments] = {};  // of the open pass
     bool in_pass_ = false;
@@ -57,6 +63,8 @@ private:
     List rendered_;           // since the last barrier(), not yet readable by shaders
     List due_;                // flushed by the engine while attached: readable at the open pass's end
     List unordered_;          // attachments of ended passes, ordered before nothing yet
+    std::vector<Held> held_;  // images not in their layout at rest
+    std::vector<VkImageMemoryBarrier2> barriers_;  // (its memory kept)
 };
 
 }  // namespace d1::nb

@@ -93,7 +93,7 @@ VkDescriptorSet Renderer::input_attachment_set(const ListRecording& L) {
     uint32_t nw = 0;
     for (uint32_t j = 0; j < gcn::kMaxLocalReadAttachments; ++j) {
         if (!L.colors[j]) continue;
-        ii[nw] = {VK_NULL_HANDLE, images.attachment_view(*L.colors[j], L.slice(j)), VK_IMAGE_LAYOUT_GENERAL};
+        ii[nw] = {VK_NULL_HANDLE, images.attachment_view(*L.colors[j], L.slice(j)), rc().sync.layout(L.colors[j])};
         w[nw] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, j, 0, 1, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, &ii[nw], nullptr, nullptr};
         ++nw;
     }
@@ -147,6 +147,9 @@ void Renderer::read_attachments(ListRecording& L, const Bound& d, AttachmentRead
         } else if (local_read(L, d, reads, n, img)) {
             // Every sample of it is of the pixel being drawn: read as an input attachment (a Vulkan 1.4 local
             // read), no copy and no break in the pass.
+            // Targets read so are rendered in the layout for it from now on (Image::rendered).
+            img->local_read.store(true, std::memory_order_relaxed);
+            split |= R.in_pass && R.sync.layout(img) != img->rendered();
             const uint32_t j = uint32_t(std::find(L.colors, L.colors + 8, img) - L.colors);
             for (uint32_t i = k; i < n; ++i)
                 if (reads[i].img == img) reads[i].local = true, reads[i].view = {0, 0, uint8_t(j), 3, false};
@@ -211,14 +214,13 @@ void Renderer::snapshot_attachments(ListRecording& L, const Bound& d, Attachment
         if (was_open) R.ro_next = std::move(ro), R.ro_depth_next = std::move(ro_depth);
         R.snaps = std::move(kept);
         flush_uploads();
-        order(copy.data(), copy.size());
         for (Image* img : copy) {
             auto& sn = snap_img[img];
             if (!sn || sn->w != img->w || sn->h != img->h || sn->format != img->format) {
                 if (sn) bury(std::move(sn));
                 {
                     const UpSlot up = to_upload_slot();  // (shared by every list's snapshots of this target)
-                    sn = make_image(img->format, img->w, img->h, 1, 1, 1, false, false, img->depth, img->stencil);
+                    sn = make_image(img->format, img->w, img->h, 1, 1, 1, false, false, img->depth, img->stencil, true);
                 }
                 if (!sn) { ++snap_failed; continue; }
                 sn->base = img->base, sn->swap = img->swap;
@@ -231,7 +233,8 @@ void Renderer::snapshot_attachments(ListRecording& L, const Bound& d, Attachment
                 c.extent = {img->w, img->h, 1};
                 c.srcSubresource = c.dstSubresource = {VkImageAspectFlags(aspect), 0, 0, 1};
             }
-            vkCmdCopyImage(R.cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, sn->image, VK_IMAGE_LAYOUT_GENERAL, nr, regions);
+            to_copy(img, sn.get());
+            vkCmdCopyImage(R.cmd, img->image, R.sync.layout(img), sn->image, R.sync.layout(sn.get()), nr, regions);
             R.snaps.push_back({img, sn.get()});
             wrote_target(img);
             R.fresh.push_back({img, sn.get(), 3});

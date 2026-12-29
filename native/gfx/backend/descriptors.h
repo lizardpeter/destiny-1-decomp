@@ -19,7 +19,7 @@ public:
     VkDescriptorSet set() const { return set_; }
     VkImageView placeholder(uint32_t binding) const { return placeholders_[binding]; }
     // A slot for a view (0: none left), and back (after the last submission that used it).
-    uint16_t add_view(VkImageView v, uint8_t dim, uint8_t kind);
+    uint16_t add_view(VkImageView v, uint8_t dim, uint8_t kind, VkImageLayout layout);
     void remove_view(uint16_t id, uint8_t dim, uint8_t kind);
     // A slot for a sampler, kept for the run (0: none left).
     uint16_t add_sampler(VkSampler s);

@@ -112,7 +112,7 @@ void Renderer::present(uint64_t addr) {
     else if (const auto ahead = sc.frames.next()) f = *ahead;
     else if (!acquire(1'000'000'000, f)) return submit();
     end_pass();
-    order(&src, 1);  // (what rendered it, before it is shown or read)
+    to_copy(src, nullptr);  // (what rendered it, before it is shown or read)
     const DisplayOutput::Target window{sc.images[f.image], sc.format.format, sc.extent};
     if (drawn) ++sc.drawn_frames, sc.output.finish(ctx, rc().cmd, window, uint32_t(sc.acquired.size()));
     else {
@@ -201,7 +201,8 @@ bool Renderer::save_image(Image* img, const char* path) {
     VkBufferImageCopy r{};
     r.imageSubresource = {img->depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT), 0, 0, 1};
     r.imageExtent = {w, h, 1};
-    vkCmdCopyImageToBuffer(rc().cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, rb.buf, 1, &r);
+    to_copy(img, nullptr);
+    vkCmdCopyImageToBuffer(rc().cmd, img->image, rc().sync.layout(img), rb.buf, 1, &r);
     submit_and_wait();
     auto half = [](uint16_t hv) {
         const uint32_t e = hv >> 10 & 0x1F, m = hv & 0x3FF;

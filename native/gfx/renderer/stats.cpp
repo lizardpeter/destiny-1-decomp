@@ -115,10 +115,11 @@ void print_stats() {
             (unsigned long long)g->syncs.exchange(0), (unsigned long long)g->syncs_at_pass_end.exchange(0),
             (unsigned long long)g->syncs_coalesced.exchange(0));
         log("native renderer: engine target flushes %llu: targets %llu readable at their pass's end, %llu given a barrier "
-            "(%llu ending a pass), %llu already readable, %llu with no image",
+            "(%llu ending a pass), %llu already readable, %llu with no image; %llu not flushed by the engine before a draw read them",
             (unsigned long long)g->target_flushes.exchange(0), (unsigned long long)g->flush_at_pass_end.exchange(0),
             (unsigned long long)g->flush_now.exchange(0), (unsigned long long)g->flush_split_pass.exchange(0),
-            (unsigned long long)g->flush_clean.exchange(0), (unsigned long long)g->flush_no_image.exchange(0));
+            (unsigned long long)g->flush_clean.exchange(0), (unsigned long long)g->flush_no_image.exchange(0),
+            (unsigned long long)g->read_unflushed.exchange(0));
         log("native renderer: passes ended %llu, attachments ordered before a later pass or copy %llu (other passes overlap)",
             (unsigned long long)g->pass_ends.exchange(0), (unsigned long long)g->attach_orders.exchange(0));
         log("native renderer: feedback snapshot allocation failures %llu", (unsigned long long)g->snap_failed);

@@ -95,6 +95,7 @@ struct Context {
     bool special_floats = false;         // shaders may ask for exact infinities, NaN and signed zeros (shaderSignedZeroInfNanPreserveFloat32)
     bool depth_bounds = false;           // the depth bounds test
     bool unified_layouts = false;        // VK_KHR_unified_image_layouts
+    bool unused_attachments = false;     // VK_EXT_dynamic_rendering_unused_attachments
     bool occlusion_precise = false;      // exact sample counts from occlusion queries
     char name[256] = {};
 };

@@ -29,9 +29,22 @@ template <class Barrier> void after_attachments(Barrier& b, bool to_shaders) {
     b.dstAccessMask = kAttachmentReads | kAttachmentWrites | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT |
                       (to_shaders ? kShaderReads : 0);
 }
-void record_memory(VkCommandBuffer cmd, const VkMemoryBarrier2& b) {
+VkImageMemoryBarrier2 of_image(const Image& x, const VkMemoryBarrier2& when, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = when.srcStageMask, b.srcAccessMask = when.srcAccessMask;
+    b.dstStageMask = when.dstStageMask, b.dstAccessMask = when.dstAccessMask;
+    b.oldLayout = from, b.newLayout = to;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = x.image;
+    b.subresourceRange = {VkImageAspectFlags(!x.depth ? VK_IMAGE_ASPECT_COLOR_BIT
+                                             : x.stencil ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT),
+                          0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    return b;
+}
+void record(VkCommandBuffer cmd, const VkMemoryBarrier2* all, const std::vector<VkImageMemoryBarrier2>& images) {
     VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.memoryBarrierCount = 1, di.pMemoryBarriers = &b;
+    di.memoryBarrierCount = all ? 1 : 0, di.pMemoryBarriers = all;
+    di.imageMemoryBarrierCount = uint32_t(images.size()), di.pImageMemoryBarriers = images.data();
     vkCmdPipelineBarrier2(cmd, &di);
 }
 }  // namespace
@@ -40,36 +53,33 @@ bool RenderSync::attached(const Image* x) const {
     return in_pass_ && std::find(attachments_, attachments_ + kAttachments, x) != attachments_ + kAttachments;
 }
 
-void RenderSync::record(VkCommandBuffer cmd, const Image* const* images, uint32_t count, bool to_shaders) {
-    VkImageMemoryBarrier2 b[16];
-    for (uint32_t at = 0; at < count;) {
-        const uint32_t n = std::min(count - at, 16u);
-        for (uint32_t i = 0; i < n; ++i) {
-            const Image& x = *images[at + i];
-            b[i] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-            after_attachments(b[i], to_shaders);
-            b[i].oldLayout = b[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-            b[i].srcQueueFamilyIndex = b[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b[i].image = x.image;
-            b[i].subresourceRange = {VkImageAspectFlags(!x.depth ? VK_IMAGE_ASPECT_COLOR_BIT
-                                                        : x.stencil ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT),
-                                     0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-        }
-        VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        di.imageMemoryBarrierCount = n, di.pImageMemoryBarriers = b;
-        vkCmdPipelineBarrier2(cmd, &di);
-        at += n;
-    }
+VkImageLayout RenderSync::layout(const Image* x) const {
+    for (const Held& h : held_)
+        if (h.image == x) return h.layout;
+    return x->rest;
 }
+
+void RenderSync::move(const Image* x, VkImageLayout to) {
+    std::erase_if(held_, [&](const Held& h) { return h.image == x; });
+    if (to != x->rest) held_.push_back({x, to});
+}
+
+void RenderSync::uploaded(const Image* x) { move(x, x->rest); }
 
 void RenderSync::barrier(VkCommandBuffer cmd) {
     VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
     b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-    record_memory(cmd, b);
+    barriers_.clear();
+    for (const Held& h : held_) barriers_.push_back(of_image(*h.image, b, h.layout, h.image->rest));
+    record(cmd, &b, barriers_);
     idle_ = true, in_pass_ = outside_ = all_due_ = false;
-    rendered_.clear(), due_.clear(), unordered_.clear();
+    rendered_.clear(), due_.clear(), unordered_.clear(), held_.clear();
+}
+
+void RenderSync::finish(VkCommandBuffer cmd) {
+    if (!held_.empty()) barrier(cmd);
 }
 
 void RenderSync::begin_pass(const Image* const* attachments, uint32_t read_only) {
@@ -87,9 +97,11 @@ bool RenderSync::end_pass(VkCommandBuffer cmd) {
     if (all_due_) {  // (only this command buffer's attachment writes are owed: wait_all)
         VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         after_attachments(b, true);
-        record_memory(cmd, b);
+        barriers_.clear();
+        for (const Held& h : held_) barriers_.push_back(of_image(*h.image, b, h.layout, h.image->rest));
+        record(cmd, &b, barriers_);
         all_due_ = false;
-        rendered_.clear(), due_.clear(), unordered_.clear();
+        rendered_.clear(), due_.clear(), unordered_.clear(), held_.clear();
         return true;
     }
     if (due_.empty()) return false;
@@ -98,17 +110,27 @@ bool RenderSync::end_pass(VkCommandBuffer cmd) {
     return true;
 }
 
-uint32_t RenderSync::order(VkCommandBuffer cmd, const Image* const* images, uint32_t count) {
-    if (unordered_.empty()) return 0;
-    const Image* now[kAttachments];
-    uint32_t n = 0, total = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (!images[i] || !take(unordered_, images[i])) continue;
-        now[n++] = images[i], ++total;
-        if (n == kAttachments) record(cmd, now, n, false), n = 0;
+uint32_t RenderSync::order(VkCommandBuffer cmd, const Use* uses, uint32_t count) {
+    barriers_.clear();
+    for (const Use* u = uses; u != uses + count; ++u) {
+        if (!u->image) continue;
+        const Image& x = *u->image;
+        const VkImageLayout from = layout(&x);
+        if (!take(unordered_, &x) && from == u->layout) continue;
+        // (read where it lies, by a pass that attaches it: as readable as a flush leaves it)
+        const bool to_shaders = from != u->layout && (u->layout == x.rest || u->layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL);
+        VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        after_attachments(b, to_shaders);
+        if (from != u->layout) {  // the change writes the image: after the reads of it, and copies
+            b.srcStageMask |= kShaderStages | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, b.srcAccessMask |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            if (u->layout == VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ) b.dstAccessMask |= VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT, b.dstStageMask |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            if (u->layout == x.rest) take(rendered_, &x);
+            move(&x, u->layout);
+        }
+        barriers_.push_back(of_image(x, b, u->discard ? VK_IMAGE_LAYOUT_UNDEFINED : from, u->layout));
     }
-    if (n) record(cmd, now, n, false);
-    return total;
+    if (!barriers_.empty()) record(cmd, nullptr, barriers_);
+    return uint32_t(barriers_.size());
 }
 
 // - Nothing recorded since the last barrier: the engine often waits again on what it has just waited for.
@@ -131,8 +153,15 @@ RenderSync::Ask RenderSync::flush(const Image* x) {
 }
 
 void RenderSync::make_readable(VkCommandBuffer cmd, const Image* const* targets, uint32_t count) {
-    record(cmd, targets, count, true);
-    for (uint32_t i = 0; i < count; ++i) take(rendered_, targets[i]), take(unordered_, targets[i]);
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    after_attachments(b, true);
+    barriers_.clear();
+    for (uint32_t i = 0; i < count; ++i) {
+        const Image* const x = targets[i];
+        barriers_.push_back(of_image(*x, b, layout(x), x->rest));
+        take(rendered_, x), take(unordered_, x), move(x, x->rest);
+    }
+    if (count) record(cmd, nullptr, barriers_);
 }
 
 }  // namespace d1::nb

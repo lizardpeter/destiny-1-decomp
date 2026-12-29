@@ -3,7 +3,7 @@
 // Frame: the engine records its command lists on its own threads; each call is recorded as Vulkan commands at
 // once, into the list's command buffer (lists.cpp, draws.cpp, passes.cpp). The queue thread submits them in the
 // engine's order (submission.cpp), at most `frames_in_flight` frames ahead of the GPU, and the frame is shown
-// (present.cpp). What must wait for what is backend/render_sync.h's to say; images stay in the GENERAL layout.
+// (present.cpp). What must wait for what is backend/render_sync.h's to say; and which layout an image is in.
 //
 // Data: textures, buffers, shaders and render targets are native objects the engine's resource calls make and end
 // (textures.cpp, buffers.cpp, shaders.cpp, targets.cpp). Constants are read where the engine writes them (device.cpp).
@@ -304,7 +304,9 @@ struct Renderer {
     Buffer make_native_buffer(uint64_t size, VkBufferUsageFlags usage, VkMemoryPropertyFlags required,
                               VkMemoryPropertyFlags preferred, bool mapped);
     std::unique_ptr<Image> make_image(VkFormat f, uint32_t w, uint32_t h, uint32_t d, uint32_t layers, uint32_t levels,
-                                      bool cube, bool is3d, bool depth, bool stencil);
+                                      bool cube, bool is3d, bool depth, bool stencil, bool target = false);
+    void to_copy(Image* src, Image* dst);  // copied from and to next, outside a pass (either may be null)
+    bool target_layouts = false, color_layouts = false;  // depth and colour targets change layout with their use
     void destroy_image(Image* img);
     ViewHandle view(Image* img, VkImageViewType type, VkComponentMapping comp, uint32_t base_level, bool depth_aspect, bool stencil_aspect = false);
     uint64_t ring_alloc(uint64_t size, uint64_t align = 256);
@@ -625,7 +627,7 @@ struct Renderer {
     void publish_view(uint32_t id, uint32_t fill);
     static Image* image_of_ref(uint32_t ref) { return reinterpret_cast<Image*>(nb::image_of(ref) & ~uintptr_t(3)); }
     uint64_t binds_by_record = 0, binds_unrecorded = 0;
-    Image* make_color_target(uint32_t slice_max, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap);
+    Image* make_color_target(uint32_t slice_max, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap, bool display = false);
     Image* make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32_t h, bool stencil);
     uint32_t display_record(uint32_t index, uint32_t w, uint32_t h);  // (under m)
     std::atomic<uint64_t> lr_draws{0}, lr_attachment_draws{0}, lr_clears_at_call{0}, lr_passes_at_draw{0};  // (draws; those that sample an attachment of their pass)
@@ -824,11 +826,11 @@ struct Renderer {
     bool begin_pass(const ListRecording& L, const PassClear* clear);
     uint64_t par_draws = 0;
     void end_pass();
-    void order(Image* const* imgs, size_t n);
     void flush_targets(const uint32_t* refs, uint8_t mask);
     std::atomic<uint64_t> syncs{0}, syncs_at_pass_end{0}, syncs_coalesced{0};
     // engine target flushes: calls, and per named target: no native image, already readable, readable at the
     // open pass's end, given a barrier now (and how many of those ended the open pass)
+    std::atomic<uint64_t> read_unflushed{0};  // targets a draw read that the engine had not flushed
     std::atomic<uint64_t> target_flushes{0}, flush_no_image{0}, flush_clean{0}, flush_at_pass_end{0}, flush_now{0},
         flush_split_pass{0};  // (statistics: the engine's sync points recorded as barriers)
     std::atomic<uint64_t> pass_ends{0}, attach_orders{0};  // (statistics: passes ended, attachments ordered after one)

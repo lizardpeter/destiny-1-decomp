@@ -114,7 +114,8 @@ void Renderer::recording_read_back(ListRecording& L, uint32_t ref, uint64_t memo
     VkBufferImageCopy r{};
     r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     r.imageExtent = {img->w, img->h, 1};
-    vkCmdCopyImageToBuffer(rc().cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, b.buf, 1, &r);
+    to_copy(img, nullptr);
+    vkCmdCopyImageToBuffer(rc().cmd, img->image, rc().sync.layout(img), b.buf, 1, &r);
     barrier();
     Sub& sb = subs[rc().cur];
     sb.staging.push_back(b);
@@ -173,6 +174,7 @@ bool Renderer::recording_end(ListRecording& L, uint32_t& handle) {
     }
     R.q_on = false;
     flush_uploads();
+    R.sync.finish(R.cmd);
     if (subs[R.cur].timepool)
         vkCmdWriteTimestamp2(R.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, subs[R.cur].timepool, 1);
     vkEndCommandBuffer(R.cmd);

@@ -68,10 +68,10 @@ void Renderer::barrier() {
 // broader pass/submission barriers until the remaining shader and readback
 // hazards have been reconstructed.
 void Renderer::before_upload(Image* img) {
-    order(&img, 1);  // (an image a pass of this command buffer rendered: that first)
     auto& pending = rc().pending_uploads;
     if (std::find(pending.begin(), pending.end(), img) != pending.end())
         flush_uploads(); // same image written again: order the two transfers
+    to_copy(nullptr, img);  // (an image a pass of this command buffer rendered: that first)
     pending.push_back(img);
 }
 
@@ -86,7 +86,8 @@ void Renderer::flush_uploads() {
         b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.oldLayout = rc().sync.layout(img), b.newLayout = img->rest;
+        rc().sync.uploaded(img);
         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.image = img->image;
         const VkImageAspectFlags aspects = img->depth ?

@@ -26,7 +26,7 @@ uint32_t Renderer::display_record(uint32_t index, uint32_t w, uint32_t h) {
     if (!img) img = reinterpret_cast<Image*>(nb::display_image(index));
     if (const uint64_t base = nb::display_base(index); !img && base) {  // (on the upload list: the present thread records nothing)
         Recorder* const prev = upload_list();
-        if (up_rec.cur != UINT32_MAX) img = make_color_target(0, base, fmt::vk_format(10, 0), w, h, 1), flush_uploads();
+        if (up_rec.cur != UINT32_MAX) img = make_color_target(0, base, fmt::vk_format(10, 0), w, h, 1, true), flush_uploads();
         tr = prev, nb::set_display_image(index, reinterpret_cast<uintptr_t>(img));
     }
     if (!img) return nb::kNoFill;
@@ -38,7 +38,7 @@ uint32_t Renderer::display_record(uint32_t index, uint32_t w, uint32_t h) {
 
 // A colour target's image, made at the engine's record fill (or a display buffer's first binding):
 // one image per surface (address, format, size), layered when the record renders slices.
-Image* Renderer::make_color_target(uint32_t slice_max, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap) {
+Image* Renderer::make_color_target(uint32_t slice_max, uint64_t base, VkFormat f, uint32_t w, uint32_t h, uint32_t swap, bool display) {
     // A binding of slice 0 alone (SLICE_MAX 0) of a surface that is layered is that slice of the
     // layered image: the memory is the same, and the engine's record makes it layered up front.
     const bool layered = slice_max > 0 || targets.count(mix(mix(mix(mix(base, f), w), h), true)) != 0;
@@ -48,13 +48,13 @@ Image* Renderer::make_color_target(uint32_t slice_max, uint64_t base, VkFormat f
     if (!img || (layered && img->d <= slice_max)) {
         const uint32_t depth = layered ? std::max(slice_max + 1, std::min(w, 64u)) : 1;
         const UpSlot up = to_upload_slot();
-        auto n = make_image(f, w, h, depth, 1, 1, false, layered, false, false);
+        auto n = make_image(f, w, h, depth, 1, 1, false, layered, false, false, !display);
         if (!n) return nullptr;
         {  // new images hold undefined data (garbage on most GPUs): start from zero
             VkClearColorValue zero{};
             VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             before_upload(n.get());
-            vkCmdClearColorImage(rc().cmd, n->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &r);
+            vkCmdClearColorImage(rc().cmd, n->image, rc().sync.layout(n.get()), &zero, 1, &r);
         }
         n->base = base, n->swap = swap;
         img = n.get();
@@ -88,13 +88,13 @@ Image* Renderer::make_depth_target(uint64_t base, VkFormat f, uint32_t w, uint32
     if (it != targets.end()) img = it->second.get();
     else {
         const UpSlot up = to_upload_slot();
-        auto n = make_image(f, w, h, 1, 1, 1, false, false, true, sfmt);
+        auto n = make_image(f, w, h, 1, 1, 1, false, false, true, sfmt, true);
         if (!n) return nullptr;
         {
             VkClearDepthStencilValue z{0.0f, 0};
             VkImageSubresourceRange r{VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT | (sfmt ? VK_IMAGE_ASPECT_STENCIL_BIT : 0)), 0, 1, 0, 1};
             before_upload(n.get());
-            vkCmdClearDepthStencilImage(rc().cmd, n->image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &r);
+            vkCmdClearDepthStencilImage(rc().cmd, n->image, rc().sync.layout(n.get()), &z, 1, &r);
         }
         n->base = base;
         img = n.get();
@@ -168,7 +168,7 @@ void Renderer::target_written(uint32_t id, const uint8_t* rows, uint32_t pitch) 
     r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     r.imageExtent = {img->w, img->h, 1};
     before_upload(img);
-    vkCmdCopyBufferToImage(rc().cmd, sb.buf, img->image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    vkCmdCopyBufferToImage(rc().cmd, sb.buf, img->image, rc().sync.layout(img), 1, &r);
     if (own) subs[rc().cur].staging.push_back(sb);
     st.bytes_tex += bytes;
     flush_uploads();
@@ -217,6 +217,7 @@ void Renderer::copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* r
     if (!w || !h) return;
     if (rc().in_pass) end_pass();
     barrier();
+    to_copy(src, dst);
     const VkFormatFeatureFlags fs = format_props(src->format).optimalTilingFeatures, fd = format_props(dst->format).optimalTilingFeatures;
     if (!src->depth && (fs & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (fd & VK_FORMAT_FEATURE_BLIT_DST_BIT) &&
         is_int_format(src->format) == is_int_format(dst->format)) {
@@ -224,12 +225,12 @@ void Renderer::copy_target(uint32_t src_ref, uint32_t dst_ref, const uint32_t* r
         b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         b.srcOffsets[0] = {int32_t(sx), int32_t(sy), 0}, b.srcOffsets[1] = {int32_t(sx + w), int32_t(sy + h), 1};
         b.dstOffsets[0] = {int32_t(dx), int32_t(dy), 0}, b.dstOffsets[1] = {int32_t(dx + w), int32_t(dy + h), 1};
-        vkCmdBlitImage(rc().cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+        vkCmdBlitImage(rc().cmd, src->image, rc().sync.layout(src), dst->image, rc().sync.layout(dst), 1, &b, VK_FILTER_NEAREST);
     } else if (src->format == dst->format) {
         VkImageCopy c{};
         c.srcSubresource = c.dstSubresource = {aspect, 0, 0, 1};
         c.srcOffset = {int32_t(sx), int32_t(sy), 0}, c.dstOffset = {int32_t(dx), int32_t(dy), 0}, c.extent = {w, h, 1};
-        vkCmdCopyImage(rc().cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        vkCmdCopyImage(rc().cmd, src->image, rc().sync.layout(src), dst->image, rc().sync.layout(dst), 1, &c);
     } else {
         static int told = 0;
         if (told++ < 8) log("native renderer: target copy from format %d to %d not supported by the device", int(src->format), int(dst->format));

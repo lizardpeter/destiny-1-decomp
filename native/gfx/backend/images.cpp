@@ -65,6 +65,7 @@ bool Images::create(Image& img_, const ImageDesc& desc, VkCommandBuffer cmd, Ima
     const bool cube = desc.cube, is3d = desc.is3d, depth = desc.depth, stencil = desc.stencil;
     img->format = f, img->w = w, img->h = h, img->d = d, img->layers = layers, img->levels = levels;
     img->cube = cube, img->is3d = is3d, img->depth = depth, img->stencil = stencil;
+    img->rest = desc.rest;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     // (every view has the image's own format: said to be mutable, a target would lose its compression on most GPUs)
     ici.flags = (cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0) | (is3d ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0);
@@ -127,13 +128,13 @@ bool Images::create(Image& img_, const ImageDesc& desc, VkCommandBuffer cmd, Ima
         destroy(*img);
         return false;
     }
-    // straight to GENERAL, where every image lives
+    // straight to its layout at rest
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.newLayout = desc.rest;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = img->image;
     b.subresourceRange = {depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT | (stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0))
@@ -217,7 +218,7 @@ ViewHandle Images::sampled_view(Image& img_, VkImageViewType type, VkComponentMa
             int(view_result), int(img->format), int(type), base_level);
         return {bindless_->placeholder(uint32_t(dim) * 3 + kind), 0, dim, kind, kind == 0};
     }
-    const uint16_t id = bindless_->add_view(v, dim, kind);
+    const uint16_t id = bindless_->add_view(v, dim, kind, img->rest);
     if (!id) {
         vkDestroyImageView(ctx_->device, v, nullptr);
         return {bindless_->placeholder(uint32_t(dim) * 3 + kind), 0, dim, kind, kind == 0};

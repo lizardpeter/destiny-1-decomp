@@ -64,6 +64,7 @@ void Renderer::begin_record() {
 void Renderer::submit(const VkSemaphoreSubmitInfo* wait, const VkSemaphoreSubmitInfo* signal) {
     if (rc().cur == UINT32_MAX) return;
     flush_uploads();
+    rc().sync.finish(rc().cmd);
     Sub& sb = subs[rc().cur];
     if (sb.timepool) vkCmdWriteTimestamp2(sb.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, sb.timepool, 1);
     vkEndCommandBuffer(sb.cmd);

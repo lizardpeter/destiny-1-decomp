@@ -276,7 +276,7 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     erb.pNext = e14.pNext;
     e14.pNext = &erb;
 
-    // Images stay in the GENERAL layout: a driver with this extension promises it costs nothing (compression, fast clears).
+    // Images stay in the GENERAL layout where a driver promises with this extension that it costs nothing (compression, fast clears).
     VkPhysicalDeviceUnifiedImageLayoutsFeaturesKHR layouts{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFIED_IMAGE_LAYOUTS_FEATURES_KHR};
     if (has_extension(exts, VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME)) {
         VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &layouts};
@@ -286,6 +286,16 @@ bool create_context(Context& ctx, int gpu_index, const char** inst_exts, uint32_
     if (layouts.unifiedImageLayouts) {
         dev_exts.push_back(VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME);
         layouts.pNext = e14.pNext, e14.pNext = &layouts, ctx.unified_layouts = true;
+    }
+    // A pass may go without a target its pipelines were made for (passes.cpp: one its draws sample).
+    VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unused{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT};
+    if (has_extension(exts, VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &unused};
+        vkGetPhysicalDeviceFeatures2(pick, &q);
+    }
+    if (unused.dynamicRenderingUnusedAttachments) {
+        dev_exts.push_back(VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME);
+        unused.pNext = e14.pNext, e14.pNext = &unused, ctx.unused_attachments = true;
     }
 
     // The vendors' low latency modes (backend/low_latency.h).

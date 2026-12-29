@@ -21,14 +21,11 @@ void Renderer::end_pass() {
     rc().sync.end_pass(rc().cmd);
 }
 
-// These images are attached, or copied from or to, next: after what ended passes wrote to them.
-void Renderer::order(Image* const* imgs, size_t count) {
-    const nb::Image* x[64];
-    for (size_t at = 0, n; at < count; at += n) {
-        n = std::min<size_t>(count - at, 64);
-        std::copy(imgs + at, imgs + at + n, x);
-        attach_orders += rc().sync.order(rc().cmd, x, uint32_t(n));
-    }
+// After what ended passes wrote to them.
+void Renderer::to_copy(Image* src, Image* dst) {
+    const nb::RenderSync::Use uses[2] = {{src, src ? src->as(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) : VK_IMAGE_LAYOUT_UNDEFINED},
+                                         {dst, dst ? dst->as(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) : VK_IMAGE_LAYOUT_UNDEFINED}};
+    attach_orders += rc().sync.order(rc().cmd, uses, 2);
 }
 
 // flush_render_targets / resolve_depth: what the named targets' passes rendered becomes readable by
@@ -77,12 +74,6 @@ bool Renderer::begin_pass(const ListRecording& L, const PassClear* clear) {
     Image* const depth = L.depth;
     end_pass();
     flush_uploads();
-    {
-        Image* att[9];
-        std::copy(colors, colors + 8, att);
-        att[8] = depth;
-        order(att, 9);
-    }
     // (attachments this instance's draws only sample: read_attachments)
     rc().pass_ro.clear();
     rc().pass_ro_depth.clear();
@@ -92,14 +83,17 @@ bool Renderer::begin_pass(const ListRecording& L, const PassClear* clear) {
     auto read_only = [&](Image* x) { return std::find(rc().pass_ro.begin(), rc().pass_ro.end(), x) != rc().pass_ro.end(); };
     const bool depth_read_only = depth && (read_only(depth) ||
         std::find(rc().pass_ro_depth.begin(), rc().pass_ro_depth.end(), depth) != rc().pass_ro_depth.end());
+    nb::RenderSync::Use use[9]{};
     VkRenderingAttachmentInfo ca[8]{};
     uint32_t n = 0, w = UINT32_MAX, h = UINT32_MAX;
     for (uint32_t i = 0; i < 8; ++i) {
         ca[i] = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         if (colors[i]) {
             n = i + 1;
-            ca[i].imageView = images.attachment_view(*colors[i], L.slice(i));
-            ca[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            use[i] = {colors[i], read_only(colors[i]) ? colors[i]->rest : colors[i]->rendered()};
+            // (one its draws only sample has another layout for it: the pass goes without, dynamicRenderingUnusedAttachments)
+            if (!read_only(colors[i]) || colors[i]->rest == VK_IMAGE_LAYOUT_GENERAL) ca[i].imageView = images.attachment_view(*colors[i], L.slice(i));
+            ca[i].imageLayout = use[i].layout;
             ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             ca[i].storeOp = read_only(colors[i]) ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
             w = std::min(w, colors[i]->w), h = std::min(h, colors[i]->h);
@@ -110,7 +104,8 @@ bool Renderer::begin_pass(const ListRecording& L, const PassClear* clear) {
     VkRenderingAttachmentInfo sa{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};  // (the same view: its stencil aspect)
     if (depth) {
         da.imageView = images.attachment_view(*depth);
-        da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        use[8] = {depth, read_only(depth) ? depth->rest : depth_read_only ? depth->as(VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL) : depth->rendered()};
+        da.imageLayout = use[8].layout;
         da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         sa = da;
         da.storeOp = depth_read_only ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
@@ -125,12 +120,15 @@ bool Renderer::begin_pass(const ListRecording& L, const PassClear* clear) {
         for (uint32_t i = 0; i < 4; ++i)
             if (clear->mask >> (2 + i) & 1) {
                 ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                use[i].discard = colors[i] && !colors[i]->is3d;  // (one slice of a layered one)
                 std::memcpy(ca[i].clearValue.color.float32, clear->v.color, 16);
             }
         da.clearValue.depthStencil = sa.clearValue.depthStencil = {clear->v.depth, clear->v.stencil};
         if (clear->mask & 0x40) da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         if ((clear->mask & 0x80) && clear->v.stencil_write_mask == 0xFF) sa.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        use[8].discard = depth && da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR && (!depth->stencil || sa.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
     }
+    attach_orders += rc().sync.order(rc().cmd, use, 9);  // (after what ended passes wrote to them)
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea = {{0, 0}, {w, h}};
     ri.layerCount = 1;
