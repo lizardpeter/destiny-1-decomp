@@ -25,11 +25,12 @@ struct WindowChain {
     WindowFrames frames;
     uint64_t drawn_frames = 0, put_frames = 0;  // (statistics: rendered in the window's image, or put there at the end)
     bool exclusive = false;  // this chain has the display to itself
+    bool hdr10 = false;      // its images are HDR10: the frame is encoded for them (display_output.h)
     // The engine's passes can render into its images (every use a render target has, and images enough to hand them out
     // ahead). Not with vsync: there a frame's image is asked for as late as it can be, so that no frame waits in line.
     bool drawable = false;
 
-    // The surface (ctx: made with its window system's extensions) and its format. False: this GPU can't show in it.
+    // The surface (ctx: made with its window system's extensions). False: this GPU can't show in it.
     bool open(const vk::Context& ctx, vk::WindowSystem system, void* display, uint64_t window);
     // Whether the wish, a size or a lost display calls for another chain.
     bool stale(uint32_t w, uint32_t h) const;
@@ -55,6 +56,8 @@ struct WindowChain {
     bool surface_lost = false;
 
 private:
+    // The format for the window: HDR10 if asked for and offered, else what takes the engine's own display format.
+    VkSurfaceFormatKHR choose(const vk::Context& ctx, bool want_hdr10) const;
     static VkSemaphoreSubmitInfo whole(VkSemaphore s) {
         VkSemaphoreSubmitInfo i{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
         return i.semaphore = s, i.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, i;
@@ -62,6 +65,7 @@ private:
     uint32_t want_w_ = 0, want_h_ = 0;
     PresentMode want_mode_ = PresentMode::Immediate;
     uint64_t want_monitor_ = 0, refused_monitor_ = 0;
+    bool want_hdr_ = false, want_hdr10_ = false;
     bool outdated_ = false, made_exclusive_ = false, told_ = false;
     bool had_display_ = false;           // the surface's display was a chain's alone
     uint32_t shown_ = 0, short_lived_ = 0;  // presents of this chain; chains in a row that were out of date at once

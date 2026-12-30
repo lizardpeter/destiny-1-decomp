@@ -26,6 +26,7 @@
 
 #include "host_sync.h"
 #include "net_compat.h"
+#include "last_crash.h"
 #include "os.h"
 
 #include "port.h"
@@ -231,6 +232,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     install_crash_handler();
+    log_last_crashes();
     discord_start();
 
     pthread_attr_t a;

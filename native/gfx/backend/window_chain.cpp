@@ -34,22 +34,30 @@ bool WindowChain::open(const Context& ctx, WindowSystem system, void* display, u
         log("native renderer: %s cannot present to this window", ctx.name);
         return false;
     }
-    // format: 8-bit UNORM (the video-out bytes are already sRGB-encoded; no conversion)
+    return true;
+}
+
+VkSurfaceFormatKHR WindowChain::choose(const Context& ctx, bool want_hdr10) const {
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.gpu, surface, &n, nullptr);
     std::vector<VkSurfaceFormatKHR> formats(n);
     vkGetPhysicalDeviceSurfaceFormatsKHR(ctx.gpu, surface, &n, formats.data());
-    format = formats.empty() ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR} : formats[0];
-    // (the engine's display format first: its passes then draw into the window with the pipelines they have)
-    for (const VkFormat want : {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM})
+    if (want_hdr10)
         for (const auto& f : formats)
-            if (f.format == want && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) format = f;
-    return true;
+            if (f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
+                (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32))
+                return f;
+    // 8-bit UNORM (the video-out bytes are already sRGB-encoded; no conversion), the engine's display format first: its
+    // passes then draw into the window with the pipelines they have
+    for (const VkFormat want : {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM})
+        for (const auto& f : formats)
+            if (f.format == want && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) return f;
+    return formats.empty() ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR} : formats[0];
 }
 
 bool WindowChain::stale(uint32_t w, uint32_t h) const {
     const WindowWish& wish = window_wish();
-    return !chain || outdated_ || std::chrono::steady_clock::now() >= again_ || w != want_w_ || h != want_h_ || wish.mode.load() != want_mode_ || wish.monitor.load() != want_monitor_;
+    return (wish.hdr_white.load() > 0) != want_hdr_ || wish.hdr10.load() != want_hdr10_ || !chain || outdated_ || std::chrono::steady_clock::now() >= again_ || w != want_w_ || h != want_h_ || wish.mode.load() != want_mode_ || wish.monitor.load() != want_monitor_;
 }
 
 bool WindowChain::wants_surface() const {
@@ -59,6 +67,9 @@ bool WindowChain::wants_surface() const {
 VkSwapchainKHR WindowChain::make(const Context& ctx, uint32_t w, uint32_t h) {
     const PresentMode wish = window_wish().mode.load();
     const uint64_t monitor = window_wish().monitor.load();
+    want_hdr_ = window_wish().hdr_white.load() > 0, want_hdr10_ = window_wish().hdr10.load();
+    format = choose(ctx, want_hdr_ && want_hdr10_);
+    hdr10 = format.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT;
     // present mode: the wished one if offered, else the one with the next least latency, else FIFO (always available)
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(ctx.gpu, surface, &n, nullptr);
@@ -78,8 +89,9 @@ VkSwapchainKHR WindowChain::make(const Context& ctx, uint32_t w, uint32_t h) {
     constexpr VkImageUsageFlags kCopied = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     constexpr VkImageUsageFlags kDrawn = kCopied | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
     uint32_t count = std::max(caps.minImageCount, mode == VK_PRESENT_MODE_MAILBOX_KHR ? 3u : 2u);
-    drawable = mode != VK_PRESENT_MODE_FIFO_KHR && (caps.supportedUsageFlags & kDrawn) == kDrawn && (!caps.maxImageCount || caps.maxImageCount >= count + 2);
+    drawable = !hdr10 && mode != VK_PRESENT_MODE_FIFO_KHR && (caps.supportedUsageFlags & kDrawn) == kDrawn && (!caps.maxImageCount || caps.maxImageCount >= count + 2);
     if (drawable) count += 2;
+    else if (mode == VK_PRESENT_MODE_IMMEDIATE_KHR) ++count;  // (one for the frame, one shown, one on its way there)
     if (caps.maxImageCount) count = std::min(count, caps.maxImageCount);
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = surface;
@@ -100,17 +112,21 @@ VkSwapchainKHR WindowChain::make(const Context& ctx, uint32_t w, uint32_t h) {
     // Exclusive fullscreen: the display is this swapchain's alone (adopt takes it). A driver that refuses gets the same
     // window, in the display mode it asked for, without that.
     made_exclusive_ = false;
-    if (monitor && monitor != refused_monitor_) {
+    // A display in HDR is only given to a chain that is in HDR too, by us or by the driver itself for a window that covers
+    // it: with an ordinary one it leaves HDR, and the picture is dark and grey (B0402).
+    const bool desktops = want_hdr_ && !hdr10;
+    if (desktops && want_hdr10_) log("native renderer: the display is in HDR, but %s offers no HDR10 for it: shown through the desktop", ctx.name);
+    if (monitor && monitor != refused_monitor_ && !desktops) {
         if (!exclusive_supported(ctx, surface, monitor)) {
             log("native renderer: exclusive fullscreen: %s has none for this display; a window over all of it instead", ctx.name);
             refused_monitor_ = monitor;
         } else made_exclusive_ = true;
     }
-    ExclusiveRequest request(monitor);
+    ExclusiveRequest request(desktops ? 0 : monitor);
     // (Reflex can be switched on in a chain made for it alone)
     const VkSwapchainLatencyCreateInfoNV latency{VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV, nullptr, VK_TRUE};
     const void* const others = ctx.reflex ? &latency : nullptr;
-    ci.pNext = made_exclusive_ ? request.chain(others) : others;
+    ci.pNext = made_exclusive_ || (desktops && ctx.exclusive_fullscreen) ? request.chain(others) : others;
     VkSwapchainKHR made = VK_NULL_HANDLE;
     VkResult r = vkCreateSwapchainKHR(ctx.device, &ci, nullptr, &made);
     if (r != VK_SUCCESS && made_exclusive_) {
@@ -148,8 +164,8 @@ void WindowChain::adopt(const Context& ctx, VkSwapchainKHR made, uint32_t frames
         else told_ = true, log("native renderer: exclusive fullscreen: the display is not given yet (%d); asked for every second", int(r));
     }
     low_latency().swapchain(chain);
-    log("native renderer: presenting %s%s, format %d, %ux%u, %u images%s", present_mode_name(mode), exclusive ? ", exclusive fullscreen" : "",
-        int(format.format), extent.width, extent.height, n, drawable ? ", drawn into by the game's own passes at this size" : "");
+    log("native renderer: presenting %s%s%s, format %d, %ux%u, %u images%s", present_mode_name(mode), exclusive ? ", exclusive fullscreen" : "",
+        hdr10 ? ", HDR10" : "", int(format.format), extent.width, extent.height, n, drawable ? ", drawn into by the game's own passes at this size" : "");
 }
 
 void WindowChain::retire(const Context& ctx) {

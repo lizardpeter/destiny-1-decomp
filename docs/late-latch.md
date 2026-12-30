@@ -76,3 +76,10 @@ for the GPU (`late latch:`).
   (X events): each frame took all the counts that came in after its camera, from the hip and aiming.
 - Cost on that machine (2 slow cores): 0.8 to 1 ms of CPU time a frame, over the threads that build the lists, before B0395.
 - Not tested: a real GPU, Windows, the Tower. No measurement of the delay it saves.
+
+## Seen in the picture
+
+Earth patrol at 640x360, field of view 120, the mouse and the game's camera still, 0.05 rad added to the turn in `CameraLatch::apply`
+only (a throwaway build): the scenery at the middle of the picture moved 9.5 pixels (212 matched points; 9.2 expected for that
+angle there), the weapon and the HUD stayed. Two pictures without it: 0.00 pixels. On a player's GTX 970 the camera goes to the
+GPU 2 to 7 ms after it is made, which is the time the latch saves; the frame's 22 to 28 ms are mostly the GPU's work.

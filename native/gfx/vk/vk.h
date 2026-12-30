@@ -113,14 +113,15 @@ uint32_t find_memory_type(const Context& ctx, uint32_t type_bits, VkMemoryProper
 
 // Window surfaces. The instance must have been created with surface_instance_extensions().
 enum class WindowSystem { Headless, Win32, Xlib };
-// VK_KHR_surface plus the platform's surface extension, if the loader offers them (else 0), and on Windows, if there,
-// what exclusive fullscreen is asked about with.
-uint32_t surface_instance_extensions(WindowSystem ws, const char** out /* 3 entries */);
+// VK_KHR_surface plus the platform's surface extension, if the loader offers them (else 0), and, if there, the HDR colour
+// spaces and what exclusive fullscreen is asked about with (Windows).
+uint32_t surface_instance_extensions(WindowSystem ws, const char** out /* 4 entries */);
 // display: HINSTANCE (Win32) or Display* (Xlib); window: HWND or X11 Window.
 bool create_surface(const Context& ctx, WindowSystem ws, void* display, uint64_t window, VkSurfaceKHR* out);
 
 // Exclusive fullscreen (Windows): whether a window of this surface can have the display (an HMONITOR) to itself, and what
-// says so when its swapchain is made (lives as long as that call's pNext needs it).
+// says so when its swapchain is made (lives as long as that call's pNext needs it). Monitor 0: the display is to stay the
+// desktop's, whatever the driver would do by itself for a window that covers it.
 bool exclusive_supported(const Context& ctx, VkSurfaceKHR surface, uint64_t monitor);
 class ExclusiveRequest {
 public:

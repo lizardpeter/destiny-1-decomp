@@ -62,6 +62,10 @@ fullscreen = borderless        # [D1_FULLSCREEN=exclusive]
 # Exclusive fullscreen's refresh rate in Hz; 0 = the highest your display has at the desktop's resolution.
 refresh_rate = 0               # [D1_REFRESH_RATE=240]
 
+# On a display that is in HDR in Windows, fullscreen: auto gives it an HDR picture, with white as bright as Windows'
+# "SDR content brightness"; off leaves that to Windows' desktop, which can add a little delay.
+hdr = auto                     # [D1_HDR=off]
+
 # V-sync: on | off | off-tearing
 #   on          wait for the display refresh (smoothest, adds latency)
 #   off         present the newest frame at the next refresh, no tearing
@@ -260,6 +264,7 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else if (key == "overlay") s.overlay = truthy(v);
     else if (key == "motion_blur") __atomic_store_n(&s.motion_blur, truthy(v), __ATOMIC_RELAXED);
     else if (key == "voice_chat") s.voice_chat = v;
+    else if (key == "hdr") s.hdr = v != "off";
     else if (key == "low_latency") s.low_latency = v;
     else if (key == "late_latch") __atomic_store_n(&s.late_latch, late_latch_of(v), __ATOMIC_RELAXED);
     else if (key == "fps") s.fps = std::atoi(v.c_str());
@@ -402,6 +407,7 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_FULLSCREEN")) s.screen = screen_of(v);
     if (const char* v = getenv("D1_REFRESH_RATE")) s.refresh_rate = std::max(0, std::atoi(v));
     if (const char* v = getenv("D1_VSYNC")) s.vsync = v;
+    if (const char* v = getenv("D1_HDR")) s.hdr = std::string(v) != "off";
     if (const char* v = getenv("D1_LOW_LATENCY")) s.low_latency = v;
     if (const char* v = getenv("D1_LATE_LATCH")) s.late_latch = late_latch_of(v);
     if (const char* v = getenv("D1_FPS")) s.fps = std::atoi(v);
@@ -459,6 +465,7 @@ std::string running_setting_text(const std::string& key) {
     if (key == "refresh_rate") return std::to_string(s.refresh_rate);
     if (key == "render_resolution") return std::to_string(s.render_width) + "x" + std::to_string(s.render_height);
     if (key == "vsync") return s.vsync;
+    if (key == "hdr") return s.hdr ? "auto" : "off";
     if (key == "low_latency") return s.low_latency;
     if (key == "late_latch") return s.late_latch == 0 ? "off" : s.late_latch == 1 ? "cpu" : "gpu";
     if (key == "fps") return std::to_string(s.fps);

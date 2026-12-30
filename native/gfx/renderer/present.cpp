@@ -113,16 +113,17 @@ void Renderer::present(uint64_t addr) {
     else if (!acquire(1'000'000'000, f)) return submit();
     end_pass();
     to_copy(src, nullptr);  // (what rendered it, before it is shown or read)
-    const DisplayOutput::Target window{sc.images[f.image], sc.format.format, sc.extent};
+    const DisplayOutput::Target window{sc.images[f.image], sc.format.format, sc.extent, sc.hdr10 ? std::max(nb::window_wish().hdr_white.load(), 80.0f) : 0};
     if (drawn) ++sc.drawn_frames, sc.output.finish(ctx, rc().cmd, window, uint32_t(sc.acquired.size()));
     else {
         ++sc.put_frames;
         const bool plain = g_display_gamma == 1.0f;
-        if (!plain) barrier(), rc().dstate.valid = false;  // (sampled; its own pipeline and dynamic state)
+        if (!plain) barrier();  // (sampled)
+        if (!plain || sc.hdr10) rc().dstate.valid = false;  // (its own pipeline and dynamic state)
         const bool shown = sc.output.record(ctx, pcache, rc().cmd,
                          {src->image, plain ? VK_NULL_HANDLE : view(src, VK_IMAGE_VIEW_TYPE_2D, {}, 0, false).view, src->w, src->h},
                          window, g_display_gamma, f.ticket, uint32_t(sc.acquired.size()));
-        if (static bool told = false; !shown && !std::exchange(told, true)) log("native renderer: BLOCKER: the brightness setting can't be drawn");
+        if (static bool told = false; !shown && !std::exchange(told, true)) log("native renderer: BLOCKER: the brightness setting or the HDR10 picture can't be drawn");
     }
     const VkSemaphoreSubmitInfo wait = sc.wait_for(f.ticket), signal = sc.signal_of(f.image);
     submit(drawn ? nullptr : &wait, &signal);

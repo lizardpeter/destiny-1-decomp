@@ -55,6 +55,7 @@ bool native_gfx_install() {
     opt.dump_targets = getenv("D1_NG_TARGETS") != nullptr;
     const Settings& st = settings();
     nb::low_latency().wish(nb::low_latency_wish(st.low_latency));
+    nb::window_wish().hdr10 = st.hdr;
     nb::window_wish().mode = st.vsync == "on" ? nb::PresentMode::Fifo : st.vsync == "off-tearing" ? nb::PresentMode::Immediate : nb::PresentMode::Mailbox;
     static std::string cache_file;
     cache_file = rt().data_root + "/shader_cache";

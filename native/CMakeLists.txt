@@ -182,6 +182,8 @@ add_executable(d1-native
   src/main.cpp
   src/loader.cpp
   src/runtime.cpp
+  src/last_crash.cpp
+  src/display_color.cpp
   src/game_tls.cpp
   src/pc_libc_imports.cpp
   src/pc_libc_printf.cpp
@@ -236,7 +238,7 @@ if(WIN32)
   set_property(SOURCE win/d1-native.rc APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/branding/icons/D1.ico" "${CMAKE_CURRENT_SOURCE_DIR}/win/d1-native.manifest")
   # One self-contained .exe: C/C++ runtime and winpthreads linked in statically.
-  target_link_libraries(d1-native PRIVATE ws2_32 winmm dwmapi ole32 avrt ksuser ksguid -static)
+  target_link_libraries(d1-native PRIVATE ws2_32 winmm dwmapi ole32 avrt ksuser ksguid wevtapi -static)
   # The game needs 0x2'0000'0000 to 0x10'0000'0000 (os_win.cpp). With high-entropy addresses Windows starts heaps and
   # stacks anywhere in the first terabyte, now and then inside it, and the game then can't load (B0375).
   target_link_options(d1-native PRIVATE -Wl,--disable-high-entropy-va)
@@ -339,6 +341,13 @@ else()
   endif()
 endif()
 add_test(NAME settings-menu COMMAND settings-menu-test)
+add_executable(last-crash-test tests/last_crash_test.cpp src/last_crash.cpp)
+target_include_directories(last-crash-test PRIVATE src)
+target_compile_features(last-crash-test PRIVATE cxx_std_20)
+if(WIN32)
+  target_link_libraries(last-crash-test PRIVATE wevtapi -static)
+endif()
+add_test(NAME last-crash COMMAND last-crash-test)
 add_executable(settings-update-test tests/settings_update_test.cpp src/settings.cpp)
 target_include_directories(settings-update-test PRIVATE src)
 add_test(NAME settings-update COMMAND settings-update-test)

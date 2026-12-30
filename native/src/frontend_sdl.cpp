@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "display_color.h"
 #include "frontend.h"
 #include "native_input.h"
 #include "native_voice.h"
@@ -677,6 +678,7 @@ void menu_changed(const std::string& key, const std::string& value) {
     }
     if (key == "vsync")
         d1::nb::window_wish().mode = value == "on" ? d1::nb::PresentMode::Fifo : value == "off" ? d1::nb::PresentMode::Mailbox : d1::nb::PresentMode::Immediate;
+    if (key == "hdr") d1::nb::window_wish().hdr10 = value != "off";
 #ifndef D1_DX12
     if (key == "low_latency") d1::nb::low_latency().wish(d1::nb::low_latency_wish(value));
 #else
@@ -880,6 +882,14 @@ uint64_t monitor_of_window() {  // (HMONITOR; 0 elsewhere)
 #endif
     return 0;
 }
+// Whether the window covers a display in HDR (B0402). Asked every second: it can be switched, and white made brighter, at any
+// time. [window thread]
+void look_at_display(Mode mode) {
+    const float white = mode == Mode::kWindow ? 0 : d1::display_hdr_white(monitor_of_window());
+    const float before = nb::window_wish().hdr_white.exchange(white);
+    if ((white > 0) != (before > 0) && mode != Mode::kWindow)
+        white > 0 ? d1::log("window: the display is in HDR, ordinary white at %.0f nits", double(white)) : d1::log("window: the display is not in HDR");
+}
 void apply_mode(Mode mode, int rate) {  // [window thread]
     nb::window_wish().monitor = 0;     // (the swapchain gives the display back first)
     if (mode == Mode::kExclusive) {
@@ -899,6 +909,7 @@ void apply_mode(Mode mode, int rate) {  // [window thread]
     else nb::window_wish().monitor = monitor_of_window();
     if (mode != Mode::kWindow) g_full = int(mode), g_rate = rate;
     g_mode = int(mode);
+    look_at_display(mode);
     update_drawable_size();
     SDL_DisplayMode now{};
     SDL_GetCurrentDisplayMode(std::max(0, SDL_GetWindowDisplayIndex(g_window)), &now);
@@ -909,6 +920,8 @@ void apply_mode(Mode mode, int rate) {  // [window thread]
 
 void apply_wanted_mode() {
     if (const int want = g_want_mode.exchange(-1); want >= 0) apply_mode(Mode(want), g_want_rate);
+    static Uint32 looked = 0;
+    if (const Uint32 now = SDL_GetTicks(); now - looked >= 1000) looked = now, look_at_display(Mode(g_mode.load()));
 }
 void toggle_fullscreen() { apply_mode(Mode(g_mode.load()) == Mode::kWindow ? Mode(g_full) : Mode::kWindow, g_rate); }
 void set_mode(Mode mode, int refresh_rate) { g_want_rate = refresh_rate, g_want_mode = int(mode); }

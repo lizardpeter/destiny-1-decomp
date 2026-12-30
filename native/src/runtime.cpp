@@ -870,6 +870,9 @@ struct GuestThread { uint32_t tid; HANDLE handle; std::string name; };
 static std::vector<GuestThread> g_threads;
 
 void register_guest_thread(const char* name) {
+    // (kept back for the crash handler, which runs on this stack when the stack is what ran out)
+    ULONG kept = 64 << 10;
+    SetThreadStackGuarantee(&kept);
     HANDLE h = nullptr;
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS);
     std::lock_guard lk(g_threads_mutex);
@@ -906,6 +909,7 @@ static const char* exception_name(DWORD c) {
     case EXCEPTION_STACK_OVERFLOW: return "stack overflow";
     case EXCEPTION_BREAKPOINT: return "breakpoint";
     case EXCEPTION_IN_PAGE_ERROR: return "in-page error";
+    case 0xC0000374 /* STATUS_HEAP_CORRUPTION */: return "corrupted heap";
     case EXCEPTION_DATATYPE_MISALIGNMENT: return "misaligned access";
     default: return nullptr;
     }
@@ -918,7 +922,8 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
     const char* what = exception_name(code);
     if (!what) return EXCEPTION_CONTINUE_SEARCH;
     const CONTEXT* c = ep->ContextRecord;
-    if (const std::wstring module = foreign_module(reinterpret_cast<const void*>(c->Rip)); !module.empty()) {
+    if (const std::wstring module = foreign_module(reinterpret_cast<const void*>(c->Rip));
+        !module.empty() && code != EXCEPTION_STACK_OVERFLOW && code != 0xC0000374) {  // (those two nobody gets over)
         // (a driver's or an overlay's own: most catch them. If this one doesn't, on_unhandled has the rest, or Windows ends
         // the game and this is the log's last line.)
         static std::atomic<int> told{0};

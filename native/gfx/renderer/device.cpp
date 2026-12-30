@@ -12,7 +12,7 @@ bool Renderer::init(const Options& o) {
     if (const char* v = std::getenv("D1_GPU")) gpu = std::atoi(v);
     // window surface extensions when there is a window to present to
     WindowHandles wh;
-    const char* inst_exts[3];
+    const char* inst_exts[4];
     uint32_t n_inst = 0;
     if (opt.window_handles && opt.window_handles(wh))
         n_inst = surface_instance_extensions(wh.type == WindowHandles::kWin32 ? WindowSystem::Win32 : WindowSystem::Xlib,

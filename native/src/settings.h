@@ -52,6 +52,8 @@ struct Settings {
     std::string voice_chat = "push_to_talk";
     // stats overlay (stats_overlay.h) shown at start; F3 switches it in the game
     bool overlay = false;
+    // a picture in HDR10 for a display in HDR (fullscreen); else it goes through the desktop
+    bool hdr = true;
     // what keeps frames from waiting in line for the GPU: "auto", "off", "built-in", "reflex", "reflex-boost", "anti-lag"
     std::string low_latency = "auto";
     // the mouse of the last moment in the camera: 0 off, 1 as the camera is made, 2 also by the GPU before it draws

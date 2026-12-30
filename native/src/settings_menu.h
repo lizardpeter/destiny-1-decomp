@@ -176,6 +176,9 @@ inline SettingsMenu settings_menu(const std::vector<int>& rates, const std::stri
     std::vector<std::pair<std::string, std::string>> list = {{"0", rates.empty() ? "Highest" : "Highest (" + std::to_string(rates[0]) + " Hz)"}};
     for (auto r = rates.rbegin(); r != rates.rend(); ++r) list.push_back({std::to_string(*r), std::to_string(*r) + " Hz"});
     choice("refresh_rate", "Refresh rate", "Used in exclusive fullscreen only.", list);
+#ifndef D1_DX12  // (Direct3D 12 shows its frames through DXGI, which keeps a display in HDR)
+    choice("hdr", "HDR display", "Fullscreen on a display in HDR. Automatic: an HDR picture as bright as the desktop's.", {{"auto", "Automatic"}, {"off", "Through the desktop"}});
+#endif
     list.clear();
     std::vector<std::pair<int, int>> sizes = {{1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1080}, {2560, 1440}, {3440, 1440}, {3840, 2160}, {5120, 1440}, {5120, 2880}, {7680, 4320}};
     for (const std::string& also : {desktop, value("render_resolution")}) {
