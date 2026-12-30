@@ -5,7 +5,8 @@
   the abstraction state and the action must be what the original leaves, aim friction included.
 - Per-frame look (the keyboard and mouse): the same, against the original with its aim friction made neutral
   (the tuning block's two friction scales 0), so the only difference allowed is the friction the mouse doesn't
-  get. With mouse_zoom_scale other than 1 and a zoom level, the look action is the original's with its zoom
+  get, and that its turn is the original's for a unit that stands still while this one's turn speeds are slowed by its
+  movement (P0233). With mouse_zoom_scale other than 1 and a zoom level, the look action is the original's with its zoom
   slowdown (clamped to 0.02-1) raised to mouse_zoom_scale, to float rounding (those cases run without moving
   platforms, whose turn is added to the look).
 """
@@ -34,6 +35,7 @@ def main(eboot):
         lib.probe_case.argtypes = [C.c_uint64]
         lib.probe_exponent.argtypes = [C.c_float]
         lib.probe_ads.argtypes = [C.c_float]
+        lib.probe_slowing.argtypes = [C.c_float]
         lib.probe_zoom_values.argtypes = [C.c_void_p]
         sig = [C.c_float, C.c_float, C.c_int32, C.c_uint32, C.c_void_p, C.c_void_p, C.c_void_p]
         lib.recon_enhanced.argtypes = sig
@@ -76,6 +78,7 @@ def main(eboot):
                 exponent = rng.choice((1.0, 1.0, 1.5, 0.5)) if look_per_frame else rng.choice((1.0, 1.5))
                 ads = rng.choice((1.0, 0.75, 2.0)) if exponent != 1.0 else 1.0
                 seed = rng.getrandbits(64)
+                slowing = rng.choice((1.0, 0.4, 0.75))
                 acts = [rng.uniform(-1, 1) for _ in range(32)]
                 results = []
                 for side in (orig, lib.recon_enhanced):
@@ -84,6 +87,8 @@ def main(eboot):
                     lib.probe_sway(0 if look_per_frame else 1)
                     lib.probe_exponent(exponent)
                     lib.probe_ads(ads)
+                    # the unit moves: the turn speeds are slowed. Not the mouse's (P0233): it turns as the original standing still
+                    lib.probe_slowing(1.0 if side is orig and look_per_frame else slowing)
                     lib.probe_platforms(0 if exponent != 1.0 else 1)  # a platform's turn would add to the scaled look
                     if side is orig and look_per_frame:
                         lib.probe_no_friction()

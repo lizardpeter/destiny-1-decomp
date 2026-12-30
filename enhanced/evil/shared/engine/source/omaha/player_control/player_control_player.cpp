@@ -3,11 +3,13 @@
 // The enhanced input_abstraction_update (P0019) gives player 0's mouse look as the per-frame look deltas
 // (look_per_frame set, axes 2 and 4), the way Bungie's keyboard section did. The faithful function already
 // turns them into the look action: no stick curves, snap or acceleration ramp, the zoom slowdown, the camera
-// kick, moving platforms and the recoil bookkeeping, all in the engine's order. Two changes for the mouse
+// kick, moving platforms and the recoil bookkeeping, all in the engine's order. Three changes for the mouse
 // (owner's decision, docs/native-input.md):
 // - no aim friction (the console's aim assist slowdown near targets): mouse look is counts x sensitivity,
 //   as on Destiny 2 PC. The controller (stick mode) keeps it;
 // - the zoom slowdown raised to mouse_zoom_scale (1, the default, is the game's own slowdown).
+// - no slowing by movement: the console turns slower the faster the unit runs, right for a stick; a mouse lost up to
+//   60% of its motion in a sprint, and the late look (P0083), which didn't know, turned the view too far and back (P0233).
 // And P0005: a field of view changed in the settings panel is seen at once (refresh_zoom).
 // Everything else is the faithful code (include/omaha/player_control/player_control_player.h).
 #include <emmintrin.h>
@@ -100,8 +102,12 @@ D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32
     const bool on_platform = fn<D1_GAME_ABI bool(int32_t, float*)>(0x00bc99e0)(weapon, platform_q);
     float speeds[2];
     fn<D1_GAME_ABI void(uint32_t, float*)>(0x00928590)(player, speeds);
+    const float own_speeds[2] = {speeds[0], speeds[1]};
     fn<D1_GAME_ABI void(int32_t, uint8_t, void*, float*, InputAbstractionPlayer*, uint8_t*, float*)>(0x0091da30)(
         id0, uint8_t(f.kicked), f.kick_block, speeds, state, control, action);
+    // P0233: it slowed the turn speeds by how fast the unit moves (the look tag of what it does: a curve over its speed;
+    // sprinting, to 0.4 of them) and by what is done to it. The mouse's turn was divided by the speeds before (P0019).
+    if (state->look_per_frame) std::memcpy(speeds, own_speeds, sizeof speeds);
     const uint8_t* tuning = fn<D1_GAME_ABI const uint8_t*()>(0x00526f80)();
     uint8_t* globals = image_global<uint8_t*>(0x0273eb28);
     const int32_t id = fn<D1_GAME_ABI int32_t(int32_t)>(0x009230f0)(slot);

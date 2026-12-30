@@ -191,7 +191,9 @@ float* action). Sections:
    - `00bd3540`, `00bc9890`, `00bc9960`, `000915e0`, `00091710`, `000915f0` pull the accumulated kick
      (`control[0x34]`, `[0x35]`) back over time; `00bc99e0`.
 4. **Look rate**:
-   - `00928590` turn speeds, then `0091da30` (aim assist and the rest).
+   - `00928590` turn speeds, then `0091da30`: the move turned into the unit's frame, and the turn speeds slowed by how fast
+     the unit moves (a curve in its movement state's look tag; sprinting about 0.4) and by effects on it. Not for the
+     mouse (P0233): it turns the same whatever the player does.
    - With look unlocked (`*0273eb28 + 0xc` bit 0 clear) and the game not paused (`00591b30`),
      `00928670` turns the axes into this frame's rates. In per-frame mode it takes the deltas as they
      are.

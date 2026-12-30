@@ -115,9 +115,12 @@ R uint32_t rbc99e0(int32_t w, float* q) {
     return uint32_t(mix(34, w) & 1);
 }
 R void r928590(uint32_t p, float* out) { log({22, p}); out[0] = 2.0943952f, out[1] = 1.0471976f; }
-R void r91da30(int32_t id, uint8_t k, const uint8_t* block, const float* sp, void* st, uint8_t* c, float* a) {
+static float g_slowing = 1.0f;  // what it makes of the turn speeds while the unit moves (probe_slowing)
+R void r91da30(int32_t id, uint8_t k, const uint8_t* block, float* sp, void* st, uint8_t* c, float* a) {
     log({23, uint32_t(id), k, block[0], fb(sp[0]), fb(sp[1]), rel(st), rel(c), rel(a)});
+    sp[0] *= g_slowing, sp[1] *= g_slowing;
 }
+extern "C" void probe_slowing(float f) { g_slowing = f; }
 R uint8_t* r526f80() { log({24}); return g_tuning; }
 R d1::engine::InputAbstractionPlayer* r928560(uint32_t p) {
     log({25, p});
