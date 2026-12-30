@@ -2873,3 +2873,4 @@ ps4-0133	00811860	matches	src/evil/shared/engine/source/engine/gfx/view_jobs.cpp
 ps4-0133	00085180	matches	src/evil/shared/engine/source/engine/io/block_hash.cpp	hash_block; tests/replay/verify_block_hash.py (20,000 cases from arbitrary states; mutation-checked)
 ps4-0133	00084fb0	matches	src/evil/shared/engine/source/engine/io/block_hash.cpp	hash_data; tests/replay/verify_block_hash.py (every size to 1,023, others to 256 KiB; mutation-checked)
 ps4-0133	00844f90	matches	src/evil/shared/engine/source/engine/gfx/instance_flags.cpp	instance_flags; tests/replay/verify_instance_flags.py (20,000 meshes, any float bits, guard pages; mutation-checked)
+ps4-0133	007faf90	integrated	src/evil/shared/engine/source/engine/gfx/light_flare.cpp	flare_depth_scale; tests/replay/verify_light_flare.py (200,000 cases); its enhanced override (P0234) runs in d1-native

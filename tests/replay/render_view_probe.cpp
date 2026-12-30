@@ -73,7 +73,7 @@ R void r829300(RenderContext* c, const TagArray* code, float* out, const uint8_t
         if (out) out[0] += 1;
         return;
     }
-    const float *const view = c->block[2], *const shadow = c->block[6], *const model = c->block[14];
+    const float *const view = c->block[2], *const shadow = c->block[6], *const model = c->block[14], *const light = c->block[4], *const air = c->block[0x44], *const flare = c->block[0x47];
     std::memcpy(out, view + 2 * 4, 64);           // world to camera
     std::memcpy(out + 16, view + 0xa * 4, 64);    // camera to world
     std::memcpy(out + 32, view + 0x12 * 4, 64);   // world to clip
@@ -81,6 +81,9 @@ R void r829300(RenderContext* c, const TagArray* code, float* out, const uint8_t
     std::memcpy(out + 64, model, 64);             // model to clip
     for (int i = 0; i < 4; ++i) out[80 + i] = view[0x12 * 4 + i] * view[0xa * 4 + i];  // (a product of two)
     out[84] = 5, out[85] = view[0], out[86] = view[1], out[87] = 1;                    // (nothing that turns)
+    std::memcpy(out + 88, light, 64);             // light to camera
+    std::memcpy(out + 104, air + 6 * 4, 64);      // world to clip, the air's own
+    std::memcpy(out + 120, flare + 2 * 4, 16);     // a flare's picture
 }
 R void* mem_copy(void* d, const void* s, size_t n) { return std::memcpy(d, s, n); }
 uint64_t g_guard = 0x5151515151515151;
@@ -125,8 +128,15 @@ void times(const float* a, const float* b, float* out) {
         for (int j = 0; j < 4; ++j) r[i * 4 + j] = double(a[i * 4]) * b[j] + double(a[i * 4 + 1]) * b[4 + j] + double(a[i * 4 + 2]) * b[8 + j] + double(a[i * 4 + 3]) * b[12 + j];
     for (int i = 0; i < 16; ++i) out[i] = float(r[i]);
 }
-struct Blocks { alignas(16) float view[0xa8], shadow[0x4c], model[16]; };
-// What the engine's blocks are for a view: made by its own functions, but for the shadow map's and the model's product.
+struct Blocks { alignas(16) float view[0xa8], shadow[0x4c], model[16], light[0x48], air[0x28], flare[0x34]; };
+// Where 007fc800 puts a flare's picture: along the line from the light through the middle, each way as far as it is told.
+void flare_of(const Matrix& camera, const float* light, const double* by, float* place) {
+    double c[3];
+    for (int j = 0; j < 3; ++j) c[j] = double(light[0]) * camera[0][j] + double(light[1]) * camera[1][j] + double(light[2]) * camera[2][j] + camera[3][j];
+    place[0] = float(by[0] * c[0] / c[2]), place[1] = float(by[1] * c[1] / c[2]), place[2] = 1, place[3] = 0;
+}
+// What the engine's blocks are for a view: made by its own functions, but for the shadow map's, the model's and the light's
+// (as large as the model, where it is) products.
 void blocks_of(RenderView& v, uint16_t w, uint16_t h, const float* world_to_shadow, const float* model_to_world, Blocks& b) {
     std::memset(&b, 0, sizeof b);
     d1::game_function<R void(ViewMatrices*, const Matrix*)>(0x00813320)(&v.matrices, &v.world_to_camera);
@@ -139,6 +149,9 @@ void blocks_of(RenderView& v, uint16_t w, uint16_t h, const float* world_to_shad
     float clip[16];
     times(&v.world_to_camera[0][0], &v.projection[0][0], clip);
     times(model_to_world, clip, b.model);
+    std::memcpy(b.light + 0xc * 4, model_to_world, 64);
+    times(model_to_world, &v.world_to_camera[0][0], b.light);
+    std::memcpy(b.air + 6 * 4, b.view + 0x12 * 4, 64);
 }
 }  // namespace
 
@@ -218,14 +231,15 @@ uint64_t probe_stages(uint64_t original, uint64_t seed, uint64_t cases) {
 
 // worst: the largest error of a row for a turn, over the constant's size.
 uint64_t probe_latch(uint64_t seed, uint64_t cases, double* worst) {
+    constexpr int kConstants = 31;
     static RenderContext context, other;
-    static RenderView views[2];
-    struct Tag { StageProgram program; uint8_t code[3]; float constants[22][4]; } tag{};
+    static RenderView views[3];  // (as it is, turned, another)
+    struct Tag { StageProgram program; uint8_t code[3]; float constants[kConstants][4]; } tag{};
     StageProgram& p = tag.program;
-    static const uint8_t code[] = {0x22, 0x3c, 0x3c, 2, 0, 0x3d, 6, 0, 0x3e, 14, 0};  // (an operation of two bytes, then the three blocks)
+    static const uint8_t code[] = {0x22, 0x3c, 0x3c, 2, 0, 0x3d, 6, 0, 0x3e, 14, 0, 0x3e, 4, 0, 0x3d, 0x44, 7, 0x3d, 0x47, 2};  // (an operation of two bytes, then the blocks)
     static uint8_t program_code[sizeof code];
     std::memcpy(program_code, code, sizeof code);
-    p.constants.count = 22, p.constants.offset = reinterpret_cast<uint8_t*>(tag.constants) - reinterpret_cast<uint8_t*>(&p.constants.offset) - 0x10;
+    p.constants.count = kConstants, p.constants.offset = reinterpret_cast<uint8_t*>(tag.constants) - reinterpret_cast<uint8_t*>(&p.constants.offset) - 0x10;
     p.code.count = sizeof code, p.code.offset = program_code - reinterpret_cast<uint8_t*>(&p.code.offset) - 0x10;
     g_seed = seed, g_machine = true;
     *worst = 0;
@@ -247,7 +261,10 @@ uint64_t probe_latch(uint64_t seed, uint64_t cases, double* worst) {
         for (int i = 0; i < 3; ++i) model[12 + i] = float(eye[i] + real(-40, 40));
         const uint16_t w = below(2) ? 1920 : 960, h = uint16_t(w * 9 / 16);
         static Blocks straight, turned;
-        blocks_of(v, w, h, shadow, model, straight);
+        // (every third: a low-resolution pass, with the full size's block but for the size itself)
+        const bool low = c % 3 == 2;
+        const auto low_size = [&](Blocks& b) { if (low) b.view[0] = b.view[1] = 32; };
+        blocks_of(v, low ? 1920 : w, low ? 1080 : h, shadow, model, straight), low_size(straight);
 
         d1::omaha::late_look::Latch latch;
         latch.live = true, latch.most = float(most), latch.counts[0] = int32_t(c);
@@ -256,6 +273,19 @@ uint64_t probe_latch(uint64_t seed, uint64_t cases, double* worst) {
         float says = 0;
         if (!late_latch::scene(v, &context, says) || says != latch.most) return fail(c, "no scene");
         context.block[2] = straight.view, context.block[6] = straight.shadow, context.block[14] = straight.model, context.renderer = &context;
+        // a light in front of it, and a picture of its flare: at the light, or across the middle from it
+        float light[3];
+        for (int i = 0; i < 3; ++i) light[i] = float(eye[i]);
+        {
+            const double x = real(-0.8, 0.8), y = real(-0.8, 0.8), far = real(2, 90);
+            for (int i = 0; i < 3; ++i) light[i] += float(far * (x * v.world_to_camera[i][0] + y * v.world_to_camera[i][1] - v.world_to_camera[i][2]));
+        }
+        const double by_x = below(2) ? 1 : real(-1.5, 1.5), by[2] = {by_x, by_x};
+        flare_of(v.world_to_camera, light, by, straight.flare + 2 * 4);
+        late_latch::flare(v.world_to_camera, light);
+        context.block[4] = straight.light, context.block[0x44] = straight.air, context.block[0x47] = straight.flare;
+        const bool elsewhere = c % 8 == 7;  // (a light and an air of another camera's: they stay)
+        if (elsewhere) straight.light[5] += 0.3f, straight.air[6 * 4 + 1] += 0.3f, late_latch::flare(views[2].world_to_camera, light);
         other = context, other.renderer = &other;
         g_rows.clear(), g_log.clear();
         const uint32_t scenes = g_scenes;
@@ -265,31 +295,35 @@ uint64_t probe_latch(uint64_t seed, uint64_t cases, double* worst) {
         if (!g_rows.empty() || g_scenes != scenes) return fail(c, "rows without the GPU's latch");
         stage_bind_enhanced(&context, 1, &p);
         if (g_rows.empty() || g_frame.counts[0] != int32_t(c)) return fail(c, "no rows");
-        if (context.block[2] != straight.view || context.block[6] != straight.shadow || context.block[14] != straight.model) return fail(c, "the blocks weren't put back");
-        float before[22][4];
+        if (context.block[2] != straight.view || context.block[6] != straight.shadow || context.block[14] != straight.model || context.block[4] != straight.light ||
+            context.block[0x44] != straight.air || context.block[0x47] != straight.flare) return fail(c, "the blocks weren't put back");
+        float before[kConstants][4];
         std::memcpy(before, g_constants, sizeof before);
 
         const double ty = real(-most, most), tp = real(-most, most);
         camera_of(eye, yaw + ty, pitch + tp, views[1].world_to_camera);
-        blocks_of(views[1], w, h, shadow, model, turned);
+        blocks_of(views[1], low ? 1920 : w, low ? 1080 : h, shadow, model, turned), low_size(turned);
         context.block[2] = turned.view, context.block[6] = turned.shadow, context.block[14] = turned.model;
-        float want[22][4];
+        context.block[4] = elsewhere ? straight.light : turned.light, context.block[0x44] = elsewhere ? straight.air : turned.air;
+        if (!elsewhere) flare_of(views[1].world_to_camera, light, by, turned.flare + 2 * 4);
+        context.block[0x47] = elsewhere ? straight.flare : turned.flare;
+        float want[kConstants][4];
         r829300(&context, &p.code, &want[0][0], nullptr);
-        float have[22][4];
+        float have[kConstants][4];
         std::memcpy(have, before, sizeof have);
         for (size_t j = 0; j < g_rows.size(); ++j) {
             const size_t at = size_t(g_to[j] - &g_constants[0][0]) / 4;
-            if (at >= 21) return fail(c, "a row for a constant that doesn't turn (%zu)", at);
+            if (at == 21 || (elsewhere && at > 21)) return fail(c, "a row for a constant that doesn't turn (%zu)", at);
             const auto& r = g_rows[j].c;
             if (std::memcmp(r[0], before[at], 16)) return fail(c, "the straight one isn't exact");
             for (int k = 0; k < 4; ++k) have[at][k] = float(r[0][k] + ty * r[1][k] + tp * r[2][k] + ty * ty * r[3][k] + tp * tp * r[4][k] + ty * tp * r[5][k]);
         }
-        for (int i = 0; i < 22; ++i) {
+        for (int i = 0; i < kConstants; ++i) {
             double size = 1e-3, off = 0;
             // (the scale: the matrix the row is in, whose last row holds the eye)
             for (int k = 0; k < 4; ++k) size = std::max(size, std::fabs(double(want[i][k]))), off = std::max(off, std::fabs(double(want[i][k]) - have[i][k]));
-            if (i % 4 != 3 && i < 20) size = std::max(size, 0.02);
-            if (i == 20) size = std::max(size, 1.0);
+            if ((i < 20 && i % 4 != 3) || (i > 21 && i % 4 != 1)) size = std::max(size, 0.02);
+            if (i == 20 || i == 30) size = std::max(size, 1.0);
             if (off / size > *worst) *worst = off / size, fail(c, "constant %d: %g for %g, turn %g %g", i, off, size, ty, tp);
         }
     }

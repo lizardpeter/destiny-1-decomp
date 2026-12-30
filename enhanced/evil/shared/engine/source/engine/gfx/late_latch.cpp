@@ -19,12 +19,20 @@
 namespace d1::engine::gfx::late_latch {
 namespace {
 constexpr int kTurns = 5;  // +yaw, -yaw, +pitch, -pitch, both; each by the most the camera may turn
-constexpr int kViewBlock = 2, kShadowBlock = 6, kModelBlock = 14;  // the machine's blocks that hold something of the camera
-constexpr size_t kViewFloats = 0x2a0 / 4, kShadowFloats = 0x130 / 4, kModelFloats = 0x40 / 4;
+constexpr int kViewBlock = 2, kLightBlock = 4, kShadowBlock = 6, kModelBlock = 14, kAirBlock = 0x44, kFlareBlock = 0x47;  // the machine's blocks that hold something of the camera
+constexpr size_t kViewFloats = 0x2a0 / 4, kLightFloats = 0x120 / 4, kShadowFloats = 0x130 / 4, kModelFloats = 0x40 / 4, kAirFloats = 0xa0 / 4,
+                 kFlareFloats = 0xd0 / 4;
 constexpr size_t kViewCamera = 8;        // in the View block: world to camera
 constexpr size_t kViewWorld = 0xa * 4;   // and back
+constexpr size_t kViewClip = 0x12 * 4;   // world to clip space
+// The Light block starts with the light to the camera (007f5260, 007f6cc0, 008b5d80), and has the light to the world.
+constexpr size_t kLightWorld = 0xc * 4;
+constexpr size_t kAirClip = 6 * 4;  // the block of the light in the air (0088d140): world to clip space, the view's
 // The Shadow block's camera to shadow map (what the other two make), world to shadow map and camera to world (008a7a70).
 constexpr size_t kCameraToShadow = 7 * 4, kWorldToShadow = 0xb * 4, kShadowWorld = 0xf * 4;
+
+// The block of one picture of a flare (007fc800): where it is, in the camera's space with a depth of 1 (x, y, 1, 0).
+constexpr size_t kFlarePlace = 2 * 4;
 
 using Square = double[4][4];
 void multiply(const Square& a, const Square& b, Square& out) {
@@ -66,13 +74,14 @@ struct Blocks {
 struct Scene {
     const void* renderer = nullptr;  // the frame's: consecutive frames may have the same camera, not the same turn
     alignas(16) ViewMatrices matrices[1 + kTurns];
-    Square clip[kTurns];  // a clip-space point of the straight camera to the turned one's
+    Square camera[kTurns];  // a point of the straight camera's space to the turned one's
+    Square clip[kTurns];    // the same in clip space
     float most = 0;
     nb::LatchFrame frame{};
     std::once_flag begun;
     uint32_t slot = 0;  // the GPU's
     std::mutex m;
-    std::vector<std::unique_ptr<const Blocks>> blocks;  // by the target's size
+    std::vector<std::unique_ptr<Blocks>> blocks;
 };
 std::mutex g_mutex;
 std::shared_ptr<Scene> g_scenes[4];  // (frames overlap)
@@ -108,37 +117,91 @@ Scene* scene_of(const void* renderer, const float* view_block) {
         if (const auto& s = scenes[(made - i) % 4]; s && s->renderer == renderer && !std::memcmp(view_block + kViewCamera, s->matrices[0].world_to_camera, sizeof(Matrix))) return s.get();
     return nullptr;
 }
-// The scene's blocks for the target size of this one; null if it isn't that camera's as 00831810 fills it.
+// The scene's blocks that go with this one; null if it isn't that camera's as 00831810 fills it. The low-resolution passes
+// (the light in the air, half-size lights: 0088d140) take the scene's block and only write their own size at its start.
 const Blocks* blocks_of(Scene& s, const float* view_block) {
+    constexpr size_t kSize = 2;  // (width, height)
+    const auto same = [&](const Blocks& b, size_t from) { return !std::memcmp(b.block[0] + from, view_block + from, (kViewFloats - from) * sizeof(float)); };
     std::lock_guard l(s.m);
     for (const auto& b : s.blocks)
-        if (b->block[0][0] == view_block[0] && b->block[0][1] == view_block[1]) return !std::memcmp(b->block[0], view_block, sizeof b->block[0]) ? b.get() : nullptr;
-    auto made = std::make_unique<Blocks>();
-    const uint16_t w = uint16_t(view_block[0]), h = uint16_t(view_block[1]);
-    for (int k = 0; k <= kTurns; ++k) {
-        alignas(16) ViewMatrices m = s.matrices[k];
-        if (m.width != w || m.height != h) game_function<D1_GAME_ABI void(ViewMatrices*, uint16_t, uint16_t)>(0x00813db0)(&m, w, h);
-        std::memset(made->block[k], 0, sizeof made->block[k]);
-        game_function<D1_GAME_ABI void(const ViewMatrices*, float*)>(0x00831810)(&m, made->block[k]);
-    }
-    s.blocks.push_back(std::move(made));
-    const Blocks* const b = s.blocks.back().get();
-    return !std::memcmp(b->block[0], view_block, sizeof b->block[0]) ? b : nullptr;
+        if (same(*b, 0)) return b.get();
+    const auto made_for = [&](uint16_t w, uint16_t h) -> const Blocks* {
+        for (const auto& b : s.blocks)
+            if (b->block[0][0] == float(w) && b->block[0][1] == float(h)) return b.get();  // (a size's first is made for it)
+        auto made = std::make_unique<Blocks>();
+        for (int k = 0; k <= kTurns; ++k) {
+            alignas(16) ViewMatrices m = s.matrices[k];
+            if (m.width != w || m.height != h) game_function<D1_GAME_ABI void(ViewMatrices*, uint16_t, uint16_t)>(0x00813db0)(&m, w, h);
+            std::memset(made->block[k], 0, sizeof made->block[k]);
+            game_function<D1_GAME_ABI void(const ViewMatrices*, float*)>(0x00831810)(&m, made->block[k]);
+        }
+        return s.blocks.emplace_back(std::move(made)).get();
+    };
+    if (const Blocks* const b = made_for(uint16_t(view_block[0]), uint16_t(view_block[1])); same(*b, 0)) return b;
+    const Blocks* const full = made_for(s.matrices[0].width, s.matrices[0].height);
+    if (!same(*full, kSize)) return nullptr;
+    auto made = std::make_unique<Blocks>(*full);
+    for (auto& block : made->block) std::copy(view_block, view_block + kSize, block);
+    return s.blocks.emplace_back(std::move(made)).get();
 }
 
 // Which of the camera's blocks a program reads, a bit each. Its operations are a byte, with one or two after it.
+enum : uint32_t { kReadsView = 1, kReadsShadow = 2, kReadsModel = 4, kReadsLight = 8, kReadsAir = 16, kReadsFlare = 32 };
 uint32_t reads(const uint8_t* code, int64_t bytes) {
     uint32_t found = 0;
     for (int64_t i = 0; i < bytes;) {
         const uint8_t op = code[i];
-        if (op >= 0x3c && op <= 0x40) {
-            if (const uint8_t block = code[i + 1]; op <= 0x3e && (block == kViewBlock || block == kShadowBlock || block == kModelBlock)) found |= 1u << block;
-            i += 3;
-        } else i += op == 0x22 || op >= 0x34 ? 2 : 1;
+        if (op < 0x3c || op > 0x40) {
+            i += op == 0x22 || op >= 0x34 ? 2 : 1;
+            continue;
+        }
+        const size_t from = size_t(code[i + 2]) * (op == 0x3c ? 1 : 4), to = from + (op == 0x3c ? 1 : op == 0x3d ? 4 : 16);  // (floats)
+        if (op <= 0x3e) switch (code[i + 1]) {
+            case kViewBlock: found |= kReadsView; break;
+            case kShadowBlock: found |= kReadsShadow; break;
+            case kModelBlock: found |= kReadsModel; break;
+            case kLightBlock: found |= from < 16 ? kReadsLight : 0; break;
+            case kAirBlock: found |= from < kAirClip + 16 && to > kAirClip ? kReadsAir : 0; break;
+            case kFlareBlock: found |= from < kFlarePlace + 4 && to > kFlarePlace ? kReadsFlare : 0; break;
+            default: break;
+        }
+        i += 3;
     }
     return found;
 }
+// The light whose flare this thread draws: where the camera sees it, as its pictures' places are given.
+struct Flare {
+    Matrix world_to_camera;
+    double x, y;
+    bool seen;
+};
+thread_local Flare t_flare{};
+// A picture's place after a turn. It is the light's, each way as much farther from the middle as the picture has it.
+void turned_place(const float* place, const Square& turn, float* out) {
+    const double at[2] = {t_flare.x, t_flare.y};
+    double now[3], by[2];
+    for (int j = 0; j < 3; ++j) now[j] = at[0] * turn[0][j] + at[1] * turn[1][j] + turn[2][j];
+    const int sure = std::fabs(at[0]) > std::fabs(at[1]) ? 0 : 1;  // (near the middle a ratio says nothing: the other's)
+    by[sure] = std::fabs(at[sure]) > 1e-6 ? place[sure] / at[sure] : 1;
+    by[1 - sure] = std::fabs(at[1 - sure]) > 1e-3 ? place[1 - sure] / at[1 - sure] : by[sure];
+    for (int i = 0; i < 2; ++i) out[i] = float(by[i] * now[i] / now[2]);
+}
+// Whether a Light block's light is placed by this camera: its first matrix is the light to the world, then to the camera.
+bool lights_camera(const float* light, const float* world_to_camera) {
+    Square world, camera, both;
+    load(light + kLightWorld, world), load(world_to_camera, camera), multiply(world, camera, both);
+    for (int i = 0; i < 16; ++i)
+        if (!(std::fabs(both[i / 4][i % 4] - light[i]) <= 1e-2 * std::max(1.0, std::fabs(double(light[i]))))) return false;
+    return true;
+}
 }  // namespace
+
+void flare(const Matrix& world_to_camera, const float* point) {
+    double c[3];
+    for (int j = 0; j < 3; ++j) c[j] = double(point[0]) * world_to_camera[0][j] + double(point[1]) * world_to_camera[1][j] + double(point[2]) * world_to_camera[2][j] + world_to_camera[3][j];
+    std::memcpy(t_flare.world_to_camera, world_to_camera, sizeof(Matrix));
+    t_flare.seen = c[2] < 0, t_flare.x = c[0] / c[2], t_flare.y = c[1] / c[2];
+}
 
 bool scene(const RenderView& view, const void* renderer, float& most) {
     if (view.kind != kSceneView || render::late_latch() != render::LateLatch::Gpu) return false;
@@ -171,6 +234,7 @@ bool scene(const RenderView& view, const void* renderer, float& most) {
         for (int i = 0; i < 3; ++i)
             for (int j = 0; j < 3; ++j) t[i][j] = world[0][i] * now[0][j] + world[1][i] * now[1][j] + world[2][i] * now[2][j];
         t[3][3] = 1;
+        std::memcpy(s->camera[k], t, sizeof t);
         multiply(back, t, s->clip[k]);
         multiply(s->clip[k], projection, s->clip[k]);
     }
@@ -206,11 +270,20 @@ __attribute__((target("avx2"))) void constants(RenderContext* context, const Sta
     thread_local std::vector<float> room;
     room.resize(kTurns * n * 4 + 8);
     float* const results = reinterpret_cast<float*>((reinterpret_cast<uintptr_t>(room.data()) + 31) & ~uintptr_t(31));
-    alignas(16) float shadow[kShadowFloats], model[kModelFloats];
+    alignas(16) float shadow[kShadowFloats], model[kModelFloats], light[kLightFloats], air[kAirFloats], flare[kFlareFloats];
     const float *const shadow_was = context->block[kShadowBlock], *const model_was = context->block[kModelBlock];
+    const float *const light_was = context->block[kLightBlock], *const air_was = context->block[kAirBlock], *const flare_was = context->block[kFlareBlock];
     // (a shadow seen from another camera than the scene's isn't this one's to turn)
-    const bool shadows = (read >> kShadowBlock & 1) && shadow_was && !std::memcmp(shadow_was + kShadowWorld, view_block + kViewWorld, sizeof(Matrix));
-    const bool models = (read >> kModelBlock & 1) && model_was;
+    const bool shadows = (read & kReadsShadow) && shadow_was && !std::memcmp(shadow_was + kShadowWorld, view_block + kViewWorld, sizeof(Matrix));
+    const bool models = (read & kReadsModel) && model_was;
+    const bool lights = (read & kReadsLight) && light_was && lights_camera(light_was, view_block + kViewCamera);
+    const bool airs = (read & kReadsAir) && air_was && !std::memcmp(air_was + kAirClip, view_block + kViewClip, sizeof(Matrix));
+    const bool flares = (read & kReadsFlare) && flare_was && t_flare.seen && flare_was[kFlarePlace + 2] == 1 && flare_was[kFlarePlace + 3] == 0 &&
+                        !std::memcmp(t_flare.world_to_camera, view_block + kViewCamera, sizeof(Matrix));
+    if (!shadows && !models && !lights && !airs && !flares && !(read & kReadsView)) return;
+    if (lights) std::memcpy(light, light_was, sizeof light), context->block[kLightBlock] = light;
+    if (airs) std::memcpy(air, air_was, sizeof air), context->block[kAirBlock] = air;
+    if (flares) std::memcpy(flare, flare_was, sizeof flare), context->block[kFlareBlock] = flare;
     for (int k = 0; k < kTurns; ++k) {
         context->block[kViewBlock] = b->block[1 + k];
         Square m;
@@ -227,11 +300,18 @@ __attribute__((target("avx2"))) void constants(RenderContext* context, const Sta
             for (int i = 0; i < 16; ++i) model[i] = float(m[i / 4][i % 4]);
             context->block[kModelBlock] = model;
         }
+        if (lights) {
+            load(light_was, m), multiply(m, s->camera[k], m);
+            for (int i = 0; i < 16; ++i) light[i] = float(m[i / 4][i % 4]);
+        }
+        if (flares) turned_place(flare_was + kFlarePlace, s->camera[k], flare + kFlarePlace);
+        if (airs) std::memcpy(air + kAirClip, b->block[1 + k] + kViewClip, sizeof(Matrix));
         float* const r = results + size_t(k) * n * 4;
         std::memcpy(r, program->constants.data(), n * 16);
         run_program(context, program, r);
     }
     context->block[kViewBlock] = view_block, context->block[kShadowBlock] = shadow_was, context->block[kModelBlock] = model_was;
+    context->block[kLightBlock] = light_was, context->block[kAirBlock] = air_was, context->block[kFlareBlock] = flare_was;
 
     // (four components at a time: this runs for every stage that sees the camera, some hundreds a frame)
     const float* which[256];

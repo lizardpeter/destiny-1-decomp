@@ -16,4 +16,7 @@ void widen(Matrix& projection, float most);
 // program has run for the camera as it is: `values`, which go to `constants`, where the GPU reads them).
 void constants(RenderContext* context, const StageProgram* program, const float* values, float* constants);
 
+// The light whose flare this thread draws next: where it is in the world, and the camera it is seen by.
+void flare(const Matrix& world_to_camera, const float* point);
+
 }  // namespace d1::engine::gfx::late_latch
