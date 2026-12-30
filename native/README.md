@@ -103,6 +103,7 @@ with commented defaults. Environment variables override it:
 | `low_latency` | `D1_LOW_LATENCY=reflex` | what keeps frames from waiting in line for the GPU with old input: `auto` (default: `built-in`), `reflex`, `reflex-boost`, `anti-lag`, `built-in`, `off` ([low-latency.md](../docs/low-latency.md)) |
 | `late_latch` | `D1_LATE_LATCH=cpu` | what is done with the mouse's motion after a frame has read its input: `gpu` (default: the camera takes it, and the GPU turns the picture's camera once more right before it draws), `cpu` (only the camera), `off` ([docs/late-latch.md](../docs/late-latch.md)) |
 | `fps` | `D1_FPS` | frame-rate cap: 0 = unlimited (default). Frames are paced apart from the simulation: look and the camera follow the mouse every frame, the world advances on its own tick |
+| `motion_blur` | `D1_MOTION_BLUR=1` | the console's motion blur: towards the edges of the picture, while the view turns or moves (default: off, P0232) |
 | `tick_rate` | `D1_TICK_RATE` | simulation ticks per second (default 120; the console's is 30; 30-1000). Speeds and times are the same at any rate ([frame-scheduler.md](../docs/frame-scheduler.md)). Lower it if the processor can't keep up; the same for everyone in a fireteam |
 | `aim` | `D1_AIM=toggle` | aim down sights: `hold` (default) or `toggle` (press to aim, press again to stop) |
 | `discord`, `discord_app_id` | `D1_DISCORD=0`, `D1_DISCORD_APP_ID` | Discord Rich Presence over Discord's local IPC socket; needs the Discord desktop app and an application id |
@@ -159,8 +160,8 @@ Native renderer (`native/gfx`): the native asset loader is mandatory; engine obj
 
 ## Frame timing diagnostics
 
-Set `D1_NG_STATS=1` at launch. The existing frame watcher logs two additional
-lines every 15 seconds (P0178). Each line includes sample count, mean, median,
+The frame watcher logs two more lines
+every 15 seconds (P0178). Each line includes sample count, mean, median,
 95th percentile and 99th percentile in milliseconds. The percentiles use the
 nearest rank. The watcher reuses recorded timestamps after GPU completion.
 

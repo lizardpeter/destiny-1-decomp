@@ -24,10 +24,11 @@ struct Latch {
     int32_t counts[2] = {};          // the mouse's totals in it
     float turn[2] = {};              // yaw, pitch of one count more
     float low[2] = {}, high[2] = {}; // how far it may turn yet (yaw, pitch, radians)
+    int64_t made = 0;                // when (microseconds, steady clock)
     float most = 0;                  // the largest of these: how much wider the scene is culled
 };
 void set_latch(const Latch& latch);
-// The newest latch for a camera that looks this way; one that isn't live if there is none.
+// The newest latch, for a camera that looks this way or nearly (it may shake); one that isn't live if there is none.
 Latch latch_for(const float* forward);
 float latch_most();  // the newest one's
 

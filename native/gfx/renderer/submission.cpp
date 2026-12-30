@@ -252,7 +252,7 @@ void Renderer::submit_recorded(uint32_t list) {
         tr = prev_tr;
     }
     if (list != UINT32_MAX) {
-        if (nb::camera_latch().due({list})) begin_record(), nb::camera_latch().record(rc().cmd, {list}), submit();
+        nb::camera_latch().apply(list);
         submit_sub(list);
     }
     retire_completed();

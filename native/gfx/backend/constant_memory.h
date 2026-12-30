@@ -18,7 +18,7 @@ public:
         using namespace vk;
         const auto refuse = [](const char* what) { return log("native renderer: BLOCKER: no memory for the game's constants: %s", what), nullptr; };
         VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        ci.size = size, ci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;  // (storage: the late latch)
+        ci.size = size, ci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
         if (vkCreateBuffer(ctx.device, &ci, nullptr, &buffer_) != VK_SUCCESS) return refuse("the buffer");
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(ctx.device, buffer_, &req);

@@ -4,6 +4,7 @@
 // so calls go straight to a host function with the same System V signature (declared
 // D1_SYSV, which matters on Windows). Addresses are
 // eboot offsets documented in docs/findings-log.md; they are only valid for the 01.33 build.
+#include "../gfx/backend/latch_row.h"
 #include "d1/image.h"
 #include <algorithm>
 #include <atomic>
@@ -23,9 +24,6 @@
 #include <tuple>
 #include <mutex>
 #include "port.h"
-#ifndef D1_DX12
-#include "../gfx/backend/camera_latch.h"
-#endif
 #include "native_input.h"
 #include "native_system.h"
 #include "os.h"
@@ -539,13 +537,9 @@ bool mouse_look(float& yaw, float& pitch) {
 }
 LateLatch late_latch() {
     const int wish = __atomic_load_n(&settings().late_latch, __ATOMIC_RELAXED);
-#ifdef D1_DX12
-    // The same engine row builder feeds DX12's pre-submit CPU update.
     return wish == 0 ? LateLatch::Off : wish == 2 ? LateLatch::Gpu : LateLatch::Camera;
-#else
-    return wish == 0 ? LateLatch::Off : wish == 2 && nb::camera_latch().ready() ? LateLatch::Gpu : LateLatch::Camera;
-#endif
 }
+float latch_wait() { return nb::latch_use().wait.load(std::memory_order_relaxed); }
 void mouse_turn(float& yaw, float& pitch) { look_of(1, 1, yaw, pitch); }
 void mouse_totals(int32_t& x, int32_t& y) { d1::input::mouse_totals(x, y); }
 bool pending_mouse_look(float& yaw, float& pitch) {
@@ -581,6 +575,7 @@ WeaponRequest take_weapon_request() {
 }
 float mouse_zoom_exponent() { return float(mouse_settings().zoom_scale); }
 float mouse_ads_sensitivity() { return float(mouse_settings().ads); }
+bool motion_blur() { return __atomic_load_n(&settings().motion_blur, __ATOMIC_RELAXED); }
 float field_of_view() {
     float fov;
     __atomic_load(&settings().fov, &fov, __ATOMIC_RELAXED);

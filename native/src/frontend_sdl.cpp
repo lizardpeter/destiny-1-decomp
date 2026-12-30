@@ -974,7 +974,7 @@ bool open(int width, int height, Mode mode, int refresh_rate) {
 #endif
     // The keyboard and mouse: raw input on a thread of its own (Windows). No fallback to cursor input.
 #ifndef D1_DX12
-    d1::input::watch_mouse([](int32_t x, int32_t y) { d1::nb::camera_latch().mouse(x, y); });
+    d1::nb::camera_latch().mouse_from(d1::input::mouse_totals);
 #endif
     if (!d1::input::start_raw_input()) {
         d1::os::error_box("Windows refused raw keyboard and mouse input.\n\nDetails are in d1-native.log.");

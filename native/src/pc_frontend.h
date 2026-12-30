@@ -39,15 +39,18 @@ bool mouse_look(float& yaw, float& pitch);
 bool pending_mouse_look(float& yaw, float& pitch);
 bool pending_mouse_motion(int32_t& dx, int32_t& dy);
 // How the camera takes the motion of the last moment (late_latch in d1-native.cfg): not at all, as it is made (P0083), or
-// also by the GPU right before it draws the scene (P0147; Camera where the GPU can't).
+// also right before the frame goes to the GPU (P0147).
 enum class LateLatch { Off, Camera, Gpu };
 LateLatch late_latch();
+// The usual time from a camera to its frame going to the GPU, seconds.
+float latch_wait();
 // The look one count of the mouse gives (radians), and all the counts there have been (wrapping).
 void mouse_turn(float& yaw, float& pitch);
 void mouse_totals(int32_t& x, int32_t& y);
 // The exponent on the zoom slowdown for mouse look (mouse_zoom_scale; 1 = the game's own slowdown).
 float mouse_zoom_exponent();
 float mouse_ads_sensitivity();  // multiplies mouse look while zoomed (ads_sensitivity)
+bool motion_blur();             // the motion_blur setting
 float field_of_view();          // the fov setting in degrees as it is now (the settings panel changes it)
 // The menu cursor as a mouse pointer (P0022), called by the enhanced menu cursor update each frame a menu
 // cursor is on screen. While it keeps being called the mouse is released from look capture (the OS pointer

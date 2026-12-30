@@ -200,6 +200,7 @@ inline SettingsMenu settings_menu(const std::vector<int>& rates, const std::stri
     list = {{"0", "Unlimited"}};
     for (int f : {30, 60, 72, 90, 117, 120, 138, 141, 144, 160, 165, 180, 224, 237, 240, 300, 354, 360, 480}) list.push_back({std::to_string(f), std::to_string(f)});
     choice("fps", "Frame rate limit", "With G-Sync or FreeSync, a few below the refresh rate avoids tearing.", list);
+    choice("motion_blur", "Motion blur", "The console's blur towards the edges while the view turns.", {{"false", "Off"}, {"true", "On"}});
     number("fov", "Field of view", "In degrees; the console's is 72.", 60, 120, 1, 0);
     number("sensitivity", "Mouse sensitivity", "The same scale as Destiny 2 and Modern Warfare 2019 on the PC.", 0.05, 20, 0.05, 2);
     number("ads_sensitivity", "Aiming sensitivity", "Multiplies the sensitivity while you aim down sights.", 0.1, 5, 0.05, 2);

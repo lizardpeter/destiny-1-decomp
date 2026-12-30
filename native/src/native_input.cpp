@@ -94,9 +94,7 @@ void mouse_wheel(int notches) {
 }
 
 static std::atomic<uint32_t> g_total_x{0}, g_total_y{0};  // (one thread reports)
-static std::atomic<void (*)(int32_t, int32_t)> g_moved{nullptr};
 void mouse_totals(int32_t& x, int32_t& y) { x = int32_t(g_total_x.load(std::memory_order_acquire)), y = int32_t(g_total_y.load(std::memory_order_acquire)); }
-void watch_mouse(void (*moved)(int32_t, int32_t)) { g_moved = moved; }
 
 void mouse_motion(int64_t dx, int64_t dy) {
     if (!g_captured.load(std::memory_order_relaxed)) return;
@@ -105,7 +103,6 @@ void mouse_motion(int64_t dx, int64_t dy) {
     g_dy.fetch_add(dy, std::memory_order_relaxed);
     const uint32_t x = g_total_x.load(std::memory_order_relaxed) + uint32_t(dx), y = g_total_y.load(std::memory_order_relaxed) + uint32_t(dy);
     g_total_x.store(x, std::memory_order_release), g_total_y.store(y, std::memory_order_release);
-    if (const auto moved = g_moved.load(std::memory_order_acquire)) moved(int32_t(x), int32_t(y));
     if (!g_kbm_last.load(std::memory_order_relaxed)) {
         const int64_t d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
         if (g_motion_since_controller.fetch_add(d, std::memory_order_relaxed) + d >= kMouseUsedCounts)

@@ -1,4 +1,6 @@
-// Enhanced render views (P0147): the scene's is one the GPU may still turn, so it is culled wider by as much.
+// Enhanced render views. P0147: the scene's is one that may still be turned, so it is culled wider by as much. P0232: the
+// camera's motion blur is a setting. The game blurs the picture along what each pixel moved since the last frame, not in the
+// middle and fully at the edges; with a mouse every quick turn smeared it. Without it the engine leaves the pass out.
 #include "engine/gfx/render_view.h"
 
 #include <cstring>
@@ -22,6 +24,7 @@ D1_GAME_ABI void render_view_final_enhanced(RenderView* view, const uint8_t* ren
     render_view_final_with(view, renderer, camera, visibility, [](const RenderView& v, const uint8_t* r, Matrix& projection) {
         if (float most; late_latch::scene(v, r, most)) late_latch::widen(projection, most);
     });
+    if (!render::motion_blur()) view->motion_blur = 0;
 }
 D1_ENHANCED(00812d70, render_view_final_enhanced);
 

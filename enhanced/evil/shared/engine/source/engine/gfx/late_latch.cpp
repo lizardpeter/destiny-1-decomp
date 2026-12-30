@@ -148,7 +148,7 @@ bool scene(const RenderView& view, const void* renderer, float& most) {
     const omaha::late_look::Latch latch = omaha::late_look::latch_for(forward);
     if (!latch.live) return false;
     auto s = std::make_shared<Scene>();
-    s->renderer = renderer, s->most = most = latch.most;
+    s->renderer = renderer, s->most = most = latch.most, s->frame.made = latch.made;
     for (int i = 0; i < 2; ++i) s->frame.counts[i] = latch.counts[i], s->frame.turn[i] = latch.turn[i], s->frame.low[i] = latch.low[i], s->frame.high[i] = latch.high[i];
     std::memcpy(static_cast<void*>(&s->matrices[0]), &view.matrices, sizeof(ViewMatrices));
     // (what the engine makes a view's matrices from: 0x100 bytes of the view from its camera on)

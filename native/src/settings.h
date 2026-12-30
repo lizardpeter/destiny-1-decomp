@@ -61,6 +61,7 @@ struct Settings {
     // simulation ticks per second (the console's 30 until the systems tuned for 30 are fixed)
     int tick_rate = 120;
     // Discord Rich Presence
+    bool motion_blur = false;
     bool discord = true;
     std::string discord_app_id = "1559335126528426075";  // the "Destiny" Discord application
     // copy the game's own log messages into d1-native.log

@@ -1,20 +1,15 @@
-// The GPU's late latch (gfx/backend/camera_latch.h) on whatever Vulkan device there is (skipped without one): the turn
-// comes from the mouse's totals at that time, within the scene's limits, once a frame; the rows become the constants in
-// place, up to the end of the constant memory; with no turn nothing is written.
+// The late latch (gfx/backend/camera_latch.h): the turn comes from the mouse's totals when a scene's first list is handed
+// over, within its limits, once for all its lists; the rows become the constants in place; with no turn nothing is written.
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <vector>
 
 #include "backend/camera_latch.h"
-#include "backend/constant_memory.h"
-#include "vk/vk.h"
 
 namespace d1 {
 void log(const char*, ...) {}
 }  // namespace d1
 using namespace d1;
-using namespace d1::vk;
 
 namespace {
 int g_bad = 0;
@@ -22,45 +17,15 @@ void expect(bool ok, const char* what) {
     if (!ok) std::printf("FAILED: %s\n", what), ++g_bad;
 }
 bool near(float a, double b) { return std::fabs(double(a) - b) < 1e-5 * (1 + std::fabs(b)); }
+int32_t g_x = 0, g_y = 0;
 }  // namespace
 
 int main() {
-    static vk::Context ctx;
-    char error[512] = {};
-    if (!vk::create_context(ctx, -1, nullptr, 0, error, sizeof error)) return std::printf("skipped: %s\n", error), 0;
-    nb::GpuMemory memory;
-    memory.init(ctx);
-    constexpr uint64_t kSize = 128ull << 20;  // (what the game has: the most every GPU can bind as one storage buffer)
-    static nb::ConstantMemory memory_of_constants;
-    float* const constants = reinterpret_cast<float*>(memory_of_constants.open(ctx, memory, kSize));
-    if (!constants) return std::printf("FAILED: no memory\n"), 1;
-    const uint64_t at = memory_of_constants.base();
-    expect(memory_of_constants.offset(at + kSize - 16, 16) == kSize - 16 && memory_of_constants.offset(at + kSize - 16, 32) == UINT64_MAX &&
-           memory_of_constants.offset(at - 16, 16) == UINT64_MAX && memory_of_constants.offset(16, 16) == UINT64_MAX, "what is in it");
-
+    constexpr size_t kConstants = 4096;
+    alignas(16) static float constants[(kConstants + 1) * 4];
     static nb::CameraLatch latch;
-    if (!latch.open(ctx, memory, memory_of_constants.buffer(), at, kSize)) return std::printf("FAILED: open\n"), 1;
-    VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    pi.queueFamilyIndex = ctx.queue_family;
-    VkCommandPool pool;
-    vkCreateCommandPool(ctx.device, &pi, nullptr, &pool);
-    // The submission of these lists, after the GPU has done the ones before it.
-    const auto submit = [&](const std::vector<uint32_t>& handles) {
-        VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        ai.commandPool = pool, ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, ai.commandBufferCount = 1;
-        VkCommandBuffer cmd;
-        vkAllocateCommandBuffers(ctx.device, &ai, &cmd);
-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(cmd, &begin);
-        latch.record(cmd, handles);
-        vkEndCommandBuffer(cmd);
-        VkCommandBufferSubmitInfo ci{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-        ci.commandBuffer = cmd;
-        VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-        si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &ci;
-        expect(vkQueueSubmit2(ctx.queue, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS && vkDeviceWaitIdle(ctx.device) == VK_SUCCESS, "submit");
-    };
+    latch.open(uint64_t(constants), kConstants * 16);
+    const auto mouse = [](int32_t x, int32_t y) { g_x = x, g_y = y; };
     // n constants from `at` (in vec4) for a list, each with its own polynomial.
     const auto fill = [&](uint32_t slot, const void* list, size_t at, uint32_t n) {
         std::vector<const float*> to(n);
@@ -83,39 +48,51 @@ int main() {
             }
         return constants[(at + n) * 4] == 0;  // (and nothing after them)
     };
-
-    constexpr size_t kEarly = 1000, kLate = (127ull << 20) / 16;  // one place near each end
+    constexpr size_t kEarly = 1000, kLate = kConstants - 3;
     int list_a, list_b;
-    // counts across the wrap; the totals move between the camera and the GPU's look, and again between two submissions
-    latch.mouse(INT32_MAX - 9, 100);
-    uint32_t slot = latch.begin({{INT32_MAX - 9, 100}, {-0.001f, 0.002f}, {-0.1f, -0.1f}, {0.1f, 0.1f}});
+    // no mouse: no turn
+    uint32_t slot = latch.begin({{5, 5}, {1, 1}, {-1, -1}, {1, 1}});
+    fill(slot, &list_a, kEarly, 1), latch.recorded(&list_a, 1), latch.apply(1);
+    expect(turned(kEarly, 1, 0, 0), "without a mouse");
+    latch.mouse_from([](int32_t& x, int32_t& y) { x = g_x, y = g_y; });
+    // counts across the wrap; the totals move between the camera and the handing over, and again between two lists
+    slot = latch.begin({{INT32_MAX - 9, 100}, {-0.001f, 0.002f}, {-0.1f, -0.1f}, {0.1f, 0.1f}});
     expect(fill(slot, &list_a, kEarly, 130) && fill(slot, &list_b, kLate, 3), "rows");
     latch.recorded(&list_a, 7), latch.recorded(&list_b, 8);
-    expect(latch.due({7}) && !latch.due({9}), "due");
-    latch.mouse(int32_t(uint32_t(INT32_MAX) - 9 + 40), 110);
-    submit({7});
-    latch.mouse(5000, 5000);
-    submit({8});
+    mouse(int32_t(uint32_t(INT32_MAX) - 9 + 40), 110);
+    latch.apply(7), latch.apply(9);
+    mouse(5000, 5000);
+    latch.apply(8);
     expect(turned(kEarly, 130, -0.04, 0.02), "the turn is what the mouse did");
     expect(turned(kLate, 3, -0.04, 0.02), "one turn a frame, and the memory's end");
-    expect(!latch.due({7, 8}), "done with");
     // limits
-    latch.mouse(1000000, -1000000);
+    mouse(1000000, -1000000);
     slot = latch.begin({{0, 0}, {0.001f, 0.001f}, {-0.05f, -0.02f}, {0.03f, 0.05f}});
-    fill(slot, &list_a, kEarly, 4), constants[(kEarly + 4) * 4] = 0, latch.recorded(&list_a, 1), submit({1});
+    fill(slot, &list_a, kEarly, 4), constants[(kEarly + 4) * 4] = 0, latch.recorded(&list_a, 1), latch.apply(1);
     expect(turned(kEarly, 4, 0.03, -0.02), "the limits");
-    // no turn: not written, whatever the row says
-    latch.mouse(3, 4);
+    // no turn: not written, whatever the row says; and a list only once
+    mouse(3, 4);
     slot = latch.begin({{3, 4}, {0.001f, 0.001f}, {-1, -1}, {1, 1}});
-    fill(slot, &list_a, kEarly, 1), constants[kEarly * 4] = 42, latch.recorded(&list_a, 2), submit({2});
+    fill(slot, &list_a, kEarly, 1), constants[kEarly * 4] = 42, latch.recorded(&list_a, 2), latch.apply(2);
     expect(constants[kEarly * 4] == 42, "no turn, no write");
     // lists that come to nothing, and addresses that aren't constants
+    mouse(50, 50);
+    slot = latch.begin({{3, 4}, {0.001f, 0.001f}, {-1, -1}, {1, 1}});
     fill(slot, &list_a, kEarly, 1), latch.recorded(&list_a, UINT32_MAX);
     fill(slot, &list_b, kEarly, 1), latch.recorded(&list_b, 3), latch.dropped(3);
-    expect(!latch.due({3}), "dropped");
+    constants[kEarly * 4] = 42, latch.apply(3);
+    expect(constants[kEarly * 4] == 42, "dropped");
     const float elsewhere[4] = {};
     const float* const to = elsewhere;
     expect(!latch.rows(slot, &list_a, 1, &to), "not the constant memory");
-    std::printf("camera latch: %s on %s\n", g_bad ? "FAILED" : "ok", ctx.name);
+    // the log's figures, and the usual wait: up at once, down slowly
+    nb::latch_report();
+    nb::latch_use().wait = 0.010f;
+    float t[2];
+    nb::LatchFrame f{{0, 0}, {0.01f, 0.01f}, {-0.1f, -0.1f}, {0.1f, 0.1f}, 1000};
+    nb::latch_turn(f, 3, 4, t, 21000), nb::latch_turn(f, 100, 0, t, 1000), nb::latch_turn(f, 0, 0, t, 1000);
+    expect(near(nb::latch_use().wait, (0.010 + 0.010 * 0.2) * 0.98 * 0.98), "the usual wait");
+    expect(nb::latch_report().rfind("late latch: 2 of 3 frames turned to the newest mouse, by 4.30 degrees on average, 5.73 at most; 1 cut off", 0) == 0 && nb::latch_report().empty(), "the log's line");
+    std::printf("camera latch: %s\n", g_bad ? "FAILED" : "ok");
     return g_bad != 0;
 }

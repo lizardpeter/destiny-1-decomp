@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "../gfx/backend/latch_row.h"
 #include "../gfx/backend/low_latency.h"
 #include "../gfx/render_api.h"
 #include "frame_intervals.h"
@@ -46,7 +47,6 @@ void watch() {
     os::set_thread_name("frame delay");
     std::vector<double> ms;
     // P0178. Reuse recorded timestamps, outside the scheduling and queue locks.
-    const bool detailed = std::getenv("D1_NG_STATS") != nullptr;
     IntervalWindow intervals;
     double reported = now_ms();
     for (;;) {
@@ -65,7 +65,7 @@ void watch() {
             intervals.gap();
             continue;
         }
-        if (detailed) intervals.add(f.frame.start, f.frame.ready);
+        intervals.add(f.frame.start, f.frame.ready);
         ms.push_back(now - f.frame.start);
         const double secs = (now - reported) / 1000;
         if (secs < 15.0) continue;
@@ -75,7 +75,8 @@ void watch() {
         log("frame delay: %.1f ms on average from a frame's start (its input) to the GPU finishing it, %.1f ms at worst "
             "1 in 100; %.1f ms between frames, %.1f ms of it the GPU's, up to %zu frames at once",
             sum / double(ms.size()), ms[(ms.size() - 1) * 99 / 100], secs * 1000.0 / double(ms.size()), line().gpu(), line().take_most());
-        if (detailed) {
+        if (const std::string latch = nb::latch_report(); !latch.empty()) log("%s", latch.c_str());
+        {
             const auto window = intervals.take();
             const auto& a = window.starts;
             const auto& b = window.ready;

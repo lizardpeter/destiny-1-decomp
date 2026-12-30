@@ -50,6 +50,7 @@ bool pending_mouse_look(float& yaw, float& pitch) {
 void mouse_totals(int32_t& x, int32_t& y) { x = g_totals[0], y = g_totals[1]; }
 void mouse_turn(float& yaw, float& pitch) { yaw = -0.0005f, pitch = 0.00025f; }
 LateLatch late_latch() { return g_mode; }
+float latch_wait() { return 0.02f; }
 }  // namespace d1::render
 
 extern "C" {
@@ -108,7 +109,9 @@ uint64_t probe_run(uint64_t original, uint64_t seed, uint64_t cases, uint64_t* c
         if (!wrong && (a.live != live || b.live != live || late_look::latch_for(elsewhere).live)) wrong = "latch: wrong camera";
         if (!wrong && live) {
             if (a.counts[0] != g_totals[0] || b.counts[1] != g_totals[1]) wrong = "latch: wrong counts";
-            const float most = std::min(0.035f + 0.06f * l.rate + 2.0f * (g_pending ? std::max(std::fabs(g_late[0] * l.scale[0]), std::fabs(g_late[1] * l.scale[1])) : 0.0f), 0.21f);
+            const float need = 0.0175f + 0.04f * l.rate + (g_pending ? std::max(std::fabs(g_late[0] * l.scale[0]), std::fabs(g_late[1] * l.scale[1])) : 0.0f);
+            float most = 0.026f;
+            for (int i = 0; i < 3 && most < need; ++i) most *= 2.0f;
             const bool yaw = as_asked[0] && f[0] == f[0], pitch = as_asked[1] && f[1] == f[1];
             if (a.most != most || late_look::latch_most() != most || a.turn[0] != (yaw ? -0.0005f * l.scale[0] : 0) ||
                 a.turn[1] != (pitch ? 0.00025f * l.scale[1] : 0) || a.high[0] != (yaw ? most : 0) || a.low[0] != -a.high[0])

@@ -69,6 +69,9 @@ refresh_rate = 0               # [D1_REFRESH_RATE=240]
 #               FreeSync, cap fps a few frames under the refresh rate to avoid tearing.
 vsync = off-tearing            # [D1_VSYNC]
 
+# Motion blur: the console's blur towards the edges of the picture while the view turns or moves.
+motion_blur = false            # [D1_MOTION_BLUR=1]
+
 # Stats overlay: frame rate and times, delays, mouse reports, resolution. F3 switches it on and off in the game.
 overlay = false                # [D1_OVERLAY=1]
 
@@ -79,7 +82,7 @@ overlay = false                # [D1_OVERLAY=1]
 low_latency = auto             # [D1_LOW_LATENCY]
 
 # Late latch: the camera takes the mouse movement that comes in after a frame has begun.
-#   gpu   until the graphics card starts to draw the scene (the default)
+#   gpu   until the frame goes to the graphics card (the default)
 #   cpu   until the camera is made
 #   off
 late_latch = gpu               # [D1_LATE_LATCH]
@@ -255,6 +258,7 @@ static void apply_setting(const std::string& key, const std::string& v) {
     else if (key == "refresh_rate") s.refresh_rate = std::max(0, std::atoi(v.c_str()));
     else if (key == "vsync") s.vsync = v;
     else if (key == "overlay") s.overlay = truthy(v);
+    else if (key == "motion_blur") __atomic_store_n(&s.motion_blur, truthy(v), __ATOMIC_RELAXED);
     else if (key == "voice_chat") s.voice_chat = v;
     else if (key == "low_latency") s.low_latency = v;
     else if (key == "late_latch") __atomic_store_n(&s.late_latch, late_latch_of(v), __ATOMIC_RELAXED);
@@ -410,6 +414,7 @@ void load_settings(const std::string& path) {
     if (const char* v = getenv("D1_FOV")) s.fov = static_cast<float>(std::atof(v));
     if (const char* v = getenv("D1_OVERLAY")) s.overlay = truthy(v);
     if (const char* v = getenv("D1_VOICE_CHAT")) s.voice_chat = v;
+    if (const char* v = getenv("D1_MOTION_BLUR")) s.motion_blur = truthy(v);
     if (const char* v = getenv("D1_DISCORD")) s.discord = truthy(v);
     if (const char* v = getenv("D1_DISCORD_APP_ID")) s.discord_app_id = v;
     if (const char* v = getenv("D1_NAME")) s.name = v;
@@ -465,6 +470,7 @@ std::string running_setting_text(const std::string& key) {
     if (key == "mouse_invert") return m.invert ? "true" : "false";
     if (key == "aim") return s.aim_toggle ? "toggle" : "hold";
     if (key == "tick_rate") return std::to_string(s.tick_rate);
+    if (key == "motion_blur") return s.motion_blur ? "true" : "false";
     if (key == "overlay") return s.overlay ? "true" : "false";
     return {};
 }

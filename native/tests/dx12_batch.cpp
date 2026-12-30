@@ -35,6 +35,16 @@ int main() {
         pair[1].c[1][3] = 3;
         rows.apply(scenes, INT32_MAX, 7);
         CHECK(constants[4] == 0);
+        // Decided once a scene: all its lists turn alike.
+        rows.apply(scenes, INT32_MIN, 2);
+        CHECK(constants[4] == 0);
+        scenes.reset(), rows.reset();
+        rows.track(reinterpret_cast<unsigned char*>(constants), 32);
+        const auto second = scenes.add({{INT32_MAX, 7}, {1, 1}, {-2,-2}, {2,2}});
+        pair = rows.reserve(scenes, second, 2, valid);
+        CHECK(pair);
+        for (int j = 0; j < 6; ++j) pair[0].c[j][0] = float(j + 1);
+        pair[1].c[1][3] = 3;
         rows.apply(scenes, INT32_MIN, 2);
         // Yaw wraps to +1. Pitch clamps to -2.
         CHECK(constants[4] == 1 + 2 - 6 + 4 + 20 - 12);

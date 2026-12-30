@@ -7,6 +7,7 @@
 #include "omaha/player_control/view_facing.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 
@@ -30,29 +31,24 @@ Look get() {
 }
 
 namespace {
-Latch g_latches[4];  // (a frame's camera is made while the ones before it are still being drawn)
-uint32_t g_made = 0;
+Latch g_latch;  // the last camera's
 }  // namespace
 void set_latch(const Latch& latch) {
     std::lock_guard lock(g_mutex);
-    g_latches[g_made++ % 4] = latch;
+    g_latch = latch;
 }
+// The engine has one camera (026f1360), which the renderer takes before the next is made, so the last one's latch is the
+// one. (It was looked for among the last four by its direction: a camera that shakes, sprinting, could match an older
+// one's, and was turned by a frame too much or too little: B0395.)
 Latch latch_for(const float* forward) {
     std::lock_guard lock(g_mutex);
-    // Its own camera's, to the bit or nearly; else the newest, for a camera that shakes or is kicked after it has its
-    // direction: a frame's scene is made before the next frame's camera.
-    constexpr float kSame = 1.0f - 1e-6f, kShaken = 0.978f;  // (12 degrees)
-    for (uint32_t i = 1; i <= 4 && i <= g_made; ++i) {
-        const Latch& l = g_latches[(g_made - i) % 4];
-        if (l.forward[0] * forward[0] + l.forward[1] * forward[1] + l.forward[2] * forward[2] > kSame) return l;
-    }
-    if (!g_made) return {};
-    const Latch& l = g_latches[(g_made - 1) % 4];
+    constexpr float kShaken = 0.978f;  // (12 degrees: further off it is another camera)
+    const Latch& l = g_latch;
     return l.forward[0] * forward[0] + l.forward[1] * forward[1] + l.forward[2] * forward[2] > kShaken ? l : Latch{};
 }
 float latch_most() {
     std::lock_guard lock(g_mutex);
-    return g_made ? g_latches[(g_made - 1) % 4].most : 0.0f;
+    return g_latch.most;
 }
 }  // namespace late_look
 
@@ -75,11 +71,13 @@ void late_look::facing(int32_t slot, float* direction, bool first_person) {
         float turn[2];
         render::mouse_turn(turn[0], turn[1]);
         latch.live = first_person && render::late_latch() == render::LateLatch::Gpu;
-        // It may turn two degrees and what the mouse does in 60 ms, longer than a frame's way to the GPU, at most 12 degrees. (By
-        // the time, not by what this frame turned: a frame that came soon after the last has turned little, and the
-        // motion after it would be cut off. A flick that has only begun shows in the motion since the input.)
+        // How far it may turn yet: what the mouse does, at its rate now, in twice the usual time to the GPU, and a degree. The
+        // scene is culled as much wider, which costs time in every frame, so no more than needed; in steps, so that the
+        // early culling, made for the last camera's, holds for this one.
         const float begun = std::max(std::fabs(late[0] * look.scale[0]), std::fabs(late[1] * look.scale[1]));
-        latch.most = std::min(0.035f + 0.06f * look.rate + 2.0f * begun, 0.21f);
+        const float need = 0.0175f + 2.0f * render::latch_wait() * look.rate + begun;
+        latch.most = 0.026f;
+        while (latch.most < need && latch.most < 0.2f) latch.most *= 2.0f;
         for (int i = 0; i < 2; ++i) {
             const float off = std::remainder(facing[i] - look.before[i] - look.turn[i], kTurn);
             if (!(std::fabs(off) < kAsAsked)) continue;
@@ -94,6 +92,7 @@ void late_look::facing(int32_t slot, float* direction, bool first_person) {
     game_function<D1_GAME_ABI void(float, float, int32_t, float*)>(0x00914460)(facing[1], facing[0], player, direction);
     if (!first_person) return;
     std::copy(direction, direction + 3, latch.forward);
+    latch.made = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     set_latch(latch);
 }
 D1_GAME_ABI void view_facing_enhanced(int32_t slot, float* direction) {

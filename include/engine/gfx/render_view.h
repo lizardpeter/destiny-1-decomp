@@ -33,7 +33,9 @@ struct RenderView {
     Matrix early_projection; // +0x090 the one the early (predicted) culling uses
     float eye[4];            // +0x0d0
     uint8_t unknown_0e0[0x20];
-    uint8_t volumes[0x340];  // +0x100 (what the culling copies besides)
+    uint8_t volumes[0x2e0];  // +0x100 (what the culling copies besides)
+    int32_t motion_blur;     // +0x3e0 1: the picture is blurred along the camera's motion (0089d280, 0089e360)
+    uint8_t unknown_3e4[0x5c];
     uint32_t flags;          // +0x440 bit 1: nothing is culled for it
     uint32_t cull_flags;     // +0x444
     uint8_t unknown_448[0xc];
@@ -46,6 +48,7 @@ struct RenderView {
 static_assert(offsetof(RenderView, eye) == 0xd0);
 static_assert(offsetof(RenderView, distance_view) == 0x4e8);
 static_assert(offsetof(RenderView, volumes) == 0x100);
+static_assert(offsetof(RenderView, motion_blur) == 0x3e0 && offsetof(RenderView, flags) == 0x440);
 static_assert(offsetof(RenderView, stages) == 0x454);
 static_assert(offsetof(RenderView, kind) == 0x4e0);
 static_assert(offsetof(RenderView, matrices) == 0x4f0);

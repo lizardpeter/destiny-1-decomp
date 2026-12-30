@@ -13,12 +13,15 @@ namespace d1::dx12 {
 class CameraScenes {
     static constexpr uint32_t capacity = 64;
     std::array<nb::LatchFrame, capacity> frames{};
+    struct Turn { bool decided = false; float by[2] = {}; };
+    std::array<Turn, capacity> turns{};
     std::atomic<uint32_t> used{0};
     uint32_t base = 0;
 public:
     void reset() {
         base = (base + capacity) & 0x7fffffffu;
         used = 0;
+        turns.fill({});
     }
     uint32_t add(const nb::LatchFrame& frame) {
         const auto index = used.fetch_add(1, std::memory_order_relaxed);
@@ -29,6 +32,14 @@ public:
     const nb::LatchFrame* get(uint32_t ticket) const {
         const auto index = ticket - base;
         return index < capacity && index < used.load(std::memory_order_relaxed) ? &frames[index] : nullptr;
+    }
+    // Yaw and pitch of a scene, decided at its first use since reset(); null: an old ticket.
+    const float* turn(uint32_t ticket, int32_t x, int32_t y) {
+        const nb::LatchFrame* const f = get(ticket);
+        if (!f) return nullptr;
+        Turn& t = turns[ticket - base];
+        if (!t.decided) nb::latch_turn(*f, x, y, t.by), t.decided = true;
+        return t.by;
     }
     bool empty() const { return !used.load(std::memory_order_relaxed); }
 };
@@ -60,27 +71,17 @@ public:
         }
         return rows.data() + start;
     }
-    void apply(const CameraScenes& scenes, int32_t x, int32_t y) const {
+    void apply(CameraScenes& scenes, int32_t x, int32_t y) const {
         uint32_t last = UINT32_MAX;
-        float yaw = 0, pitch = 0;
+        const float* turn = nullptr;
         for (const auto& row : rows) {
             if (last != row.pad[1]) {
-                const auto* frame = scenes.get(row.pad[1]);
-                if (!frame) continue;
+                if (!(turn = scenes.turn(row.pad[1], x, y))) continue;
                 last = row.pad[1];
-                auto angle = [&](int axis, int32_t total) {
-                    const auto delta = int32_t(uint32_t(total) - uint32_t(frame->counts[axis]));
-                    return std::clamp(delta * frame->turn[axis], frame->low[axis], frame->high[axis]);
-                };
-                yaw = angle(0, x);
-                pitch = angle(1, y);
             }
-            if (yaw == 0 && pitch == 0) continue;
+            if (turn[0] == 0 && turn[1] == 0) continue;
             float result[4];
-            const auto& c = row.c;
-            for (int k = 0; k < 4; ++k)
-                result[k] = c[0][k] + yaw * (c[1][k] + yaw * c[3][k] + pitch * c[5][k])
-                                    + pitch * (c[2][k] + pitch * c[4][k]);
+            nb::latch_value(row, turn, result);
             std::memcpy(constants[row.pad[0]].data + row.to, result, sizeof result);
         }
     }

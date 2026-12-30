@@ -2,6 +2,7 @@
 #include "context.h"
 #include "../backend/window_wish.h"
 #include "os_tsc.h"
+#include "port.h"
 #include "frame_latency.h"
 #include <chrono>
 
@@ -87,6 +88,7 @@ void Display::present(int64_t arg, uint32_t* label, uint32_t value, Buffer* pixe
     changed.notify_all();
 }
 void Display::run() try {
+    double reported = frame_ms();
     for (;;) {
         std::unique_lock guard(lock);
         changed.wait(guard, [&] { return stopping || done < sent; });
@@ -95,6 +97,13 @@ void Display::run() try {
         guard.unlock();
         device.wait(job.fence);
         line.finished(job.sample, frame_ms());
+        if (const double now = frame_ms(); now - reported >= 15000) {
+            const auto s = line.recent(now);
+            d1::log("frame delay: %.1f ms from a frame's start (its input) to the GPU finishing it; %.1f fps, %.1f ms of a frame the GPU's, up to %zu frames at once",
+                s.delay, s.fps, s.gpu, line.take_most());
+            if (const std::string latch = nb::latch_report(); !latch.empty()) d1::log("%s", latch.c_str());
+            reported = now;
+        }
         device.publish_queries(job.frame, job.fence);
         guard.lock();
         if (job.label) std::atomic_ref(*job.label).store(job.value, std::memory_order_release);

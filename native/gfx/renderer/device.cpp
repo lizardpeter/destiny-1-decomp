@@ -181,7 +181,7 @@ uint8_t* Renderer::open_constant_memory(uint64_t size) {
     std::lock_guard lk(m);
     if (constant_memory.size()) return nullptr;
     uint8_t* const at = constant_memory.open(ctx, heap, size);
-    if (at) nb::camera_latch().open(ctx, heap, constant_memory.buffer(), constant_memory.base(), size);
+    if (at) nb::camera_latch().open(constant_memory.base(), size);
     return at;
 }
 
