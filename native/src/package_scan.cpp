@@ -441,7 +441,7 @@ bool convert_all_shaders(const std::string& app0, const std::string& cache_dir, 
 // had half of the processor, and each shader that wasn't there yet held its frame up for 30 to 200 ms (B0394).
 bool compile_all_shaders(const std::string& cache_dir, const Progress& progress) {
     std::remove((cache_dir + "/native_pipelines.bin.specs.v6").c_str());  // (held each pipeline again and again: B0285)
-    const std::string marker = cache_dir + "/precompiled", want = gcn::recompiler_build_id() + "|" + ng::gpu_name() + "\n";
+    const std::string marker = cache_dir + "/precompiled", want = gcn::recompiler_build_id() + "|" + ng::gpu_name() + "|" + ng::driver_id() + "\n";
     if (marked(marker, want)) {
         log("shader precompile: done on an earlier launch (this build, this GPU)");
         return true;

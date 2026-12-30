@@ -10,6 +10,15 @@ Counters counters() {
 }
 
 const char* gpu_name() { return g ? g->ctx.name : ""; }
+std::string driver_id() {
+    if (!g) return {};
+    VkPhysicalDeviceProperties2 of{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    vkGetPhysicalDeviceProperties2(g->ctx.gpu, &of);
+    const VkPhysicalDeviceProperties& p = of.properties;
+    char id[64];
+    std::snprintf(id, sizeof id, "%08x-%016llx", p.driverVersion, (unsigned long long)hash_bytes(p.pipelineCacheUUID, sizeof p.pipelineCacheUUID));
+    return id;
+}
 
 void print_stats() {
     if (!g) return;

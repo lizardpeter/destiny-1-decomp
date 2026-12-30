@@ -96,11 +96,11 @@ void Renderer::present(uint64_t addr) {
     uint32_t ww = 0, wh = 0;
     opt.window_size(ww, wh);
     // A swapchain another is to take the place of stays until the frames begun in its images are over.
-    const bool changing = !ww || !wh || sc.surface_lost || sc.stale(ww, wh);
+    const bool changing = !ww || !wh || sc.wants_surface() || sc.stale(ww, wh);
     sc.settled = !changing && sc.drawable;
     if (!drawn && changing) {
         if (!ww || !wh || sc.frames.any_drawn()) return;  // (minimised, or a frame or two)
-        if (sc.surface_lost) destroy_swapchain(false);
+        if (sc.wants_surface()) destroy_swapchain(false);
         if (!make_swapchain(ww, wh)) return;
         sc.settled = sc.drawable;
     }
@@ -163,10 +163,10 @@ void Renderer::end_frame() {
     const uint64_t now = now_ns();
     if (st.frames >= 30 && (!pcache_last_attempt_ns || now - pcache_last_attempt_ns >= 10000000000ull)) {
         std::unique_lock lk(pipe_m, std::try_to_lock);
-        if (lk.owns_lock() && (pipelines_built.load(std::memory_order_relaxed) != pcache_saved_pipelines ||
-                               !shaders_made.empty() || precompiled != pcache_saved_precompiled)) {
+        if (lk.owns_lock() && (pipelines_built.load(std::memory_order_relaxed) != specs_saved_pipelines ||
+                               !shaders_made.empty())) {
             pcache_last_attempt_ns = now;
-            save_pipeline_cache();
+            save_pipeline_specs();
             const uint64_t ns = now_ns() - now;
             st.t_cache_save += ns;
             st.max_cache_save = std::max(st.max_cache_save, ns);

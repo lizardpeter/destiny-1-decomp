@@ -49,6 +49,9 @@ struct WindowChain {
     // The result of an acquire or a present: true if the frame is on its way, else what to do is noted (a new chain, a new
     // surface).
     bool shown(VkResult r, const char* call);
+    // The surface is lost, or no good for another chain (B0400): one whose display was taken for exclusive fullscreen, once
+    // that is over, or one whose new chains are out of date as soon as they are shown.
+    bool wants_surface() const;
     bool surface_lost = false;
 
 private:
@@ -60,6 +63,8 @@ private:
     PresentMode want_mode_ = PresentMode::Immediate;
     uint64_t want_monitor_ = 0, refused_monitor_ = 0;
     bool outdated_ = false, made_exclusive_ = false, told_ = false;
+    bool had_display_ = false;           // the surface's display was a chain's alone
+    uint32_t shown_ = 0, short_lived_ = 0;  // presents of this chain; chains in a row that were out of date at once
     std::chrono::steady_clock::time_point again_ = std::chrono::steady_clock::time_point::max();  // the display wasn't given: asked for again then
 };
 

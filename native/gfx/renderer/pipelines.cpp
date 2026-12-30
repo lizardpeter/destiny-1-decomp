@@ -561,28 +561,24 @@ void Renderer::build_pipeline(PipelineJob& jr) {
     }
 }
 
-// Before the game runs: what precompile_shader made so far.
+// Before the game runs: what precompile_shader made. The driver's cache is hundreds of MB, and taking it out holds up every
+// pipeline the driver is asked for meanwhile, for seconds (B0401): never while the game runs. What a run adds to it is
+// little and quickly made again: links of parts that are in it already.
 void Renderer::save_precompiled() {
-    if (!opt.pipeline_cache || !pcache) return;
-    pcache_saved_precompiled = precompiled.load();
-    nb::save_pipeline_cache(ctx.device, pcache, opt.pipeline_cache);
+    if (opt.pipeline_cache && pcache) nb::save_pipeline_cache(ctx.device, pcache, opt.pipeline_cache);
 }
 
-// Written next to the game's data whenever enough new pipelines were built (the process ends
-// without a shutdown path, so there is no "on exit").
-void Renderer::save_pipeline_cache() {
-    const uint64_t saving_pipelines = pipelines_built.load(std::memory_order_relaxed);
-    if (!opt.pipeline_cache || !pcache || pcache_writing.load()) return;
-    pcache_saved_precompiled = precompiled.load();
+// Written next to the game's data whenever new pipelines were built (the process ends without a shutdown path, so there is
+// no "on exit"): which ones, for the next run to have them ready, and the shaders converted meanwhile. Some MB at most.
+void Renderer::save_pipeline_specs() {
+    if (!opt.pipeline_cache || specs_writing.load()) return;
     auto specs = std::make_shared<std::vector<DiskPipeSpec>>(pipe_specs);
     auto made = std::make_shared<nb::ShaderLibrary::Writer>(shader_library);
     made->swap(shaders_made);
-    pcache_saved_pipelines = saving_pipelines;
-    pcache_writing = true;
-    // (on a thread of its own: no frame waits for the driver's copy of its cache, hundreds of MB, or the disk)
+    specs_saved_pipelines = pipelines_built.load(std::memory_order_relaxed);
+    specs_writing = true;
     std::thread([this, specs, made, path = std::string(opt.pipeline_cache)] {
         made->flush();
-        nb::save_pipeline_cache(ctx.device, pcache, path);
         if (!specs->empty()) {
             const std::string sp_path = path + ".specs.v8", sp_tmp = sp_path + ".tmp";
             if (FILE* sf = std::fopen(sp_tmp.c_str(), "wb")) {
@@ -591,7 +587,7 @@ void Renderer::save_pipeline_cache() {
                 if (sok) std::remove(sp_path.c_str()), std::rename(sp_tmp.c_str(), sp_path.c_str());
             }
         }
-        pcache_writing = false;
+        specs_writing = false;
     }).detach();
 }
 

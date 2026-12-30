@@ -250,5 +250,6 @@ struct Counters {
 };
 Counters counters();
 const char* gpu_name();
+std::string driver_id();  // changes with what the driver's cache is good for
 
 }  // namespace d1::ng

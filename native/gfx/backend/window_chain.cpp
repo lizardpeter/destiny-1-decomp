@@ -2,6 +2,7 @@
 #include "window_chain.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "low_latency.h"
 
@@ -14,6 +15,10 @@ WindowWish& window_wish() {
     static WindowWish& w = *new WindowWish;
     return w;
 }
+namespace {
+constexpr uint32_t kSettled = 8;  // acquires and presents that went well: the chain fits its window
+}
+
 const char* present_mode_name(VkPresentModeKHR mode) {
     return mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "Immediate" : mode == VK_PRESENT_MODE_MAILBOX_KHR ? "Mailbox" : "Fifo";
 }
@@ -45,6 +50,10 @@ bool WindowChain::open(const Context& ctx, WindowSystem system, void* display, u
 bool WindowChain::stale(uint32_t w, uint32_t h) const {
     const WindowWish& wish = window_wish();
     return !chain || outdated_ || std::chrono::steady_clock::now() >= again_ || w != want_w_ || h != want_h_ || wish.mode.load() != want_mode_ || wish.monitor.load() != want_monitor_;
+}
+
+bool WindowChain::wants_surface() const {
+    return surface_lost || (had_display_ && !window_wish().monitor.load()) || short_lived_ >= 2;
 }
 
 VkSwapchainKHR WindowChain::make(const Context& ctx, uint32_t w, uint32_t h) {
@@ -130,10 +139,10 @@ void WindowChain::adopt(const Context& ctx, VkSwapchainKHR made, uint32_t frames
     for (auto* const all : {&ready, &acquired})
         for (VkSemaphore& s : *all) vkCreateSemaphore(ctx.device, &si, nullptr, &s);
     frames.reset(uint32_t(acquired.size()));
-    exclusive = false, again_ = std::chrono::steady_clock::time_point::max();
+    exclusive = false, again_ = std::chrono::steady_clock::time_point::max(), shown_ = 0;
     if (made_exclusive_) {
         const VkResult r = vkAcquireFullScreenExclusiveModeEXT(ctx.device, chain);
-        exclusive = r == VK_SUCCESS;
+        exclusive = r == VK_SUCCESS, had_display_ |= exclusive;
         if (!exclusive) again_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);  // (the window hasn't the focus yet)
         if (exclusive || told_) told_ = !exclusive;
         else told_ = true, log("native renderer: exclusive fullscreen: the display is not given yet (%d); asked for every second", int(r));
@@ -158,7 +167,7 @@ void WindowChain::retire(const Context& ctx) {
 void WindowChain::close(const Context& ctx) {
     retire(ctx);
     if (surface) vkDestroySurfaceKHR(ctx.instance, surface, nullptr);
-    surface = VK_NULL_HANDLE, surface_lost = false;
+    surface = VK_NULL_HANDLE, surface_lost = had_display_ = false, short_lived_ = 0;
 }
 
 bool WindowChain::acquire(const Context& ctx, uint64_t patience, WindowFrames::Frame& f) {
@@ -176,12 +185,18 @@ bool WindowChain::show(VkQueue queue, uint32_t image) {
 }
 
 bool WindowChain::shown(VkResult r, const char* call) {
-    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) return true;
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+        if (++shown_ > kSettled) short_lived_ = 0;
+        return true;
+    }
     if (r == VK_NOT_READY || r == VK_TIMEOUT) return false;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) {
         // (another program took the display, or the window lost the focus: taken again with the next chain)
         if (r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) exclusive = false;
-        outdated_ = true;
+        if (!std::exchange(outdated_, true)) {
+            short_lived_ += shown_ <= kSettled;
+            if (static int told = 0; told++ < 20) log("native renderer: the window's swapchain is out of date after %u calls (%s: %d)", shown_, call, int(r));
+        }
         return false;
     }
     static int logged = 0;

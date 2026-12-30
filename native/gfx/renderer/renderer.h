@@ -271,11 +271,10 @@ struct Renderer {
     bool geo_alloc(uint64_t size, int& block, uint64_t& off, bool device_local = false);
     void geo_free_now(int block, uint64_t off, uint64_t size);
     void geo_free_later(int block, uint64_t off, uint64_t size);
-    uint64_t pcache_saved_pipelines = 0;
-    std::atomic<bool> pcache_writing{false};
-    uint64_t pcache_saved_precompiled = 0;
+    uint64_t specs_saved_pipelines = 0;
+    std::atomic<bool> specs_writing{false};
     uint64_t pcache_last_attempt_ns = 0;
-    void save_pipeline_cache();
+    void save_pipeline_specs();
     std::unordered_map<uint64_t, std::unique_ptr<Image>> targets;   // (base, format, size)
     std::vector<std::unique_ptr<Image>> retired;                    // replaced targets (still referenced)
     std::unordered_map<uint64_t, std::unique_ptr<Shader>> shaders;
