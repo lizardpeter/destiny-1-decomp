@@ -28,6 +28,7 @@
 #include "../backend/render_targets.h"
 #include "../backend/pipeline_cache.h"
 #include "../backend/samplers.h"
+#include "../backend/pipeline_memo.h"
 #include "../backend/shader_library.h"
 #include "../backend/window_chain.h"
 #include "../content_hash.h"
@@ -166,7 +167,7 @@ struct Stats {
     uint64_t mips_filled = 0;                 // geometry cache uploads
     // CPU time per phase (ns): targets+textures pre-pass, the setters' state bound, the draw calls' pipelines and
     // commands; frames counted for averages
-    uint64_t predicated = 0, zpass_dumps = 0, t_bind = 0, t_vkimg = 0, t_heap = 0, t_tex_load = 0, t_pipe = 0, t_set = 0, t_cmd = 0, binds = 0, t_frames = 0, t_draws = 0, memo_hits = 0, memo_misses = 0;
+    uint64_t predicated = 0, zpass_dumps = 0, t_bind = 0, t_vkimg = 0, t_heap = 0, t_tex_load = 0, t_pipe = 0, t_set = 0, t_cmd = 0, binds = 0, t_frames = 0, t_draws = 0, memo_hits = 0;
     uint64_t t_wait = 0, t_submit = 0;  // waiting for the GPU (fences), vkQueueSubmit2
     // CPU time (ns) spent translating shaders and building pipelines, on whatever thread did it
     std::atomic<uint64_t> t_translate{0}, t_pipeline_build{0};
@@ -657,9 +658,7 @@ struct Renderer {
     static constinit thread_local Recorder* tr;  // this thread's recorder (null: the main one)
     Recorder& rc() { return tr ? *tr : main_rec; }
     std::atomic<uint64_t> submit_seq{0};
-    // pipeline() results by a hash of everything they depend on, valid for one targets_gen
-    struct PipeMemo { uint64_t key = 0, gen = 0; Pipeline* p = nullptr; };
-    std::vector<PipeMemo> pipe_memo = std::vector<PipeMemo>(1u << 14);
+    nb::PipelineMemo<Pipeline> pipe_memo;
     // submissions
     void begin_record();
     void submit(const VkSemaphoreSubmitInfo* wait = nullptr, const VkSemaphoreSubmitInfo* signal = nullptr);
@@ -852,7 +851,6 @@ struct Renderer {
     // Pipeline compiles run on their own threads, never on a thread that records draws or holds pipe_m:
     // a draw whose pipeline is not built yet builds it itself (st.waiting_pipeline), never skips.
     struct PipelineJob;
-    std::mutex memo_m;  // pipe_memo
     Pipeline* draw_pipeline(const Bound& dr, Image* const* colors, Image* depth, uint64_t key);
     bool pipeline_now(Pipeline* p);
     void build_pipeline(PipelineJob& j);
@@ -869,7 +867,6 @@ struct Renderer {
     VkPipeline fragment_library(VkShaderModule ps);
     void precompile_shader(bool vs, const gcn::Result& r);
     void save_precompiled();
-    void memo_put(uint64_t key, Pipeline* p);
     std::mutex compile_m;
     std::condition_variable compile_cv;
     std::deque<std::shared_ptr<PipelineJob>> compile_queue;

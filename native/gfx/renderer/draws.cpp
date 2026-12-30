@@ -5,23 +5,13 @@ namespace d1::ng {
 
 // A draw's pipeline: from the memo, else resolved here (shaders come from the shader cache).
 inline Pipeline* Renderer::draw_pipeline(const Bound& dr, Image* const* colors, Image* depth, uint64_t k) {
-    const size_t mask = pipe_memo.size() - 1;
-    {
-        std::lock_guard lk(memo_m);
-        for (size_t pr = 0; pr < 4; ++pr) {
-            PipeMemo& e = pipe_memo[(k + pr) & mask];
-            if (e.key == k && e.p) return ++st.memo_hits, e.p;
-            if (!e.p) break;
-        }
-        ++st.memo_misses;
-    }
+    if (Pipeline* const p = pipe_memo.get(k)) return p;
     std::lock_guard lk(pipe_m);
     Pipeline* p = pipeline_resolve(dr, colors, depth);
     if (p) {
         const uint64_t k2 = pipe_key(dr, colors, depth);  // (after translation published the slot masks)
-        std::lock_guard mk(memo_m);
-        memo_put(k, p);
-        if (k2 != k) memo_put(k2, p);
+        pipe_memo.put(k, p);
+        if (k2 != k) pipe_memo.put(k2, p);
     }
     return p;
 }

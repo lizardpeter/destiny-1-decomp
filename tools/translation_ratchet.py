@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The translation ratchet (AGENTS.md, "Native only: the translator may only shrink").
 
-The capture-and-replay renderer and the other console-translation code are measured by the markers in
+The console-translation code, the capture-and-replay renderer's above all, is measured by the markers in
 records/translation_ratchet.tsv. Each marker's count over the code may only go down:
 
   python3 tools/translation_ratchet.py              check: fail if any count is above its baseline, or

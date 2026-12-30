@@ -413,6 +413,10 @@ add_executable(frame-pace-test tests/frame_pace_test.cpp)
 target_include_directories(frame-pace-test PRIVATE src)
 add_test(NAME frame-pace COMMAND frame-pace-test)
 
+add_executable(pipeline-memo-test tests/pipeline_memo_test.cpp)
+target_include_directories(pipeline-memo-test PRIVATE gfx)
+add_test(NAME pipeline-memo COMMAND pipeline-memo-test)
+
 add_executable(low-latency-test tests/low_latency_test.cpp gfx/backend/low_latency.cpp)
 target_include_directories(low-latency-test PRIVATE gfx ${vulkan_headers_SOURCE_DIR}/include)
 add_test(NAME low-latency COMMAND low-latency-test)

@@ -60,14 +60,6 @@ uint64_t Renderer::pipe_key(const Bound& dr,uint64_t color_signature,uint64_t de
     return mix(mix(k,color_signature),depth_signature);
 }
 
-void Renderer::memo_put(uint64_t k, Pipeline* p) {  // (memo_m held)
-    const size_t mask = pipe_memo.size() - 1;
-    for (size_t pr = 0; pr < 4; ++pr) {
-        PipeMemo& e = pipe_memo[(k + pr) & mask];
-        if (!e.p || e.key == k || pr == 3) { e = {k, 1, p}; break; }
-    }
-}
-
 // The draw needs it now: build it here unless a compile thread already is, then wait for that.
 // A draw is never skipped for a pipeline that can be built (a skipped pass leaves its targets stale).
 bool Renderer::pipeline_now(Pipeline* p) {

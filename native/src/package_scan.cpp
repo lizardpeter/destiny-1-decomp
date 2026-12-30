@@ -475,6 +475,7 @@ bool compile_all_shaders(const std::string& cache_dir, const Progress& progress)
 
 bool prepare_shaders(const std::string& app0, const std::string& cache_dir, const Progress& progress) {
     if (!convert_all_shaders(app0, cache_dir, progress) || !compile_all_shaders(cache_dir, progress)) return false;
+    ng::hold_shader_library();  // (now that it is complete)
     std::thread([app0, cache_dir] { check_shaders(app0, cache_dir); }).detach();
     return true;
 }

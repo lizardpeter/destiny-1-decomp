@@ -43,7 +43,7 @@ far. Edge work is not a substitute for replacing the core. From now on:
 - The core is replaced first: draws, clears and copies are recorded on Vulkan command buffers at the
   engine's call (docs/native-port-plan.md, "Recording at the call"). Edge work is done only when the
   core step in hand needs it, in the same change.
-- Progress is the translator's size. A session that does not shrink it materially (hundreds of lines,
+- (While there was a translator; since 2026-12 its markers are at 0, and this point is history.) Progress is the translator's size. A session that does not shrink it materially (hundreds of lines,
   not single digits) has not made progress, whatever else it did; say so plainly when reporting.
 - Probes that compare a new path against the translator are fine, but they do not make the translator
   smaller; do not spend sessions on them.
@@ -63,9 +63,10 @@ graphics backend:
   of time or at load, cached. That is the only conversion allowed.
 
 **Hard rules.**
-1. Do not change, extend, fix or optimise the capture-and-replay renderer (what the ratchet's first row counts:
-   `native/gfx/renderer/`, `native/gfx/render_api.h`, `native/src/device/`) or any other translation code, except to delete it, unless the owner
-   explicitly asks for that change as a named stopgap. Its size may only shrink.
+1. The capture-and-replay renderer is gone: every marker of it in `records/translation_ratchet.tsv` is at 0 and stays there. What is in
+   `native/gfx/renderer/` and `native/src/device/` is the native renderer, to be worked on like any other code (its size was limited too
+   until 2026-12-29, when the owner lifted that). Do not bring translation code back, and do not extend or optimise any that is found
+   elsewhere, except to delete it, unless the owner explicitly asks for that change as a named stopgap.
 2. Never write native code that reads the engine's PS4 state: device-struct offsets, register words,
    T#/S#/V# descriptors, PM4, or addresses and descriptor words matched to resources. Never keep a side
    table keyed by engine object addresses: the engine object holds the native handle.
@@ -78,7 +79,7 @@ graphics backend:
    (docs/native-port-plan.md, "Native backend") instead.
 
 **Enforced by CI** (`tools/translation_ratchet.py`, workflow `check`): the markers of the translation
-layer in `records/translation_ratchet.tsv` (the translator's size; draw records; device-struct reads;
+layer in `records/translation_ratchet.tsv` (draw records; device-struct reads;
 T#/S# decodes; targets matched by words or address; resources looked up by address; PS4 descriptors
 written; Gnm helper calls; guest memory watched) may only go down. A commit that lowers one lowers its
 baseline in the same commit. A baseline is raised only on the owner's explicit request, and the commit

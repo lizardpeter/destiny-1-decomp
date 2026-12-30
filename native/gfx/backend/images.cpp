@@ -176,12 +176,14 @@ void Images::destroy(Image& img) {
 
 VkImageView Images::attachment_view(Image& img, uint32_t slice) {
     VkImageView& view = img.is3d ? img.slice_attachments[slice] : img.attachment;
-    if (view || !(img.is3d || img.att_aspect)) return view;
+    if (const VkImageView made = std::atomic_ref(view).load(std::memory_order_acquire); made || !(img.is3d || img.att_aspect)) return made;
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = img.image, vci.viewType = VK_IMAGE_VIEW_TYPE_2D, vci.format = img.format;
     vci.subresourceRange = {img.is3d ? VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT) : img.att_aspect, 0, 1, img.is3d ? slice : 0, 1};
-    vkCreateImageView(ctx_->device, &vci, nullptr, &view);
-    return view;
+    VkImageView made = VK_NULL_HANDLE;
+    vkCreateImageView(ctx_->device, &vci, nullptr, &made);
+    std::atomic_ref(view).store(made, std::memory_order_release);
+    return made;
 }
 
 ViewHandle Images::sampled_view(Image& img_, VkImageViewType type, VkComponentMapping comp, uint32_t base_level,

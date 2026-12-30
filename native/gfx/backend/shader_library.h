@@ -3,15 +3,17 @@
 // first drawn. A shader's place in it is named by its content alone, so the file is the same in every run.
 //
 // The file: the recompiler's build id, then chunks. A chunk is an index (key, code, slots, place of each
-// record) and its records, each packed on its own: starting reads the indexes, and a draw's shader is one read
-// of a few KiB. Chunks are only ever appended; one cut short by a crash is dropped at the next start.
+// record) and its records, each packed on its own: starting reads the indexes, and hold() the rest, so that a draw's
+// shader never waits for the disk (B0399). Chunks are only ever appended; one cut short by a crash is dropped at the next start.
 #pragma once
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <atomic>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -58,10 +60,14 @@ class ShaderLibrary {
 public:
     ShaderLibrary() = default;
     ShaderLibrary(const ShaderLibrary&) = delete;
-    ~ShaderLibrary() { if (file_) std::fclose(file_); }
+    ~ShaderLibrary();
     // Offline compilers must never repair, replace or truncate the input library.
     static bool visit_file(const std::string& path, const std::function<void(uint64_t, bool, const gcn::Result&)>& each);
     void open(const std::string& path);  // reads the index; a file of another recompiler is started over
+    // Reads all of the file into memory, on a thread of its own: some 250 MiB, still packed. Until a part is there it
+    // comes from the file. What is appended later stays with the file.
+    void hold();
+    uint64_t held() const { return held_.load(std::memory_order_acquire); }  // bytes in memory so far
     bool find(uint64_t key, gcn::Result& out) const;
     bool has(uint64_t key) const;
     // The texture slots a program reads, if any variant of it is in the library.
@@ -111,6 +117,10 @@ private:
     std::vector<Chunk> chunks_;
     mutable std::mutex file_m_;
     mutable std::FILE* file_ = nullptr;  // (for reading, opened at the first read)
+    std::vector<uint8_t> bytes_;         // the file's first ones; the first held_ are there
+    std::atomic<uint64_t> held_{0};
+    std::atomic<bool> stop_{false};
+    std::thread holder_;
 };
 
 // One program converted ahead of time, in each variant its code can be drawn with. Returns how many were made

@@ -73,8 +73,8 @@ void print_stats() {
         log("native renderer: per draw (%.0f draws per frame, %.0f%% recorded in parallel): pipeline %.0f ns, the draw %.0f ns; "
             "%.1f state bindings per draw, %.0f ns each (summed over threads) | pipeline memo %llu hits, %llu misses",
             n / std::max(1.0, double(s.frames - s.t_frames)), 100.0 * double(g->par_draws) / n, double(s.t_pipe) / n, double(s.t_cmd) / n,
-            double(s.binds) / n, s.binds ? double(s.t_set) / double(s.binds) : 0.0, (unsigned long long)s.memo_hits, (unsigned long long)s.memo_misses);
-    s.memo_hits = s.memo_misses = 0, g->par_draws = 0;
+            double(s.binds) / n, s.binds ? double(s.t_set) / double(s.binds) : 0.0, (unsigned long long)s.memo_hits, (unsigned long long)g->pipe_memo.take_misses());
+    s.memo_hits = 0, g->par_draws = 0;
     if (const double f = double(s.frames - s.t_frames); f > 0 && g->list_rec)
         log("native renderer: lists recorded on the engine's threads: %.1f per frame, %.2f ms per frame of their time "
             "(%.2f ms waiting for the renderer lock) | submitting them %.2f ms per frame",

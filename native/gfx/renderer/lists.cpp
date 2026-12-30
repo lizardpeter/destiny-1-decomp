@@ -26,13 +26,24 @@ void Renderer::recording_targets(ListRecording& L, const uint32_t* color_refs, u
 // The render pass of the list's targets, begun or gone on with, for a draw or clear, and what follows from the pass
 // due (the viewport, the depth state, the pipeline's formats).
 bool Renderer::open_pass(ListRecording& L, const PassClear* clear) {
-    bool cleared;
-    {
-        ListScope sc(*this, L);
+    const auto begin = [&] {
         for (Image* x : L.colors)
             if (x) x->last_used = L.R.submit_no;
         if (L.depth) L.depth->last_used = L.R.submit_no;
-        cleared = begin_pass(L, clear);
+        return begin_pass(L, clear);
+    };
+    // A pass is the list's own: its command buffer, its slot, its images' order. Only the list's first needs the renderer's
+    // lock, for the slot, and a target's first, for its view.
+    const auto made = [](Image* x) { return !x || nb::Images::attachment_view_made(*x); };
+    bool cleared;
+    if (L.R.cur != UINT32_MAX && std::all_of(std::begin(L.colors), std::end(L.colors), made) && made(L.depth)) {
+        Recorder* const prev = tr;
+        tr = &L.R;
+        cleared = begin();
+        tr = prev;
+    } else {
+        ListScope sc(*this, L);
+        cleared = begin();
     }
     L.pass_open = true, L.pass_key = L.R.pass_key;
     L.color_sig = color_format_signature(L.colors), L.depth_sig = depth_format_signature(L.depth);

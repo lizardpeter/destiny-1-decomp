@@ -72,6 +72,8 @@ public:
                             bool depth_aspect, bool stencil_aspect);
     // What a pass draws into: img's first level, of a 3D image one slice. Made once.
     VkImageView attachment_view(Image& img, uint32_t slice = 0);
+    // It is there already: attachment_view needs no lock then (a 3D image has one for each slice: not told).
+    static bool attachment_view_made(Image& img) { return !img.is3d && std::atomic_ref(img.attachment).load(std::memory_order_acquire); }
     uint64_t view_create_failed = 0;  // (statistics)
 
 private:

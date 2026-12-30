@@ -227,6 +227,9 @@ int ShaderConverter::convert(const uint8_t* obj, bool vs) {
     return out_ ? nb::convert_shader(g->shader_library, out_->w, parse_shader(obj, vs), vs) : -1;
 }
 
+void hold_shader_library() {
+    if (g) g->shader_library.hold();
+}
 void shader_library_state(uint64_t& shaders, uint64_t& bytes) {
     shaders = g ? g->shader_library.size() : 0, bytes = g ? g->shader_library.file_bytes() : 0;
 }

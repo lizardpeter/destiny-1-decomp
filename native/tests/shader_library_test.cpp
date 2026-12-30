@@ -4,6 +4,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <chrono>
 #include <filesystem>
 #include <thread>
 #include <vector>
@@ -159,13 +160,30 @@ int main() {
         for (uint32_t c = 0; lib.read_chunk(c, [&](bool vs, const Result&) { read += vs; }); ++c) {}
         CHECK(read == 1200);
     }
+    // held in memory: found without the file, and what is added later is found as well
+    {
+        ShaderLibrary lib;
+        lib.open(path);
+        lib.hold(), lib.hold();
+        for (int i = 0; i < 5000 && lib.held() < lib.file_bytes(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(lib.held() == lib.file_bytes());
+        const std::string away = path + ".away";
+        std::filesystem::rename(path, away);
+        Result r, x;
+        CHECK(lib.find(kv, r) && r.spirv == recompile(shader_desc(gv, false, as_volume, true, nullptr)).spirv);
+        std::filesystem::rename(away, path);
+        const uint64_t before = lib.held();
+        x.spirv.assign(500, 7);
+        { ShaderLibrary::Writer out(lib); out.add(1ull << 61, 1, true, x); }
+        CHECK(lib.file_bytes() > before && lib.find(1ull << 61, r) && r.spirv == x.spirv);
+    }
     // a crash while writing: the last chunk is dropped, the rest stays, and the file goes on from there
     std::filesystem::resize_file(path, std::filesystem::file_size(path) - 7);
     {
         ShaderLibrary lib;
         lib.open(path);
         Result r;
-        CHECK(lib.find(kv, r) && lib.size() < 1202);
+        CHECK(lib.find(kv, r) && !lib.find(1ull << 61, r));
         { ShaderLibrary::Writer out(lib); CHECK(convert_shader(lib, out, gp, false) >= 1); }
         CHECK(lib.find(kp, r));
     }

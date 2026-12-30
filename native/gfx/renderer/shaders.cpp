@@ -123,13 +123,7 @@ void Renderer::warm_shader_specs(const uint8_t* obj, bool vs, uint64_t res) {
         Pipeline* p = pipeline_resolve(d, c_ptrs, d_ptr);
         if (!p) spec_warmed[i] = 0;
         if (p) {
-            const uint64_t pk = pipe_key(d, c_ptrs, d_ptr);
-            std::lock_guard mk(memo_m);
-            const size_t mask = pipe_memo.size() - 1;
-            for (size_t pr = 0; pr < 4; ++pr) {
-                PipeMemo& me = pipe_memo[(pk + pr) & mask];
-                if (!me.p || me.key == pk) { me = {pk, 1, p}; break; }
-            }
+            pipe_memo.put(pipe_key(d, c_ptrs, d_ptr), p);
         }
     }
 }

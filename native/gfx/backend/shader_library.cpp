@@ -1,6 +1,7 @@
 #include "shader_library.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -121,7 +122,33 @@ void ShaderLibrary::open(const std::string& path) {
     log("shader library: %zu converted shaders, %.1f MiB%s", places_.size(), double(at) / 1048576.0, at != size ? " (the last chunk was cut short: dropped)" : "");
 }
 
+ShaderLibrary::~ShaderLibrary() {
+    stop_ = true;
+    if (holder_.joinable()) holder_.join();
+    if (file_) std::fclose(file_);
+}
+
+void ShaderLibrary::hold() {
+    std::lock_guard lk(m_);
+    if (holder_.joinable() || !end_ || path_.empty()) return;
+    bytes_.resize(end_);
+    holder_ = std::thread([this, path = path_] {
+        const auto t0 = std::chrono::steady_clock::now();
+        FILE* const f = std::fopen(path.c_str(), "rb");
+        uint64_t at = 0;
+        while (f && !stop_ && at < bytes_.size()) {
+            const size_t n = std::fread(bytes_.data() + at, 1, std::min<uint64_t>(4u << 20, bytes_.size() - at), f);
+            if (!n) break;
+            held_.store(at += n, std::memory_order_release);
+        }
+        if (f) std::fclose(f);
+        if (!stop_) log("shader library: %.1f of %.1f MiB in memory after %.1f s", double(at) / 1048576.0, double(bytes_.size()) / 1048576.0,
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    });
+}
+
 bool ShaderLibrary::read(uint64_t at, void* out, size_t n) const {
+    if (at + n <= held()) return std::memcpy(out, bytes_.data() + at, n), true;
     std::lock_guard lk(file_m_);
     if (!file_) file_ = std::fopen(path_.c_str(), "rb");
     return file_ && !std::fseek(file_, long(at), SEEK_SET) && std::fread(out, 1, n, file_) == n;

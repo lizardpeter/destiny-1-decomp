@@ -217,6 +217,7 @@ private:
     std::unique_ptr<Out> out_;
 };
 void shader_library_state(uint64_t& shaders, uint64_t& bytes);
+void hold_shader_library();  // from here on in memory, so that no draw waits for the disk
 // Then the driver's code for one part of the library (0, 1, ... until false), into the pipeline cache. Any thread.
 bool precompile_shaders(uint32_t part, std::atomic<uint32_t>& done);
 void save_precompiled();  // the pipeline cache to the disk, before the game runs
