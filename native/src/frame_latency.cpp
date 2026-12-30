@@ -75,6 +75,9 @@ void watch() {
         log("frame delay: %.1f ms on average from a frame's start (its input) to the GPU finishing it, %.1f ms at worst "
             "1 in 100; %.1f ms between frames, %.1f ms of it the GPU's, up to %zu frames at once",
             sum / double(ms.size()), ms[(ms.size() - 1) * 99 / 100], secs * 1000.0 / double(ms.size()), line().gpu(), line().take_most());
+        const auto parts = line().take_parts();
+        log("frame line: each frame lay ready %.1f ms behind the one before it, the GPU waited %.1f ms for one, the last list came %.1f ms after the first",
+            parts.waited, parts.idle, parts.rest);
         if (const std::string latch = nb::latch_report(); !latch.empty()) log("%s", latch.c_str());
         {
             const auto window = intervals.take();

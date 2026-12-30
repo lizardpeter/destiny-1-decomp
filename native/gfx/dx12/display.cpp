@@ -101,6 +101,9 @@ void Display::run() try {
             const auto s = line.recent(now);
             d1::log("frame delay: %.1f ms from a frame's start (its input) to the GPU finishing it; %.1f fps, %.1f ms of a frame the GPU's, up to %zu frames at once",
                 s.delay, s.fps, s.gpu, line.take_most());
+            const auto parts = line.take_parts();
+            d1::log("frame line: each frame lay ready %.1f ms behind the one before it, the GPU waited %.1f ms for one, the last list came %.1f ms after the first",
+                parts.waited, parts.idle, parts.rest);
             if (const std::string latch = nb::latch_report(); !latch.empty()) d1::log("%s", latch.c_str());
             reported = now;
         }

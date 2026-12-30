@@ -20,6 +20,7 @@ public:
     struct Frame {
         uint64_t number = 0;           // from 1; 0: none
         double start = 0, ready = 0;   // ready: the GPU could have begun
+        double all = 0;                // its last list was with the queue
     };
     // `world`: how far the world's time in this frame is from `now` (WorldClock).
     uint64_t start(double now, double* world = nullptr) {
@@ -49,7 +50,7 @@ public:
     void handed(double now) {
         std::lock_guard lk(m_);
         if (!ready_) ready_ = now, ready_ours_ = ours() < started_.size();
-        handed_.push_back({ready_, ready_ours_});
+        handed_.push_back({ready_, now, ready_ours_});
         ready_ = 0;
     }
     // The number of the oldest started frame, whose lists the GPU gets now (0: none).
@@ -67,9 +68,10 @@ public:
         if (!h.ours) return {};
         Frame f = started_.front();
         started_.pop_front();
-        f.ready = h.ready;
+        f.ready = h.ready, f.all = h.all;
         if (!counted) return {};
-        pace_.prepared(f.ready - f.start);
+        // (its later lists are still made while the GPU draws the first ones: they have to come before it runs out)
+        pace_.prepared(std::max(f.ready - f.start, h.all - f.start - kCovered * pace_.gpu()));
         drawing_.push_back(f);
         return f;
     }
@@ -81,7 +83,11 @@ public:
         changed_.notify_all();
         if (!counted) return;
         pace_.drawn(std::max(0.0, now - std::max(done_, f.ready)));
-        if (done_ > 0) clock_.finished(now - done_);
+        if (done_ > 0) {
+            clock_.finished(now - done_);
+            ++parts_.frames, parts_.waited += std::max(0.0, done_ - f.ready), parts_.idle += std::max(0.0, f.ready - done_);
+            parts_.rest += std::max(0.0, f.all - std::max(done_, f.ready));
+        }
         done_ = now;
         history_.add({now, now - f.start, pace_.gpu()});
     }
@@ -98,7 +104,7 @@ public:
             double begun = std::max(done_, !drawing_.empty() ? drawing_.front().ready : !handed_.empty() ? handed_.front().ready : 0);
             bool waiting = ready_ != 0;
             if (waiting && !on_gpu) {  // (nothing keeps the GPU from it: as good as there, even if its flip never comes)
-                waiting = false, on_gpu = 1, begun = ready_;
+                waiting = false, on_gpu = 1, begun = std::max(done_, ready_);
                 if (ready_ours_ && on_cpu) --on_cpu;
             }
             const double due = pace_.next(on_cpu, waiting, on_gpu, begun, now);
@@ -116,6 +122,20 @@ public:
         std::lock_guard lk(m_);
         return history_.summary(now);
     }
+    // Where the frames finished since the last call were held up, in ms a frame.
+    struct Parts {
+        size_t frames = 0;
+        double waited = 0;  // ready, behind the frame before on the GPU
+        double idle = 0;    // the GPU had nothing to do before it was ready
+        double rest = 0;    // from the GPU's start with it until its last list was there
+    };
+    Parts take_parts() {
+        std::lock_guard lk(m_);
+        Parts p = std::exchange(parts_, {});
+        const double n = double(std::max<size_t>(p.frames, 1));
+        p.waited /= n, p.idle /= n, p.rest /= n;
+        return p;
+    }
     size_t take_most() {  // the most frames on their way at once since the last call
         std::lock_guard lk(m_);
         return std::exchange(most_, 0);
@@ -124,7 +144,8 @@ public:
 private:
     // While booting the engine flips without having started a frame: such a flip is nobody's, and must not be taken for
     // the frame that starts next.
-    struct Handed { double ready; bool ours; };
+    struct Handed { double ready, all; bool ours; };  // (its first list ready, its last with the queue)
+    static constexpr double kCovered = 0.7;  // of the GPU's time for a frame: what is left when the last list has to be there
     size_t ours() const { return size_t(std::count_if(handed_.begin(), handed_.end(), [](const Handed& h) { return h.ours; })); }
 
     std::mutex m_;
@@ -136,6 +157,7 @@ private:
     double done_ = 0;                      // when the GPU finished the last one
     uint64_t number_ = 0;
     size_t most_ = 0;
+    Parts parts_;
     Pace pace_;
     WorldClock clock_;
     FrameHistory history_;

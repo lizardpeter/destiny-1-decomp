@@ -71,7 +71,7 @@ def main(eboot):
             tc = lib.probe_tc()
             out = (C.c_uint64 * (1 << 16))()
             rng = random.Random(10)
-            checked = paced = passes = 0
+            checked = paced = passes = asked = 0
             for case in range(CASES):
                 seed = rng.getrandbits(64)
                 iterations = rng.randrange(1, 40)
@@ -93,10 +93,12 @@ def main(eboot):
                 lib.probe_case(seed, iterations)
                 mode, = struct.unpack_from("<i", (C.c_char * 4).from_address(tc), 0)
                 start0, = struct.unpack_from("<q", (C.c_char * 0x18).from_address(sched), 0x10)
-                lib.probe_started()
+                lib.probe_started(), lib.probe_unasked()
                 log = run(lib, mem, lib.recon_enhanced, seed, iterations, shared, state, out)
                 # (the probe's datum always or never has passes left: the last case's may have ended in a first one)
                 started = lib.probe_started()
+                asked += started
+                assert lib.probe_unasked() == 0, (case, "a frame started without asking when it may")
                 assert not lib.probe_passes_left() or started <= 1, (case, "a further pass counted as a frame", started)
                 if mode != 1:
                     continue
@@ -123,7 +125,7 @@ def main(eboot):
                     i += 1 + ARGUMENTS.get(tag, 0)
             print(f"enhanced main_loop: {CASES} cases identical to the original at the tick period; {checked} frame "
                   f"starts at periods 0 / 5 ms / 100 ms kept their pacing, {paced} of them the GPU's; {passes} further "
-                  "passes at once", flush=True)
+                  f"passes at once; {asked} frames asked first when they may start", flush=True)
 
 
 if __name__ == "__main__":

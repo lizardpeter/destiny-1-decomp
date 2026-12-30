@@ -362,3 +362,22 @@ several shots a tick (`006fe1c0`); at 60 ticks a rate between 30 and 60 would co
 Functions of the camera stage's list that do not use the tick's length: `008fe9b0`, `008ffd80`, `00908220`,
 `00923e00`, `006ba8c0`, `006ea050`, `0094ce00`, `008dd4e0`. `006563d0` does once (`0062b330`, a prediction one tick
 ahead, which adds nothing up).
+
+## The frame cap and the GPU's pacing (B0398)
+
+The loop wakes `kStartsEarly` (13 us) before a frame is due and starts it then. Whatever holds a frame back besides its due time has
+to be asked within those 13 us as well. Until B0398 the pacing was asked only once the due time was past: with a cap (`fps`), most frames
+started without it and lay behind the GPU. To check any change here, run with a cap and without one.
+
+The pacing plans with the CPU time that 85 of 100 frames stay under, over the last 16, and with the last list: it has to be there before
+the GPU runs out of what came before (after 0.7 of the GPU's time for a frame).
+
+The log says every 15 seconds where frames were held up (`frame line:`): how long each lay ready behind the one before it, how long the GPU
+had nothing to do, and how long after the first list the last one came. The game (Earth patrol, 2 slow cores, `fps` 120, a stand-in GPU that takes 75 ms):
+
+| | before | after |
+|---|---|---|
+| a frame's start to the GPU finishing it | 184 ms | 137 ms |
+| frames at once | 3 | 2 |
+| time between starts, the slowest 5% | 120 ms | 93 ms |
+| frames a second | 12.7 | 12.3 |

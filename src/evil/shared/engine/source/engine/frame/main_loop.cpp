@@ -118,7 +118,7 @@ void main_loop_paced(int64_t (*next_frame)(int64_t now), int64_t (*starting)()) 
             bool job = true;
             if (job_valid(s->job_30)) job = job_done(s->job_30);
             ready = ready && job;
-            if (until <= 13) {
+            if (until <= kStartsEarly) {
                 if (ready) {
                     const int64_t off = starting ? starting() : 0;  // (the world's time in the frame, from now)
                     s->frame_start_us = now;
@@ -134,7 +134,7 @@ void main_loop_paced(int64_t (*next_frame)(int64_t now), int64_t (*starting)()) 
                 wait = 41.0f;
             } else {
                 wait = 43.0f;
-                if (ready) wait = _mm_cvtss_f32(_mm_max_ss(_mm_set_ss(float(until + -13) / 1000.0f), _mm_set_ss(0.0f)));
+                if (ready) wait = _mm_cvtss_f32(_mm_max_ss(_mm_set_ss(float(until + -kStartsEarly) / 1000.0f), _mm_set_ss(0.0f)));
             }
             sleep = !ready;
         } else {

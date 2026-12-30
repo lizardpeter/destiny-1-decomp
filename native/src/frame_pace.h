@@ -20,17 +20,19 @@
 
 namespace d1::frame_latency {
 
-// The last N samples, and their median.
+// The last N samples, their median, and the one that a share of them is below.
 template <size_t N>
 class Window {
 public:
     void push(double v) { v_[n_++ % N] = v; }
-    double median() const {
+    double median() const { return below(0.5); }
+    double below(double share) const {
         double s[N];
-        const size_t n = std::min(n_, N);
+        const size_t n = std::min(n_, N), at = std::min(size_t(share * double(n)), n - 1);
+        if (!n) return 0;
         std::copy(v_, v_ + n, s);
-        std::nth_element(s, s + n / 2, s + n);
-        return n ? s[n / 2] : 0;
+        std::nth_element(s, s + at, s + n);
+        return s[at];
     }
 private:
     double v_[N] = {};
@@ -46,9 +48,8 @@ public:
     // The CPU took this long for a frame, from its start to where all that is left has to wait for the GPU.
     void prepared(double ms) {
         cpus_.push(ms);
-        if (ms > 2 * cpus_.median()) return;  // (a hitch, until enough of them are the usual)
-        // up at once and down slowly: a frame that is late costs the whole GPU
-        cpu_ = ms > cpu_ ? ms : cpu_ - (cpu_ - ms) / 8;
+        // Enough for most frames, not for the slowest: that one would have all others lie ready and wait.
+        cpu_ = cpus_.below(0.85);
     }
     // The GPU took this long for one, with what the CPU still did for it when the GPU was free.
     void drawn(double ms) {
@@ -70,7 +71,7 @@ public:
     double gpu() const { return gpu_; }
 
 private:
-    Window<9> cpus_;
+    Window<16> cpus_;
     Window<3> gpus_;
     double spread_ = 0;  // how far the GPU's frames are off their prediction, on average
     double cpu_ = 0, gpu_ = 0;

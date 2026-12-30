@@ -24,6 +24,7 @@ uint8_t* const g_tags = g_mem + 0x400;    // tag data
 uint8_t* const g_tls = g_mem + 0x1f00;    // the thread's flag lands here
 uint8_t* g_table_ptr = g_table;
 int64_t g_tsc;
+int64_t g_edge_period = -1;  // the frame period whose edge the clock looks for; -1: the time control's
 
 uint32_t& image32(uint64_t va) { return *reinterpret_cast<uint32_t*>(d1::kImageBase + va); }
 void log(std::initializer_list<uint64_t> v) {
@@ -69,7 +70,7 @@ R int64_t r69780() {
     const int64_t vblank = int64_t(float(*reinterpret_cast<int64_t*>(d1::kImageBase + 0x026bcd28) - s->time_tsc) /
                                    s->tsc_per_us) + s->time_us;
     switch (r % 12) {
-    case 0: g_tsc = edge_tsc(s->frame_start_us + tc->period_us - int64_t(12 + (r >> 8) % 3)); break;
+    case 0: g_tsc = edge_tsc(s->frame_start_us + (g_edge_period < 0 ? tc->period_us : g_edge_period) - int64_t(12 + (r >> 8) % 3)); break;
     case 1: g_tsc = s->time_tsc + int64_t(float(1000000 + int64_t((r >> 8) % 2)) * s->tsc_per_us); break;
     case 2: g_tsc = edge_tsc(vblank + tc->vblank_late + tc->vblank_period * int64_t((r >> 8) % 3)); break;
     case 3: g_tsc = edge_tsc(vblank + tc->vblank_early + tc->vblank_period * int64_t((r >> 8) % 3)); break;

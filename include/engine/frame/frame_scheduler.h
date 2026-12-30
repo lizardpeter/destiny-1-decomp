@@ -62,6 +62,9 @@ static_assert(offsetof(FrameScheduler, released) == 0x7c);
 inline TimeControl* time_control() { return image_global<TimeControl*>(0x026bcd08); }
 inline FrameScheduler* frame_scheduler() { return image_global<FrameScheduler*>(0x026bcd18); }
 
+// How long before it is due the loop starts a frame, in microseconds; it also wakes that much early.
+constexpr int64_t kStartsEarly = 13;
+
 // 00594460: the main loop (returns when the game shuts down).
 D1_GAME_ABI void main_loop();
 // The main loop with the time the next frame is due given by next_frame (the faithful one: next_frame_time).

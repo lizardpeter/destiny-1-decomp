@@ -34,9 +34,10 @@ D1_GAME_ABI void main_loop_enhanced() {
             // A frame that owes several ticks runs in passes; those after the first read no input and draw nothing but the
             // last, so there is no GPU to wait for.
             if (passes_left() != 0) return due;
-            if (due > now) return due;
+            // (the loop wakes this much before a frame is due and starts it then: B0398)
+            if (due > now + kStartsEarly) return due;
             const int64_t paced = frame_latency::next_start(now, stages_empty);  // P0087
-            if (paced <= now) return due;
+            if (paced <= now) return std::min(due, now);
             // (waited in pieces of 4 ms, asked again after each: the GPU may run out of work sooner than expected)
             return std::min(paced, now + 4000);
         },
