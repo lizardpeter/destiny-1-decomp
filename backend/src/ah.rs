@@ -764,6 +764,9 @@ pub struct Host {
     /// how far this connection has followed the instance's wipe, and the slice set the running phase is in
     wiping: crate::wipe::Step,
     phase_set: Option<i32>,
+    /// how often each loot row stopped dropping, and the incidents this host has said
+    loot_epochs: std::collections::HashMap<crate::sensor::RowKey, i64>,
+    incidents_said: u32,
     /// messages for the client that wait for the next tick
     outbox: Vec<(u32, Vec<u8>)>,
 }
@@ -811,6 +814,8 @@ impl Default for Host {
             left_for_cinematic: None,
             wiping: Default::default(),
             phase_set: None,
+            loot_epochs: Default::default(),
+            incidents_said: 0,
             outbox: Vec::new(),
         }
     }
@@ -974,8 +979,21 @@ impl Host {
                             o.incarnation += 1;
                             o.present = false;
                         }
-                        ObjectOp::Enable => o.enabled = Some(true),
-                        ObjectOp::Disable => o.enabled = Some(false),
+                        ObjectOp::Enable | ObjectOp::Disable => {
+                            let open = op == ObjectOp::Enable;
+                            o.arming += i64::from(o.enabled.is_some());
+                            o.enabled = Some(open);
+                            // one that no script ever made (a patrol's beacon) is there once somebody may use it
+                            if open && o.incarnation == 0 {
+                                (o.incarnation, o.present) = (1, true);
+                            }
+                        }
+                        ObjectOp::DevicePower(power) => {
+                            let d = o.device.get_or_insert_with(Default::default);
+                            (d.powered, d.power) = (d.powered + 1, power);
+                        }
+                        ObjectOp::Icon(kind, number) => o.marker = Some(crate::sensor::Marker { shown: o.marker.is_none_or(|m| m.shown), kind, number }),
+                        ObjectOp::Marker(shown) => o.marker = Some(crate::sensor::Marker { shown, ..o.marker.unwrap_or(crate::sensor::Marker { shown, kind: -1, number: -1 }) }),
                         ObjectOp::Carryable => o.carryable = true,
                         ObjectOp::DevicePosition(position) | ObjectOp::SnapDevice(position) => {
                             let d = o.device.get_or_insert_with(Default::default);
@@ -1094,6 +1112,27 @@ impl Host {
                 Command::Rearm(k) => {
                     self.rearm(k);
                 }
+                Command::Disarm(k) => {
+                    let off = Value::Struct(vec![Some(Value::Bool(false)), Some(Value::Int(0))]);
+                    if let Some(t) = self.rows.as_mut() {
+                        t.set_value(k, off);
+                    }
+                }
+                Command::Loot(k, drops) => {
+                    let epoch = self.loot_epochs.entry(k).or_default();
+                    *epoch += i64::from(!drops);
+                    let v = crate::sensor::loot_value(drops, *epoch);
+                    let ok = self.rows.as_mut().is_some_and(|t| t.set_value(k, v));
+                    info!("activity host: loot {:08X}/35/{}: {}{}", k.group, k.index, if drops { "drops" } else { "no longer drops" }, if ok { "" } else { " (not in the table)" });
+                }
+                Command::Announce(name) => self.announce(name),
+                Command::PatrolMission { reputation, glimmer, xp, incident } => {
+                    let paid = crate::rewards::patrol_mission(reputation, glimmer, xp);
+                    info!("activity host: a patrol mission is done: {reputation} Vanguard reputation, {glimmer} Glimmer and {xp} experience {}", if paid { "paid" } else { "not paid" });
+                    if let Some(name) = incident {
+                        self.say_mission_done(name);
+                    }
+                }
                 Command::Restarted => {
                     if let Some(i) = instances().lock().unwrap().get_mut(&self.instance) {
                         i.wipe.begun(self.connection);
@@ -1182,6 +1221,59 @@ impl Host {
     }
 
     /// Send a device row to a position.
+    /// The next of this host's own incidents: a number, and who says it (kind 2, an activity host, and its id). The client plays an
+    /// incident's line only when that id is of the host its player is with (`0024a500`, D1 Reimagined's reading).
+    fn incident_head(&mut self) -> Value {
+        self.incidents_said = self.incidents_said.wrapping_add(1);
+        let mut b = [0u8; 24];
+        b[..4].copy_from_slice(&self.incidents_said.to_le_bytes());
+        b[8] = 2;
+        b[16..].copy_from_slice(&self.instance.to_le_bytes());
+        crate::invest::from_image(INCIDENT_HEAD, &b)
+    }
+
+    /// Say an incident by its name's hash: a line of the mission's announcer. Only one whose body is the head alone.
+    fn announce(&mut self, name: u32) {
+        let Some((&t, _)) = incident_names().iter().find(|(_, (hash, _))| *hash == name) else {
+            warn!("activity host: there is no incident {name:08x}");
+            return;
+        };
+        let mut w = BitWriter::default();
+        invest::encode(&mut w, INCIDENT_HEAD, &self.incident_head());
+        self.outbox.push((CLIENT_INCIDENT, encode_envelope(&Incidents { incidents: vec![t], body: w.finish() })));
+        info!("activity host: says incident {t} ({name:08x})");
+    }
+
+    /// A patrol's mission is done: `bounty_complete` and the incident of its kind in one message (as in a capture D1 Reimagined
+    /// has), about this player.
+    fn say_mission_done(&mut self, name: u32) {
+        let index = |hash| incident_names().iter().find(|(_, (h, _))| *h == hash).map(|(t, _)| *t);
+        let (Some(done), Some(of)) = (index(crate::script::fnv1("bounty_complete")), index(name)) else {
+            warn!("activity host: there is no incident {name:08x}");
+            return;
+        };
+        let machine: Vec<u8> = match &self.machine {
+            Some(Value::Array(a)) => a.iter().map(|v| v.as_ref().map_or(0, |v| v.int() as u8)).collect(),
+            _ => Vec::new(),
+        };
+        // {head, a name (none), two numbers (0), the player's record}: which the event or the bounty fills in, open for these
+        let mut b = [0u8; 0x50];
+        b[0x18..0x1C].copy_from_slice(&(crate::sensor::NONE_HASH as u32).to_le_bytes());
+        for (to, from) in b[0x28..0x30].iter_mut().zip(machine) {
+            *to = from;
+        }
+        b[0x38..0x40].copy_from_slice(&self.instance.to_le_bytes());
+        (b[0x49], b[0x4A]) = (3, 1);
+        let mut body = crate::invest::from_image(EVENT_BODY, &b);
+        if let Value::Struct(f) = &mut body {
+            f[0] = Some(self.incident_head());
+        }
+        let mut w = BitWriter::default();
+        invest::encode(&mut w, EVENT_BODY, &body);
+        self.outbox.push((CLIENT_INCIDENT, encode_envelope(&Incidents { incidents: vec![done, of], body: w.finish() })));
+        info!("activity host: says incidents {done} and {of}: a patrol mission is done");
+    }
+
     fn move_device(&mut self, k: crate::sensor::RowKey, position: f32, snap: bool) {
         let stamp = self.devices.entry(k).or_default();
         *stamp = stamp.saturating_add(1);
@@ -1250,7 +1342,7 @@ impl Host {
                 *o = if o.present {
                     crate::sensor::ObjectState { incarnation: o.incarnation + 1, ..Default::default() }
                 } else {
-                    let device = o.device.map(|d| crate::sensor::Device { moves: d.moves + 1, snaps: d.snaps + 1, position: 0.0 });
+                    let device = o.device.map(|d| crate::sensor::Device { moves: d.moves + 1, snaps: d.snaps + 1, position: 0.0, powered: d.powered + i64::from(d.powered > 0), power: 1.0 });
                     crate::sensor::ObjectState { incarnation: o.incarnation, device, ..Default::default() }
                 };
                 let v = crate::sensor::object_value(o);
@@ -2216,6 +2308,9 @@ impl Host {
                     }
                     if by == "the player" {
                         self.score.kills += 1;
+                        if let Some(w) = &self.script {
+                            w.lock().unwrap().killed();
+                        }
                         crate::rewards::activity_event(crate::rewards::ActivityEvent::Kill { combatant: 0 });
                     }
                 }
@@ -2232,7 +2327,16 @@ impl Host {
                     }
                     info!("activity host: the player used {:08X} ({rows:?})", id.unwrap_or(0));
                     if let Some(w) = &self.script {
-                        w.lock().unwrap().used.extend(rows);
+                        let class = self.character.and_then(|c| crate::account::read(|a| a.characters.iter().find(|x| x.id as u64 == c).map(|x| crate::invest::creation_class(&x.creation))));
+                        let mut w = w.lock().unwrap();
+                        w.used.extend(rows);
+                        w.user_class = class.map(|c| c as i64);
+                    }
+                }
+                if incidents.iter().any(|t| PICKUPS.contains(t)) {
+                    if let Some(w) = &self.script {
+                        let of = w.lock().unwrap().picked_up(|id| body_has(&envelope.body, id));
+                        info!("activity host: something was picked up ({incidents:?}): of {of:?}");
                     }
                 }
                 let ended: Vec<_> = self.rows.as_ref().map_or(Vec::new(), |tb| scan_refs(m.data, &tb.groups())).into_iter().filter(|k| k.kind == crate::sensor::kind::CINEMATIC).collect();
@@ -2818,6 +2922,12 @@ const INCIDENT_KILL: u32 = 1825;
 const INCIDENT_PLAYER_DIED: u32 = 2079;
 /// `interaction`: a player used an object (`003c6c10`, `003c60c0`).
 const INCIDENT_INTERACTION: u32 = 3569;
+/// Something was taken up: `gather_material`, and the one `003f6970` sends for what a patrol mission's enemies drop, with the
+/// identifier of its loot row.
+const PICKUPS: [u32; 2] = [1851, 3642];
+/// The head of every incident's body, and the body of a public event's, a bounty's and a patrol mission's.
+const INCIDENT_HEAD: &str = "0x8080056f";
+const EVENT_BODY: &str = "0x8080048c";
 const INCIDENT_CINEMATIC_FINISHED: u32 = 891;
 const INCIDENT_CINEMATIC_SKIP: u32 = 1726;
 
@@ -2850,6 +2960,16 @@ fn incident_name(t: u32) -> &'static str {
 
 fn incident_hash(t: u32) -> Option<u32> {
     incident_names().get(&t).map(|(h, _)| *h)
+}
+
+/// Whether an incident's body has this word at any bit, in either order of its bytes.
+fn body_has(body: &[u8], word: u32) -> bool {
+    let bit = |at: usize| (body[at >> 3] >> (7 - (at & 7))) & 1;
+    let mut read = 0u32;
+    (0..body.len() * 8).any(|at| {
+        read = read << 1 | bit(at) as u32;
+        at >= 31 && (read == word || read == word.swap_bytes())
+    })
 }
 
 /// Sensor client refs (type 0x808004B1: u32 group, the row kind plus 1 in 7 bits, the index plus
@@ -3009,6 +3129,31 @@ mod incident_tests {
         // the length is in bytes: 49 of them, the rest of the 54-byte message
         assert_eq!(e.body.len(), 49);
         assert_eq!(e.body[..4], d[3..7].iter().zip(&d[4..8]).map(|(a, b)| (a << 3) | (b >> 5)).collect::<Vec<u8>>()[..]);
+    }
+
+    /// A line for the scripts: its incident, and a body of the head alone, 99 bits: the number, 3 bits of who says it (an
+    /// activity host is 3 on the wire) and the host's id right after them (D1 Reimagined's reading of the live hosts'). A
+    /// mission done is two incidents about the player, whose body begins the same way.
+    #[test]
+    fn a_patrols_host_says_its_incidents() {
+        let mut h = super::Host::default();
+        h.instance = 0xD1A0_0000_0000_0002;
+        h.announce(0xb304_2d15);
+        h.announce(0x1234_5678);  // (there is none)
+        h.say_mission_done(0xb91e_0757);
+        let said: Vec<_> = h.outbox.iter().map(|(ty, d)| (*ty, super::parse_envelope(d).unwrap())).collect();
+        assert_eq!(said.iter().map(|(ty, e)| (*ty, e.incidents.clone())).collect::<Vec<_>>(), [(18, vec![2745]), (18, vec![462, 2840])]);
+        let head = |n: u128| ((n << 72 | 3 << 69 | 0xD1A0_0000_0000_0002u128 << 5).to_be_bytes()[3..]).to_vec();
+        assert_eq!(said[0].1.body, head(1));
+        let (body, first) = (&said[1].1.body, head(2));
+        assert_eq!((body.len(), &body[..12]), (50, &first[..12]));
+    }
+
+    #[test]
+    fn a_pickup_is_found_at_any_bit() {
+        let body = (0x92ed_11bfu64 << 27).to_be_bytes();
+        assert!(super::body_has(&body, 0x92ed_11bf) && super::body_has(&body, 0xbf11_ed92));
+        assert!(!super::body_has(&body, 0x92ed_11be) && !super::body_has(&[1, 2, 3], 0x0001_0203));
     }
 
     #[test]

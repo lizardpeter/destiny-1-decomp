@@ -452,8 +452,8 @@ Rocketyard the residents fight each other: such a kill has another body, `0x8080
 ### D1 Reimagined's scripts of 2026-12-27
 
 Their copy (c3de6033) replaces that of 2026-12-23, but for the three raids. Those were written anew, King's Fall with commands per player (`next_user`,
-`holder`, `announce`), and ours for Crota's End and King's Fall go with the older files: `p3n1cillin__d1reimagined-source__4c6d3229`. The patrols' scripts `patrol_*` (the beacons'
-missions) are not run yet. All others run to their end in the audit. What the new ones needed:
+`holder`, `announce`), and ours for Crota's End and King's Fall go with the older files: `p3n1cillin__d1reimagined-source__4c6d3229`. The patrols' scripts `patrol_*` are in
+"The patrols' beacons" below. All others run to their end in the audit. What the new ones needed:
 
 | Command | Here |
 |---|---|
@@ -469,6 +469,33 @@ Still without effect: `hop_on` filters, temperaments, object filters, `loot`, `k
 
 **In the game** (A Guardian Rises from the Breach to the hangar): every wave and the garage as before; the Ghost's lines start at their moments (O1 to O5); past
 the Fallen of the Divide and through the doorway the hangar's phase begins. The device rows and the other missions: not seen in the game.
+
+### The patrols' beacons
+
+A patrol's mission host runs D1 Reimagined's `patrol_<world>`: the Cosmodrome (`deltas`), the Moon (`accel`), Venus (`shat`) and Mars (`plains`). One
+phase without an end. In the public areas a beacon is two objects at one place: the post (the area's host has it, `ambient_*`) and the
+terminal a player uses (the mission's host, a bundle for each area). Each of the 57 terminals gives its missions in turn: kill, collect, VIP,
+survey, scan, race and Taken hunt; a hidden one starts by itself. One mission at a time. What is theirs and what comes from a capture, each
+folder's README says. What the host needed for them:
+
+| Command | Here | Evidence |
+|---|---|---|
+| `enable_all_players`, `disable_all_players` of an object never created | it is there from then on; each later arming has another number, and closing it forgets its use | their beacons, seen in our game |
+| `set_icon(18, n)`, `show_marker` | the marker command `0x80802BA1` beside the object's others: {shown, filter, kind, faction, number, two distances}. Kind 18 is the beacons', its number the kind of mission | the client's reader `003c89f0`; seen in our game |
+| `set_patrol(n)`, `set_directive(n)`, `show_complete()` of an objective | `+0x2C4`, `+0x0c` and mode 4 | `0040b01c`, `0040ae20`, `00991cb9` |
+| `loot.enable`, `disable`, `get_count` | the loot row (kind 35, `0x80802317`: on, none, a number that takes away what lies about); a pickup is counted when the client's incident (1851, 3642) has the row's identifier, which is in its definition (`loot.tsv`) | `00406320`, `003f6970`; **a pickup was not seen yet** |
+| `player_trigger.forget`, `disable` | as written; off is {false, 0} | the race |
+| `place(n)` of a squad | n bodies over its cells; placed again it comes again | `squads.tsv`: these have one cell |
+| `is_away`, `clear` of a squad | its area was left; put away | `tell_areas` |
+| `enemy_kills`, `emotes`, `orbs_made`, `missions_dropped`, `user_class` | the client's incidents, from the public area's host too | kills: seen |
+| `announce_incident(hash)` | message 18 with that incident and a body of the head alone (`0x8080056F`: a number, kind 2, our id). The announcer speaks when that id is of the host the player is with (`0024a500`) | seen: the line's subtitle came |
+| `pay_patrol_mission` | reputation with the Vanguard (progression 193), Glimmer, experience; then `bounty_complete` with the mission's own incident about the player (`0x8080048C`) | the numbers are D1 Reimagined's; not seen in the game |
+
+**Seen in the game** (the Cosmodrome, 2026-12-31): the beacon at (-33, -759) with its marker, NEW MISSION and the announcer, then "Shock cores captured"
+with its counter; Fallen and Shanks around, two killed. **Not seen**: a core picked up, a mission finished and paid, and the other planets' beacons. Of the 29 squads the first two
+areas place, 3 have no task, all dropships; it was 19 ("Stations"). The audit
+(`a_patrols_beacons_give_every_kind_of_mission`) has all eight kinds given, done and paid on each of the four planets.
+The Plaguelands and the Dreadnaught have no such scripts.
 
 ### The end of A Guardian Rises, seen in the game
 
@@ -730,11 +757,14 @@ squads share, so they can be found by trying: all 31 of Crota's hall were (`righ
 within 2 m (`001772a0`, `00177320`), the Swordbearer, who comes from the same point, could not come back either. So a
 squad now gets, in this order (`squads.rs`):
 
-1. the task that has its whole name (`task_of_its_name`), where a script gives a hash;
-2. what the script says (`task_meant`);
-3. the words of its name in their order, some left out: `sq_acolytes_right_hall_initial` has `right_hall`
+1. where the script gives a hash or nothing, what the original gave it (`recorded`): D1 Reimagined's `known-orders.tsv`, 3,224 squads, 2,309 of
+   them from captures of the live servers; for 133 that is no objective, for a few an objective without a task;
+2. the task that has its whole name (`task_of_its_name`), where a script gives a hash;
+3. what the script says (`task_meant`);
+4. the words of its name in their order, some left out: `sq_acolytes_right_hall_initial` has `right_hall`
    (`task_in_name`). Where scripts name the task too, 459 of 557 agree;
-4. the nearest task, if the squad comes into being outside all of them (`task_by_place`). That is a guess: it is the
+5. in a public area the objective's first task: in the recordings of those squads it is the one 178 times in 289;
+6. the nearest task, if the squad comes into being outside all of them (`task_by_place`). That is a guess: it is the
    script's own in only 28 of 100.
 
 Of 5,580 placements in the audit 1,170 still have none (1,829 before): 584 come by a rule, the rest inside a station.
@@ -759,7 +789,10 @@ the script console (below), not to shots.
 
 - **The world did not load** before: the host gave slice set 0 to all 15 bubbles, and only 0, 2 and 4 have one. Bubbles
   without slice sets are -1 now (`absent_bubbles` in `activities.tsv`; 47 of 165 worlds have some).
-- **The Hellmouth.** The bridge builds, a piece a second, and carries once each piece's device is at 1 (B0389). The jump killed the player ("Misadventure") until the phase's own kill
+- **The Hellmouth.** Since 2026-12-31 the bridge is built as the original does it (D1 Reimagined's reading of a capture): its eight pieces are made at the
+  start without power (the device's first channel: a piece without it is not seen), from the plate on they get it one after the other, 4 s
+  apart, and then all go to position 1, which gives them a floor. Before, ours made a piece a second with its device at 1 and its power left alone
+  (B0389, B0422). The Abyss's and the Bridge's are built the same way. Not seen in the game yet. The jump killed the player ("Misadventure") until the phase's own kill
   volume was switched off with the bridge (`moon_raid_1_mission1.esp`, ours).
 - **The Abyss** loads during the fall, and the party lands by the torches. Its triggers bring Thrall; the ground around the
   plate, held, grows the bridge a piece at a time; over it the gate opens, and in the light behind it the next part begins.
@@ -795,6 +828,8 @@ the script console (below), not to shots.
   he broke apart, "Mission Complete, Crota's End" came up, the activity paid (an item, 250 Glimmer, 2,500 XP) and after
   30 s the game went to the rewards screens.
 - **A wipe** starts the fight again, above the hall ("Wipes and respawn points", below).
+- **Its sound.** The raid's bundles have no spoken line: five cues of music (`moon_raid_1_audio`) and the Hive's cry before a wave. We never started
+  them; `moon_raid_1_audio.es` (ours) does, at the moments and with the switch masks of that capture.
 - Not known: what moves Crota to the windows (`position_1`, `position_2`), and whether he kneels when the shield breaks (he did
   not when one shot broke what was left of it).
 

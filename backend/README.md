@@ -89,4 +89,4 @@ tools/packages/squads.py) and writes a placed squad's row from them: a body per 
 set>` starts a mission further on (A Guardian Rises: 24 the Breach, 96 the graveyard, 104 the hangar). `audit.rs` (tests
 only) runs every mission's scripts against a simulated client (docs/mission-scripts.md, "Audit"). `sensor.rs` reads how
 long sequences last and which objects say they were used from `sequences.tsv` and `objects.tsv`
-(tools/packages/sensor_hosts.py).
+(tools/packages/sensor_hosts.py), and what a pickup of a patrol mission's loot is called from `loot.tsv`.

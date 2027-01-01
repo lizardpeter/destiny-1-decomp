@@ -7,6 +7,7 @@ object no_exit_door
 trigger_volume tv_raid1_lens_bridge_complete
 player_trigger pt_raid1_lens_bridge_complete bind(tv_raid1_lens_bridge_complete)
 encounter_handle bridge_crossing
+encounter_handle moon_raid_1_audio
 
 script init(): pass
 
@@ -21,6 +22,7 @@ script main():
     o_transition_fx.create()
     no_exit_door.create()
     bridge_crossing.begin()
+    moon_raid_1_audio.bridge()
     sleep_until(bridge_crossing.cleared())
     # the way on lies behind it
     no_exit_door.set_device_position(1)

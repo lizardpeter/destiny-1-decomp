@@ -7,37 +7,49 @@
 # the pit, so it has to be off before the jump. That it goes off when the bridge stands, and so only keeps
 # the party from going down too soon, is inferred from that and from the two names.
 #
-# Theirs creates the bridge's pieces and leaves their devices alone: light, and no floor.
+# The bridge is built as one run of the original does it (D1 Reimagined's reading of a capture, 2026-12-27): its eight pieces
+# are there from the start and hidden when the party comes; from the plate on one after the other gets its power, 4 s apart,
+# whoever stays on it; 4 s after the last all of them go to position 1, which gives them their floor, and the way down is open.
+# Ours used to make a piece a second and to leave their power alone: the bridge never looked whole.
 moon_raid_1_objective raid1_hellmouth_descent_obj
 object invis_device_controller_sigil
 moon_raid_1_hellmouth_bridge hellmouth_bridge
 trigger_volume tv_raid1_hellmouth_descent
 player_trigger pt_raid1_hellmouth_descent bind(tv_raid1_hellmouth_descent)
+player_monitor pm_raid1_hellmouth_descent
 trigger_volume tv_bridge_complete
 player_trigger pt_bridge_complete bind(tv_bridge_complete)
 trigger_volume kv_toggleable
 trigger_group t_kill_volume bind(kv_toggleable)
 encounter_handle raid1_abyss_maze
+encounter_handle moon_raid_1_audio
 
 script init(): pass
 
 script complete(): pass
 
 script main():
+    pieces = [hellmouth_bridge.o_bridge_segment_a, hellmouth_bridge.o_bridge_segment_b, hellmouth_bridge.o_bridge_segment_c, hellmouth_bridge.o_bridge_segment_d, hellmouth_bridge.o_bridge_segment_e, hellmouth_bridge.o_bridge_segment_f, hellmouth_bridge.o_bridge_segment_g, hellmouth_bridge.o_bridge_end]
     sleep_until(c_player_script_utilities.all_players_are_ready())
     c_lifetime_script_utilities.get_lifetime_sensor().set_state(e_activity_lifetime_state.active)
+    invis_device_controller_sigil.create()
+    for piece in pieces:
+        piece.create()
+        piece.set_device_power(0)
     t_kill_volume.activate()
-    raid1_hellmouth_descent_obj.announce()
     pt_raid1_hellmouth_descent.reset()
     sleep_until(pt_raid1_hellmouth_descent.is_triggered())
-    invis_device_controller_sigil.create()
-    # a piece at a time, in the order of their letters
-    for segment in [hellmouth_bridge.o_bridge_segment_a, hellmouth_bridge.o_bridge_segment_b, hellmouth_bridge.o_bridge_segment_c, hellmouth_bridge.o_bridge_segment_d, hellmouth_bridge.o_bridge_segment_e, hellmouth_bridge.o_bridge_segment_f, hellmouth_bridge.o_bridge_segment_g, hellmouth_bridge.o_bridge_end]:
-        segment.create()
-        # until its device is at 1 a piece is light without a floor (seen here too: one falls through it)
-        segment.set_device_position(1)
-        sleep(1)
+    moon_raid_1_audio.arrive()
+    raid1_hellmouth_descent_obj.announce()
+    sleep_until(pm_raid1_hellmouth_descent.was_entered())
+    invis_device_controller_sigil.set_device_position(1)
+    for piece in pieces:
+        piece.set_device_power(1)
+        sleep(4)
+    for piece in pieces:
+        piece.set_device_position(1)
     t_kill_volume.deactivate()
+    moon_raid_1_audio.fall()
     pt_bridge_complete.reset()
     sleep_until(pt_bridge_complete.is_triggered() or raid1_abyss_maze.entered())
     raid1_hellmouth_descent_obj.finish()

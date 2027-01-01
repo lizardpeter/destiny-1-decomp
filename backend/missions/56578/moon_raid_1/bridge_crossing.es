@@ -68,6 +68,9 @@ bool somebody_is_over = false
 bool gatekeepers_fell = false
 bool crossed = false
 
+def pieces():
+    return [specops_lens_bridge.o_bridge0, specops_lens_bridge.o_bridge1, specops_lens_bridge.o_bridge2, specops_lens_bridge.o_bridge3, specops_lens_bridge.o_bridge4, specops_lens_bridge.o_bridge5, specops_lens_bridge.o_bridge6]
+
 def cleared():
     return crossed
 
@@ -86,6 +89,10 @@ def lift_the_bane():
     to_far_side_hop_on.deactivate()
 
 def begin():
+    # as in the Hellmouth: the pieces are there, unseen without their power
+    for segment in pieces():
+        segment.create()
+        segment.set_device_power(0)
     to_far_side_hop_on.activate()
     for crystal in [no_crystal1_hill, no_crystal2_hill, no_crystal3_hill, no_crystal4_hill]:
         crystal.create()
@@ -119,13 +126,15 @@ script sc_swordbearer():
             sq_red_knight.respawn()
         sleep(1)
 
-# The bridge, from the near plate on: the plates are at y 525 and 606, and which piece lies where is not in the rows.
+# The bridge, from the near plate on: a piece at a time gets its power, and once the last has it all of them carry (D1 Reimagined's
+# reading of a capture; o_bridge0 is the near end).
 script sc_plate():
-    for segment in [specops_lens_bridge.o_bridge0, specops_lens_bridge.o_bridge1, specops_lens_bridge.o_bridge2, specops_lens_bridge.o_bridge3, specops_lens_bridge.o_bridge4, specops_lens_bridge.o_bridge5, specops_lens_bridge.o_bridge6]:
+    for segment in pieces():
         sleep_until(specops_lens_sigil.occupied())
         sleep(segment_seconds)
-        segment.create()
-        # until its device is at 1 a piece is light without a floor (seen in the Abyss)
+        segment.set_device_power(1)
+    # until its device is at 1 a piece is light without a floor (seen in the Abyss)
+    for segment in pieces():
         segment.set_device_position(1)
 
 script sc_far_side():

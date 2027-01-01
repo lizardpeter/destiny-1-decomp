@@ -70,7 +70,11 @@ trigger_volume tv_right_hall
 player_trigger pt_right_hall bind(tv_right_hall)
 bool sides_cleared = false
 bool on_the_way_up = false
+bool she_is_there = false
 bool she_fell = false
+
+def deathsinger_fights():
+    return she_is_there
 
 def deathsinger_fell():
     return she_fell
@@ -118,6 +122,7 @@ script sc_right_hall():
 
 script sc_deathsinger():
     sleep_until(sides_cleared or on_the_way_up)
+    she_is_there = true
     bring([sq_boss, sq_boss_knight_1, sq_boss_knight_2, sq_turret_left, sq_turret_right], obj_boss_room)
     bring(sq_ogres, obj_boss_room)
     bring(sq_ogre_acolytes, obj_boss_room)

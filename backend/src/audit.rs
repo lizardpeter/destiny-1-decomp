@@ -24,6 +24,7 @@ use crate::squads::{self, Squad};
 /// a squad is dead, a cinematic is over, and an unknown wait is taken as met in the second run.
 const READY: u64 = 10;
 const REACH: u64 = 20;
+const TO_A_BEACON: u64 = 250;
 const LEAVE: u64 = 120;
 const APPEAR: u64 = 10;
 const DIE: u64 = 50;
@@ -171,6 +172,7 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
     let lab = Arc::new(Lab { assume, s: Default::default(), turn: Condvar::new(), idle: Condvar::new() });
     let world: Shared = Default::default();
     let phases = mission.phase_names().len();
+    let patrol = mission.world.starts_with("patrol_");
     script::start_on(mission, names, world.clone(), None, lab.clone());
     let mut due: BTreeMap<u64, Vec<Event>> = BTreeMap::from([(READY, vec![Event::Ready])]);
     let mut placed: HashMap<RowKey, Squad> = HashMap::new();
@@ -201,7 +203,9 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
             }
             let there = !world.lock().unwrap().triggered.contains(&k) && k.kind != kind::OBJECT || objects.get(&k) == Some(&(true, true));
             if there && coming.insert(k) {
-                due.entry(t + REACH).or_default().push(if k.kind == kind::PLAYER_MONITOR { Event::Inside(k, true) } else { Event::Reach(k) });
+                // (the hidden mission of a patrol starts when no other was taken for 18 s)
+                let reach = if patrol && k.kind == kind::OBJECT { TO_A_BEACON } else { REACH };
+                due.entry(t + reach).or_default().push(if k.kind == kind::PLAYER_MONITOR { Event::Inside(k, true) } else { Event::Reach(k) });
             }
         }
         let to = if t > news + WALK_ON { std::mem::take(&mut s.areas) } else { BTreeSet::new() };
@@ -210,6 +214,16 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
             let now: HashSet<u32> = w.areas.iter().copied().chain(to).collect();
             w.areas_change(now.clone(), now);
             news = t;
+        }
+        // a patrol goes on in an area with enemies: a kill every 2 s, now and then something they dropped, an orb, a wave
+        if patrol && t % 20 == 0 {
+            w.killed();
+            if t % 60 == 0 {
+                w.picked_up(|_| true);
+                for name in ["player_created_orb", "emote"] {
+                    *w.incidents.entry(script::fnv1(name)).or_default() += 1;
+                }
+            }
         }
         let new = std::mem::take(&mut w.commands);
         // (scenery that moves for ever, or a wave that comes back again and again, is no progress)
@@ -221,8 +235,10 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
         for c in &new {
             match c {
                 Command::Cinematic(k) => due.entry(t + FILM).or_default().push(Event::Filmed(*k)),
+                Command::Object(_, ObjectOp::Icon(..) | ObjectOp::Marker(_)) => {}
                 Command::Object(k, op) => {
-                    let (there, enabled) = objects.entry(*k).or_default();
+                    // (as the host: one never made is there once somebody may use it)
+                    let (there, enabled) = objects.entry(*k).or_insert((*op == ObjectOp::Enable, false));
                     match op {
                         ObjectOp::Create => {
                             *there = true;
@@ -230,12 +246,15 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
                         }
                         ObjectOp::Destroy => *there = false,
                         ObjectOp::Enable => *enabled = true,
-                        ObjectOp::Disable => *enabled = false,
+                        ObjectOp::Disable => {
+                            *enabled = false;
+                            coming.remove(k);
+                        }
                         ObjectOp::Carryable => {
                             *enabled = true;
                             carryable.insert(*k);
                         }
-                        ObjectOp::DevicePosition(_) | ObjectOp::SnapDevice(_) => {}
+                        ObjectOp::DevicePosition(_) | ObjectOp::SnapDevice(_) | ObjectOp::DevicePower(_) | ObjectOp::Icon(..) | ObjectOp::Marker(_) => {}
                     }
                 }
                 Command::Phase { hard_wipe, .. } => {
@@ -348,6 +367,9 @@ fn run_as(mission: Arc<Mission>, names: Arc<RowNames>, assume: bool, party: Part
                 }
                 Event::Alive(k, generation, n) => {
                     if placed.get(&k).is_some_and(|q| q.generation == generation) {
+                        for _ in n..bodies.get(&k).copied().unwrap_or(0) {
+                            w.killed();
+                        }
                         bodies.insert(k, n);
                         report(&mut w, k, &bodies, &members, t, party);
                         let own = w.own.clone();
@@ -486,7 +508,7 @@ fn report(w: &mut World, squad: RowKey, bodies: &HashMap<RowKey, i64>, members: 
 
 fn worlds() -> Vec<String> {
     let base = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../third_party/p3n1cillin__d1reimagined-source/ps4/scripts/56578"));
-    let mut v: Vec<String> = std::fs::read_dir(base).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|w| script::mission_dir(w).is_some() && !w.starts_with("ambient_")).collect();
+    let mut v: Vec<String> = std::fs::read_dir(base).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|w| script::mission_dir(w).is_some() && !w.starts_with("ambient_") && !w.starts_with("patrol_")).collect();
     v.sort();
     v
 }
@@ -524,6 +546,31 @@ fn every_mission_runs_to_its_end_but_the_known_ones() {
         }
     }
     assert_eq!(unfinished, UNFINISHED);
+}
+
+/// The four planets' patrols: every kind of mission their beacons give is given, carried out and paid, and the hidden one comes by
+/// itself. (A patrol has no end: it runs until nothing new happens.)
+#[test]
+fn a_patrols_beacons_give_every_kind_of_mission() {
+    // the incidents of a mission done: kill, survey, target, collect, scan, race, Taken, hidden
+    const DONE: [u32; 8] = [0xb91e_0757, 0x382e_9e8f, 0x994c_eb7e, 0x03e9_5200, 0xff99_22d9, 0x955a_8821, 0xde1e_0531, 0x38e1_fd1c];
+    for w in ["patrol_deltas_com01", "patrol_accel_com01", "patrol_shat_com01", "patrol_plains_com01"] {
+        let mission = load(w).unwrap();
+        let groups = mission.encounter_groups().chain([mission.group]).collect();
+        let o = run(mission, Arc::new(RowNames::load(&script::rows_file(), &groups).unwrap()), false);
+        let wrong: Vec<_> = o.notes.iter().filter(|n| *n != "insertion_point").collect();
+        assert!(wrong.is_empty(), "{w}: {wrong:#?}");
+        let mut paid: BTreeMap<u32, usize> = BTreeMap::new();
+        for c in &o.commands {
+            if let Command::PatrolMission { incident, .. } = c {
+                *paid.entry(incident.unwrap()).or_default() += 1;
+            }
+        }
+        println!("{w}: {} s, {paid:x?}", o.seconds);
+        for d in DONE {
+            assert!(paid.contains_key(&d), "{w}: none of {d:08x} was done: {paid:x?}");
+        }
+    }
 }
 
 /// A party that is wiped out in each darkness zone, soon or late in the fight, still gets to the end: the phase begins

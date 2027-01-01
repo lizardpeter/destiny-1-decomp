@@ -3,6 +3,9 @@
 //!
 //! The client copies the whole A value (`0x80802A1B`, 0x2F0 bytes) to its objective at `+0x1B0` (`0040a8d0`). Read there:
 //! - `+0x00` mode: the HUD shows 1 (NEW MISSION) and 3 (`0040ad60`, `0040ae20`).
+//! - `+0x00` 4: done, with the notice of it, which the HUD keeps for 5 s (`00991cb9`, `00991e85`, `00a714e8`; D1 Reimagined's reading).
+//! - `+0x0c` which of the definition's texts it shows (`0040ae20`), and `+0x2C4` the number the HUD's entry takes from it (`0040b01c`): the
+//!   kind of a patrol mission, as on its beacon (that it is the same number is an inference).
 //! - `+0x04` a trigger volume row that says whether the player is where the marker leads; none: the bubble below says it
 //!   (`003d87b0`).
 //! - `+0x30`, `+0x34` the counter and its total; `+0x38` a row to count from instead (a squad's living, an object's
@@ -70,8 +73,12 @@ pub struct Progress {
 /// What the scripts have made of an objective.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Objective {
-    /// 0 cleared, 1 incoming, 2 active, 3 complete
+    /// 0 cleared, 1 incoming, 2 active, 3 complete, 4 complete and shown as such until it is cleared
     pub stage: u8,
+    /// which of its definition's texts
+    pub directive: i32,
+    /// a patrol mission's kind, 0 none
+    pub patrol: i32,
     pub waypoint: Option<Waypoint>,
     pub progress: Option<Progress>,
 }
@@ -79,7 +86,7 @@ pub struct Objective {
 impl Objective {
     /// Whether the client shows it: in the other stages it is sent cleared, whatever else it holds.
     pub fn shown(&self) -> bool {
-        matches!(self.stage, 1 | 2)
+        matches!(self.stage, 1 | 2 | 4)
     }
 
     /// Its A value (`TYPE`). Mode 1 shows the NEW MISSION banner with the title, 3 the title alone (D1 Reimagined's
@@ -90,7 +97,13 @@ impl Objective {
         if !self.shown() {
             return invest::from_image(TYPE, &b);
         }
-        b[0] = if self.stage == 1 { 1 } else { 3 };
+        b[0] = match self.stage {
+            1 => 1,
+            4 => 4,
+            _ => 3,
+        };
+        b[0x0C..0x10].copy_from_slice(&self.directive.to_le_bytes());
+        b[0x2C4..0x2C8].copy_from_slice(&self.patrol.to_le_bytes());
         put_ref(&mut b, 0x04, None);
         // Without a count `+0x38` stays a row there is none of (0/0/0), which hides the counter: objectives whose
         // definition shows one but whose script does not count would read 0/0.
@@ -124,6 +137,13 @@ fn put_ref(b: &mut [u8], at: usize, k: Option<RowKey>) {
 mod tests {
     use super::*;
     use crate::invest::{BitReader, BitWriter};
+
+    #[test]
+    fn a_patrol_missions_kind_text_and_end_are_sent() {
+        let f = sent(Objective { stage: 4, directive: 7, patrol: 8, ..Default::default() });
+        let int = |i: usize| f[i].as_ref().unwrap().int();
+        assert_eq!((int(0), int(2), int(10)), (4, 7, 8));
+    }
 
     const HIGHWAY: u32 = 0x992B_B471;
 
@@ -159,7 +179,7 @@ mod tests {
     fn a_stage_is_a_mode_and_a_cleared_objective_has_nothing_else() {
         let nav = RowKey { group: HIGHWAY, kind: NAV_POINT, index: 87 };
         for (stage, mode) in [(1u8, 1i64), (2, 3), (0, 0), (3, 0)] {
-            let o = Objective { stage, waypoint: Some(Waypoint { target: nav, nav: Some(nav) }), progress: Some(Progress { current: 1, total: 3 }) };
+            let o = Objective { stage, waypoint: Some(Waypoint { target: nav, nav: Some(nav) }), progress: Some(Progress { current: 1, total: 3 }), ..Default::default() };
             let f = sent(o);
             assert_eq!(int(&f[0]), mode, "stage {stage}");
             assert_eq!(int(&part(&part(&f[8])[0])[0]), i64::from(mode != 0), "a waypoint in stage {stage}");
@@ -172,7 +192,7 @@ mod tests {
     fn a_waypoint_names_its_nav_point_and_the_bubble_it_is_in() {
         // "Enter the Wall", A Guardian Rises' first objective: nav point 87 in bubble 14, by the cars
         let nav = RowKey { group: HIGHWAY, kind: NAV_POINT, index: 87 };
-        let f = sent(Objective { stage: 2, waypoint: Some(Waypoint { target: nav, nav: Some(nav) }), progress: None });
+        let f = sent(Objective { stage: 2, waypoint: Some(Waypoint { target: nav, nav: Some(nav) }), progress: None, ..Default::default() });
         // nothing says whether the player is there but the bubble
         assert_eq!(row(&f[1]), NONE);
         let points = part(&f[8]);
@@ -193,18 +213,18 @@ mod tests {
     fn a_waypoint_on_another_row_keeps_its_nav_point_as_the_place() {
         let nav = RowKey { group: HIGHWAY, kind: NAV_POINT, index: 87 };
         let squad = RowKey { group: HIGHWAY, kind: crate::sensor::kind::SQUAD, index: 5 };
-        let f = sent(Objective { stage: 2, waypoint: Some(Waypoint { target: squad, nav: Some(nav) }), progress: None });
+        let f = sent(Objective { stage: 2, waypoint: Some(Waypoint { target: squad, nav: Some(nav) }), progress: None, ..Default::default() });
         let p = part(&part(&f[8])[0]);
         assert_eq!(row(&p[5]), (i64::from(HIGHWAY), 1, 5));
         assert_eq!(int(&p[3]), 14);
         // a target of no known bubble must not name one: the client would read that bubble's slice set
-        let f = sent(Objective { stage: 2, waypoint: Some(Waypoint { target: squad, nav: None }), progress: None });
+        let f = sent(Objective { stage: 2, waypoint: Some(Waypoint { target: squad, nav: None }), progress: None, ..Default::default() });
         assert_eq!(int(&part(&part(&f[8])[0])[3]), -1);
     }
 
     #[test]
     fn a_counter_is_counted_from_its_own_numbers() {
-        let f = sent(Objective { stage: 2, waypoint: None, progress: Some(Progress { current: 1, total: 3 }) });
+        let f = sent(Objective { stage: 2, waypoint: None, progress: Some(Progress { current: 1, total: 3 }), ..Default::default() });
         assert_eq!((int(&f[5]), int(&f[6])), (1, 3));
         assert_eq!(row(&f[7]), NONE, "no row to count from");
         // a script that does not count shows no counter

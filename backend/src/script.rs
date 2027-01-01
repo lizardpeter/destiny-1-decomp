@@ -583,11 +583,6 @@ pub fn hash_of(s: &str) -> u32 {
 /// older copy: ours for Crota's End and King's Fall (backend/missions) go with those files, and theirs were written anew
 /// since. (The packaged build has them in the one folder.)
 pub fn mission_dir(world: &str) -> Option<PathBuf> {
-    // The patrols' (the beacons and their missions) are not run yet: they give missions to single players, by commands that
-    // are not here.
-    if world.starts_with("patrol_") {
-        return None;
-    }
     let of = |b: &PathBuf| b.join(world).join("es").join(world);
     script_dirs().iter().map(of).find(|d| d.join(format!("{world}.es")).is_file())
 }
@@ -715,7 +710,9 @@ impl Mission {
         let mut phases = Vec::new();
         for d in &root.decls {
             // the root also declares rows and encounters of its own
-            if let Some(f) = files.remove(&d.ty) {
+            // (a patrol's one phase is written as a class of its root)
+            let phase = root.decorators.iter().any(|(n, a)| n == "phase" && a.first() == Some(&d.name));
+            if let Some(f) = files.remove(&d.ty).or_else(|| phase.then(|| classes.remove(&d.ty)).flatten()) {
                 phases.push((d.name.clone(), f));
             }
         }
@@ -818,8 +815,15 @@ pub enum Command {
     Member(RowKey, MemberOp),
     /// a script's change to a row taken back, after a wipe: as if nobody had touched it
     Reset(RowKey),
-    /// a player trigger armed again: it reports the next time somebody is in it
+    /// a player trigger armed again: it reports the next time somebody is in it; or off, until it is armed again
     Rearm(RowKey),
+    Disarm(RowKey),
+    /// what enemies drop for a patrol's mission: they do, or no longer
+    Loot(RowKey, bool),
+    /// an incident of the game's own said by the host, by its name's hash (announce_incident)
+    Announce(u32),
+    /// a patrol's mission is done (pay_patrol_mission): what it pays, and the hash of its incident's name
+    PatrolMission { reputation: i32, glimmer: i32, xp: i32, incident: Option<u32> },
     /// the phase now running: its place among the mission's, its name, the slice region the root gives it, and whether
     /// it is a darkness zone (`@hard_wipe`): nobody comes back by themselves, and all dead is a wipe
     Phase { index: usize, name: String, region: Option<String>, hard_wipe: bool },
@@ -853,6 +857,8 @@ impl Command {
             | Command::SquadAway(k, _)
             | Command::Member(k, _)
             | Command::Reset(k)
+            | Command::Loot(k, _)
+            | Command::Disarm(k)
             | Command::Rearm(k) => Some(*k),
             _ => None,
         }
@@ -873,9 +879,14 @@ pub enum ObjectOp {
     Carryable,
     /// snap_device_position: there at once
     SnapDevice(f32),
+    /// set_device_power: the device's first channel, by which a light bridge's piece is seen or not
+    DevicePower(f32),
     /// everyone may use it (enable_all_players); nobody may
     Enable,
     Disable,
+    /// the marker over it (set_icon, show_marker): its kind and its number; whether it is on the screen
+    Icon(i64, i64),
+    Marker(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -951,6 +962,8 @@ pub struct World {
     pub entered: HashSet<RowKey>,
     /// player triggers a script has armed (`reset`)
     pub armed: HashSet<RowKey>,
+    /// those it has turned off since (`disable`)
+    off: HashSet<RowKey>,
     /// by script path: the activity flag an object filter takes its players from, and the objects whose
     /// use goes by that flag
     pub filter_flags: HashMap<String, String>,
@@ -983,6 +996,12 @@ pub struct World {
     pub held: HashSet<RowKey>,
     /// how often the client has reported each incident, by the hash of its name
     pub incidents: HashMap<u32, u64>,
+    /// the combatants that players have killed
+    pub kills: u64,
+    /// the class of who last used something: 0 Titan, 1 Hunter, 2 Warlock
+    pub user_class: Option<i64>,
+    /// the loot rows whose enemies drop now, and how many of each were picked up since
+    pub loot: HashMap<RowKey, u64>,
     /// the scripts' incident listeners, by script path: the incident, and how often it had come before
     listeners: HashMap<String, (u32, u64)>,
     /// the scripts' timers, by script path
@@ -1070,6 +1089,20 @@ impl World {
         let z = (self.seed ^ self.seed >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         let z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
         (z ^ z >> 31) % n
+    }
+
+    /// A combatant killed by a player.
+    pub fn killed(&mut self) {
+        self.kills += 1;
+    }
+
+    /// The client reports a pickup, and `has` whether that names this identifier: it counts for the loot rows that drop now.
+    pub fn picked_up(&mut self, has: impl Fn(u32) -> bool) -> Vec<RowKey> {
+        let of: Vec<RowKey> = self.loot.keys().filter(|k| crate::sensor::loot_identifier(**k).is_some_and(&has)).copied().collect();
+        for k in &of {
+            *self.loot.entry(*k).or_default() += 1;
+        }
+        of
     }
 
     /// How many bodies the squad's placement and its members' own ask for.
@@ -1949,6 +1982,11 @@ impl Run {
                     // a function of this object's file
                     if !locals.contains_key(n) && self.field(obj, n).is_none() {
                         let a: Vec<V> = args.iter().map(|x| self.eval(obj, locals, x)).collect::<Result<_, _>>()?;
+                        if !self.file(obj).funcs.iter().any(|f| &f.name == n) {
+                            if let Some(v) = self.patrol_function(n, &a) {
+                                return Ok(v);
+                            }
+                        }
                         let done = self.call_func(obj, n, a)?;
                         // an order that is not known leaves the others to be carried out
                         if done.is_none() && self.writing.is_some() {
@@ -1974,6 +2012,36 @@ impl Run {
                     other => return Err(format!("method {method} of {other:?}")),
                 }
             }
+        })
+    }
+
+    /// What a patrol's scripts ask of the host by plain functions (D1 Reimagined's `patrol_*`). None: no such function.
+    fn patrol_function(&mut self, n: &str, a: &[V]) -> Option<V> {
+        let num = |i: usize| if let Some(V::Num(n)) = a.get(i) { Some(*n) } else { None };
+        let count = |r: &Run, name: &str| V::Num(r.world.lock().unwrap().incidents.get(&hash_of(name)).copied().unwrap_or(0) as f64);
+        Some(match n {
+            // since the scripts began, the whole fireteam's
+            "enemy_kills" => V::Num(self.world.lock().unwrap().kills as f64),
+            "emotes" => count(self, "emote"),
+            "orbs_made" => count(self, "player_created_orb"),
+            // the client's own incident for its Abandon (its name is not known)
+            "missions_dropped" => count(self, "0x099bdf0c"),
+            "user_class" => V::Num(self.world.lock().unwrap().user_class.unwrap_or(-1) as f64),
+            "random_range" => {
+                let (from, to) = (num(0)?, num(1)?);
+                V::Num(from + self.world.lock().unwrap().random((to - from) as u64 + 1) as f64)
+            }
+            "announce_incident" => {
+                self.command(Command::Announce(num(0)? as u32));
+                V::Nil
+            }
+            "pay_patrol_mission" => {
+                let part = |i| num(i).unwrap_or(0.0) as i32;
+                info!("script: a patrol mission is done");
+                self.command(Command::PatrolMission { reputation: part(0), glimmer: part(1), xp: part(2), incident: num(3).map(|h| h as u32) });
+                V::Nil
+            }
+            _ => return None,
         })
     }
 
@@ -2213,11 +2281,24 @@ impl Run {
             }
             ("player_objective", "is_active", Some(k)) => V::Bool(self.world.lock().unwrap().objectives.get(&k).is_some_and(|o| o.stage == 2)),
             ("player_objective", m, Some(k)) if m.starts_with("nav_point_") || m.starts_with("progress_") => self.objective_part(path, k, m, a),
+            // which kind of patrol mission it is and which of its texts it shows: they go out with what it is told next
+            ("player_objective", m @ ("set_patrol" | "set_directive"), Some(k)) => {
+                match a.first() {
+                    Some(V::Num(n)) => {
+                        let mut w = self.world.lock().unwrap();
+                        let o = w.objectives.entry(k).or_default();
+                        *(if m == "set_patrol" { &mut o.patrol } else { &mut o.directive }) = *n as i32;
+                    }
+                    other => warn!("script: {path}.{m}({other:?}): not a number"),
+                }
+                V::Nil
+            }
             ("player_objective", m, Some(k)) => {
                 let stage = match m {
                     "set_incoming" => 1,
                     "set_active" => 2,
                     "set_complete" => 3,
+                    "show_complete" => 4,
                     "clear" => 0,
                     _ => {
                         self.note(&format!("{ty}.{m}"));
@@ -2280,15 +2361,59 @@ impl Run {
                 self.command(Command::Object(k, ObjectOp::Carryable));
                 V::Nil
             }
+            ("object", "set_device_power", Some(k)) => {
+                match a.first() {
+                    Some(V::Num(p)) => self.command(Command::Object(k, ObjectOp::DevicePower(*p as f32))),
+                    other => warn!("script: {path}.set_device_power({other:?}): not a number"),
+                }
+                V::Nil
+            }
             // the client's sense of it
             ("object", "is_held", Some(k)) => {
                 self.stage.asked(k);
                 V::Bool(self.world.lock().unwrap().held.contains(&k))
             }
-            ("interactable", "enable_all_players", Some(k)) => {
-                info!("script: {path}.enable_all_players");
-                self.command(Command::Object(k, ObjectOp::Enable));
+            // (one that nobody has made is there from then on: a patrol's beacons are never created)
+            ("interactable", m @ ("enable_all_players" | "disable_all_players"), Some(k)) => {
+                info!("script: {path}.{m}");
+                let mut w = self.world.lock().unwrap();
+                let open = m == "enable_all_players";
+                if open {
+                    w.objects_made.insert(k);
+                } else {
+                    // the next time it is open is another use
+                    w.used.remove(&k);
+                }
+                w.push(Command::Object(k, if open { ObjectOp::Enable } else { ObjectOp::Disable }));
                 V::Nil
+            }
+            ("object", "is_present", Some(k)) => V::Bool(self.world.lock().unwrap().objects_made.contains(&k)),
+            ("object", m @ ("set_icon" | "show_marker"), Some(k)) => {
+                let op = match a {
+                    [V::Num(kind), V::Num(number)] if m == "set_icon" => ObjectOp::Icon(*kind as i64, *number as i64),
+                    [V::Bool(shown)] if m == "show_marker" => ObjectOp::Marker(*shown),
+                    _ => {
+                        warn!("script: {path}.{m}({a:?}): not understood");
+                        return V::Nil;
+                    }
+                };
+                self.command(Command::Object(k, op));
+                V::Nil
+            }
+            ("loot", m @ ("enable" | "disable"), Some(k)) => {
+                info!("script: {path}.{m}");
+                let mut w = self.world.lock().unwrap();
+                if m == "enable" {
+                    w.loot.insert(k, 0);
+                } else {
+                    w.loot.remove(&k);
+                }
+                w.push(Command::Loot(k, m == "enable"));
+                V::Nil
+            }
+            ("loot", "get_count", Some(k)) if crate::sensor::loot_identifier(k).is_some() => {
+                self.stage.asked(k);
+                V::Num(self.world.lock().unwrap().loot.get(&k).copied().unwrap_or(0) as f64)
             }
             // D1 Reimagined's interactables are for the players of a filter, the filter's are those with an activity
             // flag, and raising the flag arms the object. The host keeps the flag: raised, the object is for
@@ -2527,6 +2652,25 @@ impl Run {
                     }
                 }
             }
+            // So many bodies, shared by its cells (D1 Reimagined's `place(n)`: at least one each, but no more than n in all). Placed
+            // again it comes again.
+            ("squad", "place", Some(k)) if matches!(a.first(), Some(V::Num(n)) if *n > 0.0) => {
+                let Some(V::Num(n)) = a.first() else { return V::Nil };
+                info!("script: {path}.place({n})");
+                let cells = crate::squads::cells(k).unwrap_or(1).max(1);
+                let counts: Vec<i16> = (0..cells).map(|i| (*n as usize / cells + usize::from(i < *n as usize % cells)) as i16).collect();
+                let mut w = self.world.lock().unwrap();
+                let again = w.placed.contains(&k);
+                w.counts.insert(k, counts.clone());
+                w.push(Command::SquadCounts(k, counts));
+                self.place_squad(&mut w, path, k, again);
+                V::Nil
+            }
+            // its area was left behind: what is sensed of it says nothing about a death
+            ("squad", "is_away", Some(k)) => {
+                let w = self.world.lock().unwrap();
+                V::Bool(w.seen_alive.contains(&k) && !w.areas_now.is_empty() && !w.areas_now.contains(&k.group))
+            }
             ("squad", m @ ("place" | "respawn"), Some(k)) => {
                 info!("script: {path}.{m}");
                 self.place_squad(&mut self.world.lock().unwrap(), path, k, m == "respawn");
@@ -2543,7 +2687,7 @@ impl Run {
                         if was != Some(*o) {
                             w.tasked.remove(&k);
                             if w.placed.contains(&k) {
-                                Self::task_unsaid(&mut w, path, k, *o);
+                                self.task_unsaid(&mut w, path, k, *o);
                             }
                         }
                     }
@@ -2559,8 +2703,12 @@ impl Run {
                     (of, !w.placed.contains(&k))
                 };
                 match a.first() {
-                    Some(V::Str(t)) => match of.filter(|_| t.starts_with("0x")).and_then(|o| crate::squads::task_meant(k, path, o, t, first)) {
-                        Some((i, _)) => self.command(Command::SquadTaskAt(k, i as usize)),
+                    // (a hash was their reading of a task's place: what the original was seen to give goes before it)
+                    Some(V::Str(t)) => match of.filter(|_| t.starts_with("0x")).and_then(|o| {
+                        let seen = crate::squads::recorded(k).filter(|(r, task)| first && *r == o && *task >= 0);
+                        seen.or_else(|| crate::squads::task_meant(k, path, o, t, first).map(|t| (o, t.0)))
+                    }) {
+                        Some((_, i)) => self.command(Command::SquadTaskAt(k, i as usize)),
                         None => self.command(Command::SquadTask(k, t.clone())),
                     },
                     Some(V::Num(n)) if *n >= 0.0 => self.command(Command::SquadTaskAt(k, *n as usize)),
@@ -2610,7 +2758,7 @@ impl Run {
                 V::Bool(since.is_some_and(|t| self.stage.now() >= t + Duration::from_secs_f64(s.max(0.0))))
             }
             ("squad", "count_at_firing_area", Some(k)) => V::Num(self.world.lock().unwrap().squad_in_area.get(&k).copied().unwrap_or(0) as f64),
-            ("squad", m @ ("remove" | "kill"), Some(k)) => {
+            ("squad", m @ ("remove" | "clear" | "kill"), Some(k)) => {
                 info!("script: {path}.{m}");
                 let now = self.stage.now();
                 let mut w = self.world.lock().unwrap();
@@ -2645,9 +2793,26 @@ impl Run {
             // keeps what came before (a player who ran ahead), a later one asks for a new entry.
             ("player_trigger", "reset", Some(k)) => {
                 let mut w = self.world.lock().unwrap();
-                if !w.armed.insert(k) && w.triggered.remove(&k) {
+                let entered = !w.armed.insert(k) && w.triggered.remove(&k);
+                if w.off.remove(&k) || entered {
                     w.push(Command::Rearm(k));
                 }
+                V::Nil
+            }
+            // who went through before counts no more, not even for the next `reset`
+            ("player_trigger", "forget", Some(k)) => {
+                let mut w = self.world.lock().unwrap();
+                w.triggered.remove(&k);
+                w.armed.remove(&k);
+                V::Nil
+            }
+            // off until the next `reset`, which then has to arm it
+            ("player_trigger", "disable", Some(k)) => {
+                let mut w = self.world.lock().unwrap();
+                w.triggered.remove(&k);
+                w.armed.insert(k);
+                w.off.insert(k);
+                w.push(Command::Disarm(k));
                 V::Nil
             }
             ("player_trigger", "is_triggered", Some(k)) => {
@@ -2764,10 +2929,16 @@ impl Run {
     }
 
     /// A squad with an objective and no task: the one words of its name make, or the nearest.
-    fn task_unsaid(w: &mut World, path: &str, k: RowKey, objective: RowKey) {
-        use crate::squads::{task_by_place, task_in_name};
-        if let Some((i, _)) = task_in_name(path, objective).or_else(|| task_by_place(k, objective)) {
-            w.push(Command::SquadTaskAt(k, i as usize));
+    fn task_unsaid(&self, w: &mut World, path: &str, k: RowKey, objective: RowKey) {
+        use crate::squads::{recorded, task_at, task_by_place, task_in_name};
+        let task = match recorded(k).filter(|(o, _)| *o == objective) {
+            Some((_, task)) => task,
+            // who lives in a public area had the objective's first in 178 of 289 recordings, more often than the nearest
+            None if self.mission.world.starts_with("ambient_") => task_in_name(path, objective).or_else(|| task_at(objective, 0)).map_or(-1, |t| t.0),
+            None => task_in_name(path, objective).or_else(|| task_by_place(k, objective)).map_or(-1, |t| t.0),
+        };
+        if task >= 0 {
+            w.push(Command::SquadTaskAt(k, task as usize));
         }
     }
 
@@ -2776,17 +2947,23 @@ impl Run {
         // What was sensed of it before no longer says how many are alive. Placing a squad that is
         // placed already changes nothing (its generation stays), so the client senses nothing new.
         let first = w.placed.insert(k);
-        // orders the scripts leave out: those its name says, unless a script gave it another objective
+        // orders the scripts leave out: those the original was seen to give, or those its name says, unless a script gave it
+        // another objective
         if first && !w.tasked.contains(&k) {
             let given = w.given.get(&k).and_then(|o| o.last()).copied();
             let named = crate::squads::task_by_name(k, path, |o| self.names.name(o).map(String::from));
-            if let Some((o, task)) = named.filter(|(o, _)| given.is_none_or(|g| g == *o)) {
+            if let Some((o, _)) = crate::squads::recorded(k).filter(|(o, _)| given.is_none_or(|g| g == *o)) {
+                if given.is_none() {
+                    w.push(Command::SquadObjective(k, o));
+                }
+                self.task_unsaid(w, path, k, o);
+            } else if let Some((o, task)) = named.filter(|(o, _)| given.is_none_or(|g| g == *o)) {
                 if given.is_none() {
                     w.push(Command::SquadObjective(k, o));
                 }
                 w.push(Command::SquadTask(k, task));
             } else if let Some(o) = given.or_else(|| crate::squads::only_objective(k.group)) {
-                Self::task_unsaid(w, path, k, o);
+                self.task_unsaid(w, path, k, o);
             }
         }
         let own = w.own_of(k);
@@ -3115,7 +3292,8 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{loaded} loaded; failed: {failed:#?}");
-        assert_eq!(loaded, 95);
+        // 95 missions, the patrols of four planets
+        assert_eq!(loaded, 99);
     }
 
     #[test]
@@ -3203,13 +3381,13 @@ mod tests {
             sent,
             [
                 stage(2),
-                Objective { stage: 2, waypoint: at(nav), progress: None },
-                Objective { stage: 2, waypoint: at(nav), progress: of(0) }, // the update to 0 changes nothing
-                Objective { stage: 2, waypoint: at(nav), progress: of(1) },
-                Objective { stage: 2, waypoint: at(sq), progress: of(1) },
-                Objective { stage: 2, waypoint: at(sq), progress: of(2) },
-                Objective { stage: 2, waypoint: None, progress: of(2) },
-                Objective { stage: 3, waypoint: None, progress: of(2) },
+                Objective { stage: 2, waypoint: at(nav), progress: None, ..Default::default() },
+                Objective { stage: 2, waypoint: at(nav), progress: of(0), ..Default::default() }, // the update to 0 changes nothing
+                Objective { stage: 2, waypoint: at(nav), progress: of(1), ..Default::default() },
+                Objective { stage: 2, waypoint: at(sq), progress: of(1), ..Default::default() },
+                Objective { stage: 2, waypoint: at(sq), progress: of(2), ..Default::default() },
+                Objective { stage: 2, waypoint: None, progress: of(2), ..Default::default() },
+                Objective { stage: 3, waypoint: None, progress: of(2), ..Default::default() },
                 stage(0), // the waypoint asked for while it was complete is not sent, and goes with the rest
                 stage(2),
             ]
@@ -3351,7 +3529,7 @@ mod tests {
         start(m, Arc::new(names), world.clone(), None);
         let news = || -> Vec<Command> {
             std::thread::sleep(Duration::from_millis(400));
-            std::mem::take(&mut world.lock().unwrap().commands).into_iter().filter(|c| !matches!(c, Command::Phase { .. } | Command::SquadTask(..) | Command::SquadObjective(..))).collect()
+            std::mem::take(&mut world.lock().unwrap().commands).into_iter().filter(|c| !matches!(c, Command::Phase { .. } | Command::SquadTask(..) | Command::SquadTaskAt(..) | Command::SquadObjective(..))).collect()
         };
         let member = |op| Command::Member(pilot, op);
         let doors = Order::Channel(fnv1("doors"), [1.0; 4]);

@@ -14,6 +14,8 @@ objective obj_ultra_knight
 objective obj_initial_assault
 # Not in the rows: how long he stays away. A stand-in, not Bungie's value.
 int swordbearer_away_seconds = 60
+int sword_seconds = 38  # how long a sword lasts, D1 Reimagined's number
+encounter_handle moon_raid_1_audio
 
 # Dead, and not merely not there yet: a squad nobody has placed has nobody alive either.
 def fell(sq):
@@ -33,9 +35,23 @@ def begin():
     station(sq_knights_cleaver_right, obj_initial_assault, "right_knights")
     station(sq_acolytes_center, obj_initial_assault, "center_fallback")
     sc_swordbearer.wake()
+    sc_music.wake()
 
 def crota_fell():
     return fell(sq_ultra_knight)
+
+# The music: Crota rises; the sword is out for a while once its bearer is dead.
+script sc_music():
+    sleep_until(sq_ultra_knight.was_reported_alive())
+    moon_raid_1_audio.crota()
+    while not crota_fell():
+        sleep_until(fell(sq_knights_red_center) or crota_fell())
+        if not crota_fell():
+            moon_raid_1_audio.sword_is_out()
+            sleep_until_timeout(crota_fell(), sword_seconds)
+            moon_raid_1_audio.sword_is_gone()
+            sleep_until(not fell(sq_knights_red_center) or crota_fell())
+    moon_raid_1_audio.crota_fell()
 
 script sc_swordbearer():
     while true:

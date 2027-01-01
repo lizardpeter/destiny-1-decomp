@@ -6,6 +6,7 @@ trigger_volume tv_raid1_lens_council_complete
 player_trigger pt_raid1_lens_council_complete bind(tv_raid1_lens_council_complete)
 encounter_handle bridge_crossing
 encounter_handle council_deathsinger
+encounter_handle moon_raid_1_audio
 
 script init(): pass
 
@@ -16,7 +17,11 @@ script main():
     c_lifetime_script_utilities.get_lifetime_sensor().set_respawn_point(32, "lens_council_spawn1")
     raid1_lens_council_obj.announce()
     council_deathsinger.begin()
+    moon_raid_1_audio.deathsinger()
+    sleep_until(council_deathsinger.deathsinger_fights())
+    moon_raid_1_audio.deathsinger_fights()
     sleep_until(council_deathsinger.deathsinger_fell())
+    moon_raid_1_audio.deathsinger_fell()
     # its volume is at the foot of the right hall; who came up by the left one never passes it
     sleep_until_timeout(pt_raid1_lens_council_complete.is_triggered(), 20)
     raid1_lens_council_obj.finish()

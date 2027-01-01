@@ -98,6 +98,8 @@ pub mod kind {
     pub const DEVICE: u8 = 22;
     /// A trigger group (A 0x8080040E): a trigger volume's effect.
     pub const TRIGGER_GROUP: u8 = 30;
+    /// What enemies of a kind drop for a patrol's mission (A 0x80802317).
+    pub const LOOT: u8 = 35;
     /// Points by content alone: what an ability is aimed at (`action_point`) and a path's (`control_point_set`).
     pub const POINTS: u8 = 45;
     pub const PLACED_POINTS: u8 = 56;
@@ -125,6 +127,7 @@ pub fn a_tag(kind: u8) -> Option<&'static str> {
         kind::PLAYER_OBJECTIVE => Some(crate::objectives::TYPE),
         kind::TRIGGER_GROUP => Some(TRIGGER_GROUP_TYPE),
         kind::DEVICE => Some(DEVICE_TYPE),
+        kind::LOOT => Some(LOOT_TYPE),
         kind::SCOREBOARD => Some(crate::scoreboard::TYPE),
         kind::HARD_WIPE => Some(HARD_WIPE_TYPE),
         _ => None,
@@ -187,6 +190,10 @@ pub const INTERACTABLE_SENSE_TYPE: i64 = 0x8080_2021;
 pub const CARRY_COMMAND_TYPE: u32 = 0x8080_063A;
 pub const CARRY_SENSE_TYPE: i64 = 0x8080_0478;
 
+/// The marker over an object (`003c89f0`): {shown, the filter of who sees it, its kind, a faction, a number, two distances}. The
+/// beacons of a patrol have kind 18, whose picture goes by the number: the kind of mission.
+pub const MARKER_COMMAND_TYPE: u32 = 0x8080_2BA1;
+pub const LOOT_TYPE: &str = "0x80802317";
 pub const SQUAD_TYPE: &str = "0x8080071e";
 pub const MEMBER_TYPE: &str = "0x80800868";
 pub const SEQUENCE_TYPE: &str = "0x808029a1";
@@ -200,6 +207,8 @@ struct HostTables {
     identifiers: BTreeMap<u32, Vec<RowKey>>,
     /// objects the client neither senses nor names: nothing it sends says one was used
     silent: BTreeSet<RowKey>,
+    /// what the incident of a pickup calls each loot row's drops
+    loot: BTreeMap<RowKey, u32>,
 }
 
 fn host_tables() -> &'static HostTables {
@@ -231,7 +240,8 @@ fn host_tables() -> &'static HostTables {
             if id == "-" && !sensed { &mut silent } else { &mut heard }.insert(k);
         }
         silent.retain(|k| !heard.contains(k));
-        HostTables { sequences, identifiers, silent }
+        let loot = rows(include_str!("../../analysis/ps4-0133/worlds/loot.tsv"), kind::LOOT).map(|(k, id, _)| (k, hex(id).expect("identifier"))).collect();
+        HostTables { sequences, identifiers, silent, loot }
     })
 }
 
@@ -249,6 +259,17 @@ pub fn identified(id: u32) -> &'static [RowKey] {
 /// The identifier of an object row's definition, where it has one.
 pub fn identifier_of(object: RowKey) -> Option<u32> {
     host_tables().identifiers.iter().find(|(_, rows)| rows.contains(&object)).map(|(id, _)| *id)
+}
+
+/// The identifier of what a loot row's enemies drop.
+pub fn loot_identifier(row: RowKey) -> Option<u32> {
+    host_tables().loot.get(&row).copied()
+}
+
+/// A loot row's value: whether its enemies drop now. A higher `epoch` also takes away what still lies about (`00406320`).
+pub fn loot_value(drops: bool, epoch: i64) -> Value {
+    let none = Value::Struct(vec![Some(Value::Int(NONE_HASH)), Some(Value::Int(-1)), Some(Value::Int(-1))]);
+    Value::Struct(vec![Some(Value::Bool(drops)), Some(none), Some(Value::Int(epoch))])
 }
 
 /// Whether the client can say that a player used this object: in its sense or by its identifier.
@@ -336,6 +357,17 @@ pub struct Device {
     pub moves: i64,
     pub snaps: i64,
     pub position: f32,
+    /// its first channel, how often it was set and to what: 1 where nobody did
+    pub powered: i64,
+    pub power: f32,
+}
+
+/// The marker over an object: whether it is on the screen, its kind and its number (-1: as the content has them).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marker {
+    pub shown: bool,
+    pub kind: i64,
+    pub number: i64,
 }
 
 /// What the scripts have done to an object.
@@ -347,6 +379,9 @@ pub struct ObjectState {
     pub device: Option<Device>,
     /// whether players may use it: everyone (enable_all_players) or nobody; None: the scripts never said
     pub enabled: Option<bool>,
+    /// how often that was said again: another number is another use
+    pub arming: i64,
+    pub marker: Option<Marker>,
     /// players may pick it up and carry it (make_carryable)
     pub carryable: bool,
 }
@@ -369,19 +404,24 @@ pub fn object_value(o: &ObjectState) -> Value {
     let typed = |ty: u32, fields: Vec<Option<Value>>| Some(Value::Struct(vec![int(ty as i64), Some(Value::Struct(fields))]));
     let mut commands = Vec::new();
     if let Some(open) = o.enabled {
-        commands.push(typed(INTERACTABLE_COMMAND_TYPE, vec![int(if open { 2 } else { 1 }), Some(none_ref.clone()), int(0), Some(Value::Bool(false))]));
+        commands.push(typed(INTERACTABLE_COMMAND_TYPE, vec![int(if open { 2 } else { 1 }), Some(none_ref.clone()), int(o.arming), Some(Value::Bool(false))]));
     }
     if let Some(d) = o.device {
         let channel = |moves, snaps, value| [int(moves), int(snaps), Some(Value::Float(value))];
-        commands.push(typed(DEVICE_COMMAND_TYPE, [channel(0, 0, 1.0), channel(0, 0, 0.0), channel(d.moves, d.snaps, d.position)].concat()));
+        commands.push(typed(DEVICE_COMMAND_TYPE, [channel(d.powered, 0, if d.powered > 0 { d.power } else { 1.0 }), channel(0, 0, 0.0), channel(d.moves, d.snaps, d.position)].concat()));
     }
     if o.carryable {
         commands.push(typed(CARRY_COMMAND_TYPE, Vec::new()));
     }
+    // (the list has three places)
+    if let Some(m) = o.marker.filter(|_| commands.len() < 3) {
+        let far = Some(Value::Float(0.0));
+        commands.push(typed(MARKER_COMMAND_TYPE, vec![Some(Value::Bool(m.shown)), Some(none_ref.clone()), int(m.kind), int(NONE_HASH), int(m.number), far.clone(), far]));
+    }
     let commands = Value::Struct(vec![int(commands.len() as i64), Some(Value::Array(commands))]);
     Value::Struct(vec![
         int(o.incarnation.max(1)),
-        int(o.device.map_or(0, |d| d.moves)),
+        int(o.device.map_or(0, |d| d.moves + d.powered)),
         Some(Value::Bool(o.present)),
         Some(none_ref),
         Some(commands),
@@ -1392,13 +1432,14 @@ pub(crate) mod tests {
         use crate::objectives::{Objective, Progress, Waypoint, NAV_POINT};
         let row = |kind, index| RowKey { group: 0x992b_b471, kind, index };
         let nav = row(NAV_POINT, 87);
-        let shown = Objective { stage: 2, waypoint: Some(Waypoint { target: nav, nav: Some(nav) }), progress: Some(Progress { current: 1, total: 3 }) };
+        let shown = Objective { stage: 2, waypoint: Some(Waypoint { target: nav, nav: Some(nav) }), progress: Some(Progress { current: 1, total: 3 }), ..Default::default() };
         let mut played = SequenceState::default();
         played.play(7);
         let values = [
             (row(kind::PLAYER_OBJECTIVE, 3), shown.value()),
             (row(kind::SEQUENCE, 4), played.value()),
             (row(kind::TRIGGER_GROUP, 9), trigger_group_value(row(58, 1), true)),
+            (row(kind::LOOT, 16), loot_value(true, 2)),
         ];
         let mut t = RowTable::new(0, &values.clone().map(|(k, _)| a_only(k)), LIFE.group);
         assert!(t.held().is_empty());
@@ -1438,8 +1479,8 @@ pub(crate) mod tests {
 
     #[test]
     fn full_list_then_deltas() {
-        // a loot row: no layout here yet, so it goes out with the client's default
-        let cine = RowKey { group: 0x992bb471, kind: 35, index: 1 };
+        // a row of a kind without a layout here goes out with the client's default
+        let cine = RowKey { group: 0x992bb471, kind: 8, index: 1 };
         let declared = [a_only(LIFE), a_only(cine)];
         let mut t = RowTable::new(0, &declared, LIFE.group);
         assert_eq!(t.held(), &[cine]);
@@ -1786,7 +1827,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_moved_device_carries_its_command() {
-        let v = object_value(&ObjectState { incarnation: 1, present: true, device: Some(Device { moves: 1, snaps: 0, position: 1.0 }), enabled: None, carryable: false });
+        let v = object_value(&ObjectState { incarnation: 1, present: true, device: Some(Device { moves: 1, snaps: 0, position: 1.0, ..Default::default() }), enabled: None, carryable: false, ..Default::default() });
         let mut w = BitWriter::default();
         invest::encode(&mut w, OBJECT_TYPE, &v);
         let bytes = w.finish();
@@ -1808,7 +1849,7 @@ pub(crate) mod tests {
         let f = |v| Some(Value::Float(v));
         assert_eq!(sent, [(0, 0, &f(1.0)), (0, 0, &f(0.0)), (1, 0, &f(1.0))]);
         // a created object with no device: an empty command list, and nothing left over
-        let v = object_value(&ObjectState { incarnation: 1, present: true, device: None, enabled: None, carryable: false });
+        let v = object_value(&ObjectState { incarnation: 1, present: true, device: None, enabled: None, carryable: false, ..Default::default() });
         let mut w = BitWriter::default();
         invest::encode(&mut w, OBJECT_TYPE, &v);
         let n = w.finish().len();
@@ -1836,8 +1877,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_beacon_shows_the_kind_of_its_mission() {
+        let marker = Some(Marker { shown: true, kind: 18, number: 4 });
+        let c = commands(&ObjectState { incarnation: 1, present: true, enabled: Some(true), arming: 3, marker, ..Default::default() });
+        assert_eq!(c.iter().map(|c| c.0).collect::<Vec<_>>(), [INTERACTABLE_COMMAND_TYPE as i64, MARKER_COMMAND_TYPE as i64]);
+        let (Value::Struct(usable), Value::Struct(m)) = (&c[0].1, &c[1].1) else { panic!() };
+        assert_eq!(usable[2], Some(Value::Int(3)), "another arming is another use");
+        assert_eq!((&m[0], &m[2], &m[4]), (&Some(Value::Bool(true)), &Some(Value::Int(18)), &Some(Value::Int(4))));
+        // a light bridge's piece without power
+        let c = commands(&ObjectState { device: Some(Device { powered: 1, power: 0.0, ..Default::default() }), ..Default::default() });
+        let Value::Struct(ch) = &c[0].1 else { panic!() };
+        assert_eq!((&ch[0], &ch[2], &ch[6]), (&Some(Value::Int(1)), &Some(Value::Float(0.0)), &Some(Value::Int(0))));
+    }
+
+    #[test]
     fn an_enabled_object_is_for_everyone() {
-        let on = ObjectState { incarnation: 1, present: true, device: None, enabled: Some(true), carryable: false };
+        let on = ObjectState { incarnation: 1, present: true, device: None, enabled: Some(true), carryable: false, ..Default::default() };
         let c = commands(&on);
         // mode 2 (not closed), no player filter, the latch at rest
         let none = Value::Struct(vec![Some(Value::Int(NONE_HASH as u32 as i32 as i64)), Some(Value::Int(-1)), Some(Value::Int(-1))]);
@@ -1846,7 +1901,7 @@ pub(crate) mod tests {
         // with a device both commands go, and an object nobody enabled carries none
         let carried = commands(&ObjectState { carryable: true, enabled: None, ..on });
         assert_eq!((carried.len(), carried[0].0), (1, CARRY_COMMAND_TYPE as i64));
-        let types: Vec<i64> = commands(&ObjectState { device: Some(Device { moves: 1, snaps: 0, position: 1.0 }), ..on }).iter().map(|c| c.0).collect();
+        let types: Vec<i64> = commands(&ObjectState { device: Some(Device { moves: 1, snaps: 0, position: 1.0, ..Default::default() }), ..on }).iter().map(|c| c.0).collect();
         assert_eq!(types, [INTERACTABLE_COMMAND_TYPE as i64, DEVICE_COMMAND_TYPE as i64]);
         assert!(commands(&ObjectState { enabled: None, ..on }).is_empty());
         // closed: mode 1, the rest the same

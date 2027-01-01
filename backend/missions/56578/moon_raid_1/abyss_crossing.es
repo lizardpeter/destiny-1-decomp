@@ -35,6 +35,8 @@ trigger_volume tv_bridge
 player_monitor pm_bridge bind(tv_bridge)
 trigger_volume tv_finale_finished
 player_trigger pt_finale_finished bind(tv_finale_finished)
+sequence au_hive_wave_announce
+encounter_handle moon_raid_1_audio
 player_trigger pt_grid_level_1
 player_trigger pt_grid_level_2
 player_trigger pt_grid_level_3
@@ -49,6 +51,12 @@ def cleared():
     return crossed
 
 def begin():
+    # the last bridge's pieces are there from the start, without power: nobody sees them (as in the capture)
+    for segment in finale_sigil.specops_abyss_bridge.o_bridge_segment:
+        segment.create()
+        segment.set_device_power(0)
+    moon_raid_1_audio.abyss()
+    au_hive_wave_announce.start()
     o_darkness_snare_protection.create()
     for i in range(0, 7):
         o_chest_device_controller[i].create()
@@ -93,11 +101,14 @@ script sc_maze():
                 sq.respawn()
         sleep(1)
 
-# The plate: the bridge grows a piece at a time while somebody holds the ground around it.
+# The plate: the bridge grows a piece at a time while somebody holds the ground around it, and carries once it is whole. In the one
+# run of the original that was captured the pieces got their power 8.6 s apart, and all of them went to position 1 together.
 script sc_plate():
     finale_sigil.raise()
     sleep_until(finale_sigil.stood_on())
     at_the_plate = true
+    moon_raid_1_audio.abyss_plate()
+    au_hive_wave_announce.start()
     for sq in [sq_knights_finale, sq_shrieker_finale, sq_ogres]:
         sq.set_objective(obj_finale)
         sq.place()
@@ -106,9 +117,11 @@ script sc_plate():
     for segment in finale_sigil.specops_abyss_bridge.o_bridge_segment:
         sleep(segment_seconds)
         sleep_until(finale_sigil.specops_abyss_bridge.party_in_place())
-        segment.create()
-        # until its device is at 1 a piece is light without a floor
+        segment.set_device_power(1)
+    # until its device is at 1 a piece is light without a floor
+    for segment in finale_sigil.specops_abyss_bridge.o_bridge_segment:
         segment.set_device_position(1)
+    moon_raid_1_audio.abyss_bridge()
     for lamp in o_darkness_snare_protection_bridge:
         lamp.create()
     o_door_device_controller.create()

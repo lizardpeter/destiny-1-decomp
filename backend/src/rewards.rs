@@ -219,6 +219,22 @@ pub fn pay_glimmer(amount: i32) -> i32 {
     })
 }
 
+/// The Vanguard's standing (Bungie's manifest names it).
+const VANGUARD: i16 = 193;
+
+/// Pay a patrol's mission to the active character; what it is worth the scripts say. False: there is nobody to pay.
+pub fn patrol_mission(reputation: i32, glimmer: i32, xp: i32) -> bool {
+    let standing = crate::loot::with_active(|a, k, state, _| grant_progression(a, k, VANGUARD, reputation, state).ok_or("no such standing".to_string()));
+    if let Err(e) = &standing {
+        tracing::warn!("rewards: patrol mission: no reputation: {e}");
+    }
+    pay_glimmer(glimmer);
+    let paid = grant_active(COMBAT_XP, xp);
+    crate::quests::happened(None);
+    crate::invest::mark_profile_dirty();
+    standing.is_ok() && paid.is_some()
+}
+
 /// The release schedule (root +0x518): flag, state (1 false, 2 true), from this Unix time.
 fn schedule() -> &'static [(i16, i16, i64)] {
     use std::sync::OnceLock;

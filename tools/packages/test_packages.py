@@ -777,6 +777,10 @@ def sensor_hosts():
     struct.pack_into("<I", h, head + 0x10, 0x67FB6149)
     h[head + 0x64] = 1
     assert host_table.interactable(bytes(h), head) == (0x67FB6149, 1)
+    assert host_table.drops(bytes(h), head) is None
+    struct.pack_into("<I", h, head + 0x3C, 0x92ED11BF)
+    assert host_table.drops(bytes(h), head) == 0x92ED11BF
+    assert list(host_table.loot_lines({(1, 2): {0x92ED11BF}})) == ["0x00000001\t2\t92ed11bf"]
     assert list(host_table.sequence_lines({(1, 2): {None, 5.96, 0.0}})) == [
         "0x00000001\t2\t-", "0x00000001\t2\t0.000", "0x00000001\t2\t5.960"]
 
@@ -788,6 +792,7 @@ def sensor_hosts():
     sequences, objects = table("sequences.tsv"), table("objects.tsv")
     assert all("5" in kinds.get((r[0], r[1]), ()) for r in sequences)
     assert all("4" in kinds.get((r[0], r[1]), ()) and r[3] in "01" for r in objects)
+    assert all("35" in kinds.get((r[0], r[1]), ()) for r in table("loot.tsv"))
     print(f"sensor_hosts: synthetic definitions ok; {len(sequences)} committed sequence lines and {len(objects)} objects "
           f"are sequence and object rows")
 
@@ -817,9 +822,9 @@ def sensor_hosts_real(eboot):
     pkgs = tiger.Packages.remote(R2 + "destiny/CUSA00219_01.33/packages/", current, eboot)
     rows = [l.split("\t") for l in (ROOT / "analysis/ps4-0133/worlds/rows.tsv").read_text().splitlines()[2:]]
     tags = sorted({int(r[0], 16) for r in rows if r[1] in ("0x0de80b0d", "0x7029bd3d")})
-    sequences, objects = {}, {}
+    sequences, objects, loot = {}, {}, {}
     for tag in tags:
-        host_table.read_bundle(pkgs, tag, sequences, objects)
+        host_table.read_bundle(pkgs, tag, sequences, objects, loot)
     for name, lines in (("sequences.tsv", list(host_table.sequence_lines(sequences))), ("objects.tsv", list(host_table.object_lines(objects)))):
         committed = (ROOT / "analysis/ps4-0133/worlds" / name).read_text().splitlines()
         assert lines and set(lines) <= set(committed), [l for l in lines if l not in committed]

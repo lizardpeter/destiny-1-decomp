@@ -36,6 +36,8 @@ struct Tables {
     stations: HashMap<(u32, u16), Vec<Vec<[f32; 6]>>>,
     /// (group, squad index) -> where its members come into being
     spawns: HashMap<(u32, u16), Vec<[f32; 3]>>,
+    /// (group, squad index) -> the objective and the task the original gave it (-1 none)
+    recorded: HashMap<(u32, u16), (i32, i64)>,
 }
 
 /// `x y z;x y z`: what the station tables write.
@@ -76,7 +78,10 @@ fn tables() -> &'static Tables {
         let spawns = rows(include_str!("../../analysis/ps4-0133/worlds/spawns.tsv"))
             .map(|f| ((hex(f[0]), f[1].parse().expect("index")), places(f[2])))
             .collect();
-        Tables { cells, objectives, unused, actors, stations, spawns }
+        let recorded = rows(include_str!("../../third_party/p3n1cillin__d1reimagined-source/ps4/fixtures/56578/scripts/known-orders.tsv"))
+            .map(|f| ((hex(f[0]), f[1].parse().expect("index")), (f[2].parse().expect("objective"), f[3].parse().expect("task"))))
+            .collect();
+        Tables { cells, objectives, unused, actors, stations, spawns, recorded }
     })
 }
 
@@ -227,8 +232,21 @@ fn away(squad: RowKey, objective: RowKey, task: usize) -> Option<(f32, f32)> {
 
 /// Whether a squad's definition has spawn points (it can have a rule instead).
 #[cfg(test)]
+pub fn recorded_all() -> Vec<RowKey> {
+    tables().recorded.keys().map(|&(group, index)| RowKey { group, kind: crate::sensor::kind::SQUAD, index }).collect()
+}
+
+#[cfg(test)]
 pub fn has_spawn_point(squad: RowKey) -> bool {
     tables().spawns.contains_key(&(squad.group, squad.index))
+}
+
+/// The objective and the task (none: -1) the original gave this squad: D1 Reimagined's table of 3,224 of them, 2,309 read from
+/// captures of the live servers. None too for the few it placed without an objective.
+pub fn recorded(squad: RowKey) -> Option<(RowKey, i64)> {
+    let &(index, task) = tables().recorded.get(&(squad.group, squad.index))?;
+    let objective = RowKey { group: squad.group, kind: crate::sensor::kind::OBJECTIVE, index: index.try_into().ok()? };
+    (task < 0 || task_at(objective, task as usize).is_some()).then_some((objective, task))
 }
 
 /// The task for a squad that nobody and nothing gives one: the nearest to where it comes into being, if that is outside
@@ -485,6 +503,16 @@ mod tests {
     const HANGAR: u32 = 0x062D_D95D;
     fn squad(group: u32, index: u16) -> RowKey {
         RowKey { group, kind: kind::SQUAD, index }
+    }
+
+    /// The original's orders are of squads and tasks that the packages have; 133 of them are to have no objective.
+    #[test]
+    fn the_recorded_orders_exist() {
+        let all = recorded_all();
+        let with: Vec<_> = all.iter().filter_map(|k| Some((k, recorded(*k)?))).collect();
+        assert_eq!((all.len(), with.len()), (3224, 3091));
+        assert!(with.iter().all(|(k, _)| cells(**k).is_some()));
+        assert_eq!(recorded(squad(0xD7F6_8DA0, 34)), Some((RowKey { group: 0xD7F6_8DA0, kind: kind::OBJECTIVE, index: 35 }, 1)));
     }
 
     /// The value as it goes out and comes back, by member.
