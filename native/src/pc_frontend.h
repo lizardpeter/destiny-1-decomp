@@ -10,13 +10,18 @@ namespace d1::render {
 // The keyboard and mouse through the bindings (bind_* in d1-native.cfg), for one game input frame:
 // the abstract buttons held (bit k for abstract button k, 0-20, as input_abstraction_update numbers
 // them), the move axes (+1 forward, +1 left), and whether any bound input is in use. Read once per
-// frame by the enhanced input_abstraction_update.
+// frame by the enhanced input_abstraction_update, for everything but the player's controls.
 struct BoundInput {
     uint32_t slots;
     float forward, left;
     bool any;
 };
 void bound_input(BoundInput& out);
+// The same for the player's controls, which go by the world's steps and not by frames (P0240): what came by `until` (now_us) and
+// no step had yet, and the mouse's motion of that time (counts; none while a menu has the pointer). `begins`: the last call's step
+// is over (input::HeldButton).
+void step_input(int64_t until, bool begins, BoundInput& out, int32_t& dx, int32_t& dy);
+int64_t input_now();  // the clock of `until`
 // Which way the move keys and the arrow keys (the bindings of the d-pad's buttons) point in that input frame, each -1 to
 // 1: for pages the console changes with the left stick. False when none is held.
 bool direction_keys(float& right, float& up);
@@ -28,17 +33,14 @@ bool window_active();
 bool read_controller(controller::State& out);
 // Its rumble (large and small motors) and light, 0..1, kept until changed.
 void controller_feedback(float large, float small, float r, float g, float b);
-// Raw mouse motion (device counts, no OS acceleration) accumulated since the last call while
-// the window holds the cursor; the counts are consumed. False when the cursor is not captured.
-bool take_mouse_motion(int32_t& dx, int32_t& dy);
-// Mouse look for one game input frame, read by the enhanced input_abstraction_update (hooks.cpp): the raw
-// counts since the last call in radians (sensitivity on Destiny 2's scale: 0.0066 degrees per count at 1),
-// +yaw turning left and +pitch as the game's look delta (mouse_invert flips it). False when nothing moved or
-// the counts are stale (no frame took them for a second, e.g. a loading screen). D1_MOUSE_TEST=dx,dy (headless)
-// gives those counts every frame while in the world.
-bool mouse_look(float& yaw, float& pitch);
-// The look the motion gathered since then would give, without taking it (the next mouse_look has it too): the camera's
-// late look (P0083). False when there is none.
+// Mouse look for one step of the controls (hooks.cpp): raw counts (no OS acceleration) in radians (sensitivity on Destiny 2's
+// scale: 0.0066 degrees per count at 1), +yaw turning left and +pitch as the game's look delta (mouse_invert flips it). In a
+// frame's first step, none if the counts are stale (no frame took them for a second, e.g. a loading screen), and D1_MOUSE_TEST=dx,dy
+// (headless) gives those counts while in the world.
+void mouse_look(int32_t dx, int32_t dy, bool frame_begins, float& yaw, float& pitch);
+bool mouse_moved();  // there is motion no step has had yet
+// The look that motion would give, without taking it (the next step has it too): the camera's late look (P0083). False when
+// there is none.
 bool pending_mouse_look(float& yaw, float& pitch);
 bool pending_mouse_motion(int32_t& dx, int32_t& dy);
 // How the camera takes the motion of the last moment (late_latch in d1-native.cfg): not at all, as it is made (P0083), or
@@ -65,13 +67,13 @@ bool menu_pointer(float cursor_x, float cursor_y, float& x, float& y);
 // Frame pacing for the enhanced main loop (hooks.cpp): microseconds from one frame's start to the next's, 0
 // for as fast as the renderer and display allow (the fps setting: 0 = unlimited, else 1 / fps).
 int64_t frame_period_us();
-// The weapon keys of this input frame: a weapon asked for by index (weapon_1..3: 0-2, the last one pressed), and
+// The weapon keys of this step: a weapon asked for by index (weapon_1..3: 0-2, the last one pressed), and
 // steps to the next (+) or previous (-) weapon (next_weapon, prev_weapon; one per press or wheel notch).
 struct WeaponRequest {
     int index = -1;
     int step = 0;
 };
-WeaponRequest weapon_keys();          // from the window's bindings, for the input frame bound_input last read
+WeaponRequest weapon_keys();          // from the window's bindings, as step_input last read them
 WeaponRequest take_weapon_request();  // those, or a test's (hooks.cpp); once per control program run
 // Button prompts: true while the keyboard and mouse are the last input used (and prompts are
 // not switched off), so the UI shows key names; prompt_label writes the name of the key bound

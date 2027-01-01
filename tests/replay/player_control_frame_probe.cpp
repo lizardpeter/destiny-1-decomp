@@ -7,11 +7,17 @@
 
 #include "engine/frame/game_time.h"
 #include "engine/frame/tick_stage.h"
+#include "../../enhanced/evil/shared/engine/source/engine/input/control_steps.h"
 #include "omaha/player_control/player_control_frame.h"
 
 namespace d1::omaha {
 D1_GAME_ABI void player_control_frame_enhanced(float, float, int32_t);
 D1_GAME_ABI float tick_length_enhanced();
+}
+namespace d1::engine::control_steps {  // (which step of the frame the controls are run for, and that it is over after them)
+int g_step[3], g_open;
+Step::Step(int number, int count, bool ticks) : active_(false) { g_step[0] = number, g_step[1] = count, g_step[2] = ticks, ++g_open; }
+Step::~Step() { (void)active_, (void)before_, (void)given_, --g_open; }
 }
 using namespace d1;
 using namespace d1::omaha;
@@ -61,18 +67,29 @@ uint64_t probe_run(uint64_t original, uint64_t original_length, uint64_t cases, 
         g_speed = below(4) ? real(0, 2) : below(4) ? 0.0f : nan;
         g_time.tick_seconds = real(0.002f, 0.05f);
         image_global<float>(0x02741080) = below(20) == 0 ? nan : real(0, 0.15f);
-        // the engine's own argument is its first pass's time; the enhanced one takes the frame's (P0237)
+        // the enhanced one is run for every pass of a frame (P0240): the same as the original for the pass's share of the real time
+        // and its one tick
+        static int number = 0, count = 1;
         image_global<int32_t>(0x026c7048) = int32_t(c & 1);
-        (&image_global<engine::FrameTime>(0x026c6fd8))[c & 1].seconds = seconds, (&image_global<engine::FrameTime>(0x026c6fd8))[~c & 1].seconds = -7;
-        const float pass = below(2) ? seconds : real(0, 0.01f);
-        std::string log[3];
+        engine::FrameTime& frame = (&image_global<engine::FrameTime>(0x026c6fd8))[c & 1];
+        (&image_global<engine::FrameTime>(0x026c6fd8))[~c & 1].seconds = -7;
+        frame.first_pass = number == 0 || below(9) == 0;
+        if (frame.first_pass) number = 0, count = ticks > 1 ? ticks : 1;
+        frame.seconds = below(3) ? seconds * real(1, 5) : below(2) ? seconds : 0.0f;
+        const float share = frame.seconds > 0.0f ? elapsed * (seconds / frame.seconds) : elapsed;
+        std::string log[3], pass_log;
         for (int side = 0; side < 3; ++side) {
             g_log.clear();
             g_length = side == 2 ? +[] { return tick_length_enhanced(); } : nullptr;
-            (side == 0 ? reinterpret_cast<Frame*>(original) : side == 1 ? &player_control_frame : &player_control_frame_enhanced)(elapsed, side == 2 ? pass : seconds, ticks);
+            (side == 0 ? reinterpret_cast<Frame*>(original) : side == 1 ? &player_control_frame : &player_control_frame_enhanced)(elapsed, seconds, ticks);
             log[side] = g_log;
+            if (side == 1) g_log.clear(), reinterpret_cast<Frame*>(original)(share, seconds, ticks > 0), pass_log = g_log;
         }
-        if (log[1] != log[0] || log[2] != log[0]) return g_report = log[0] + "---\n" + log[1] + "---\n" + log[2], c + 1;
+        if (engine::control_steps::g_step[0] != number || engine::control_steps::g_step[1] != count || engine::control_steps::g_open ||
+            bool(engine::control_steps::g_step[2]) != (ticks > 0 || !(seconds > 0.0f)))
+            return g_report = "the wrong step", c + 1;
+        number = number + 1 < count ? number + 1 : 0;
+        if (log[1] != log[0] || log[2] != pass_log) return g_report = log[0] + "---\n" + log[1] + "---\n" + pass_log + "---\n" + log[2], c + 1;
         *on_ticks += log[0].find("speed") != std::string::npos;
         // during player control the length is the frame's; otherwise the tick's, like the original's
         char update[64];

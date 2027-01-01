@@ -353,7 +353,35 @@ How fast the unit starts and stops is the same at 30 and 120 ticks a second, wit
 comes up, so a reload used to begin with the key's release, 120 ms after the press at most. Seen in the game: a reload with R held
 for two seconds (the button was down for 38 ms), and the Ghost with the map's key.
 
-Not covered: a release shorter than a tick (8.3 ms) at more than 120 frames a second can still be joined away by `009146a0`.
+P0239 alone still tied a press to the frame: player control saw one state of the keys a frame, and the last row's third was lost.
+
+## Controls by the world's time, not the frame's (P0240)
+
+The world runs 120 ticks a second at any frame rate, and player control runs once for each, in the pass of the frame that has the
+tick (the engine ran it in a frame's first pass only):
+- `native_input.cpp` keeps every key change and every mouse report with the time it came. A tick's pass reads what came in its own
+  piece of the frame's time (`read_until`), so two presses inside one frame are two presses to the game, in their order, and the
+  aim of a shot is the aim at the moment of the click.
+- `HeldButton::step` gives a button one state a tick. A press that came and went inside a tick is down for one; a key let go for
+  less than a tick is up for one, then down (up to eight owed). In frames without a tick (more than 120 a second) the state stays
+  what the tick before had, since the engine joins them (`009146a0`).
+- `engine/input/control_steps.h` puts a pass's input in player 0's abstraction while player control runs, and the frame's back
+  after it. Menus, prompts and push to talk read the frame's (`bound_input`), which loses no press either.
+- A controller's state is read once a frame, and every tick of the frame gets that.
+
+Measured in Earth patrol (Linux, software rendering, 25 frames a second): 200 of 200 presses seen by the game, one every 45 ms and
+half of them 30 ms apart (41 before P0239); 119 control steps a second; player control got 9.91 of 9.99 s. The unit test has every
+press arrive at 2.5 to 500 frames a second. The view against a 1000 Hz mouse is off by at most 0.011 degrees a frame, except in the
+frames aiming starts or ends (0.06 to 0.29 in that one frame: part of its motion is at the old scale, part at the new). Not run on
+Windows or with a keyboard in hand.
+
+## Button pictures (P0241)
+
+Prompts in text have their glyphs replaced by key names (`string_part_decode`). Some prompts are textures, in package 0151: Square
+and Triangle (three layers each: pressed, outline, colour), the D-pad (four) and the two sticks. `button_pictures.cpp` draws a key
+for each, with the bound key's name in the system's font, and hands it to the texture loader in place of the package's bytes while
+the keyboard and mouse are in use. When the player takes the other device, the loaded ones are filled again. Seen in the game: the
+Ghost's screen (E, ~, arrow keys). Not seen: the sticks' pictures, and the change to a controller in the game (unit test only).
 
 ## Sensitivity
 

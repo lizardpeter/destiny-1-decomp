@@ -49,26 +49,38 @@ struct Sample {
     bool captured;
 };
 void sample(Sample& out);
-// A button held by keys, as the frames see it. A key let go and pressed again between two samples is down in both: the
-// button is up for the frame in between all the same, so the press counts, a frame later (P0239). At most one waits.
+// Everything reported, in order and with its time, for a reader that goes by steps of its own: the player's controls, once for
+// every step of the world (P0240). What came by then (now_us's clock) and was not read yet: the keys as in a sample, the mouse's motion.
+struct Step {
+    Sample keys;
+    int64_t dx, dy;
+};
+int64_t now_us();
+void read_until(int64_t us, Step& out);
+
+// A button held by keys, as steps see it. Every press is a press of its own: the button is down in some step and up in the one
+// before, if need be a step late (a key let go and pressed again within a step). `begins`: a step begins; further calls for
+// the same one (frames between two of the world's steps, which takes what it was given since joined) never take a press back.
 struct HeldButton {
-    bool on = false, again = false;
-    bool frame(bool down, int presses) {
-        if (on && presses > 0) return again = true, on = false;
-        const bool now = down || again;
-        again = false;
-        return on = now;
+    bool on = false, before = false;
+    uint8_t owed = 0;
+    bool step(bool down, int presses, bool begins = true) {
+        if (begins) before = on, on = false;
+        owed = uint8_t(owed + presses < 8 ? owed + presses : 8);
+        if (on) return true;
+        if (!owed) return on = down;
+        if (before) return false;
+        --owed;
+        return on = true;
     }
 };
 // Motion reports from the mouse so far.
 uint64_t mouse_reports();
-// Mouse motion since the last call (device counts), and whether the mouse is captured.
-bool take_mouse_motion(int64_t& dx, int64_t& dy);
-// The motion the next take_mouse_motion will have at least, left where it is.
+// The mouse's motion no step has read yet, left where it is. False when there is none or the mouse isn't captured.
 bool pending_mouse_motion(int64_t& dx, int64_t& dy);
 // All motion reported so far (device counts, wrapping).
 void mouse_totals(int32_t& x, int32_t& y);
-// Drops the mouse motion not yet taken (the menu pointer took over the mouse, or gave it back).
+// Drops the mouse motion not yet read (the menu pointer took over the mouse, or gave it back).
 void discard_motion();
 // True while the keyboard and mouse were the last devices used (prompts, device choice).
 bool keyboard_mouse_last();

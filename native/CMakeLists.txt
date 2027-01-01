@@ -214,6 +214,7 @@ add_executable(d1-native
   src/stats_overlay.cpp
   src/native_controller.cpp
   src/native_input.cpp
+  src/button_pictures.cpp
   src/native_audio.cpp
   src/native_voice.cpp
   src/pc_http.cpp
@@ -400,6 +401,13 @@ if(WIN32)
 endif()
 add_test(NAME native-input COMMAND native-input-test)
 set_tests_properties(native-input PROPERTIES TIMEOUT 30)
+
+add_executable(button-pictures-test tests/button_pictures_test.cpp src/button_pictures.cpp)
+target_include_directories(button-pictures-test PRIVATE src gfx ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+if(WIN32)
+  target_link_libraries(button-pictures-test PRIVATE -static)
+endif()
+add_test(NAME button-pictures COMMAND button-pictures-test)
 if(WIN32)
   add_executable(trophy-test tests/trophy_test.cpp src/os_win.cpp src/os_win_text.cpp)
   target_link_libraries(trophy-test PRIVATE ws2_32 winmm gdi32 -static)

@@ -7,7 +7,7 @@ bool window_active() { return false; }
 bool read_controller(controller::State&) { return false; }
 void controller_feedback(float, float, float, float, float) {}
 void bound_input(BoundInput& out) { out = {}; }
-bool take_mouse_motion(int32_t&, int32_t&) { return false; }
+void step_input(int64_t, bool, BoundInput& out, int32_t& dx, int32_t& dy) { out = {}, dx = dy = 0; }
 bool pending_mouse_motion(int32_t&, int32_t&) { return false; }
 bool menu_pointer(float, float, float&, float&) { return false; }
 WeaponRequest weapon_keys() { return {}; }

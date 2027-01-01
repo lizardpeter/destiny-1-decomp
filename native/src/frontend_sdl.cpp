@@ -329,6 +329,7 @@ std::string input_name(const Input& in) {
     if (n == "Escape") n = "Esc";
     if (n == "Return") n = "Enter";
     if (n == "Backspace") n = "Bksp";
+    if (n == "`") n = "~";  // (the key's other sign: one can read it)
     return n;
 }
 
@@ -471,11 +472,15 @@ void open_first_controller() {
 }
 }  // namespace
 
-void bound_input(BoundInput& out) {
-    std::call_once(g_binds_once, load_binds_once);
+// What the bindings make of the keys as they are (`in`), for one of the readers: the frame's (menus, prompts, push to talk) or the
+// player's controls', once for every step of the world (P0240). Each has its own view of what was pressed.
+namespace {
+struct Bindings {
+    d1::input::HeldButton held[kActionCount];
+    bool toggled[kActionCount] = {};
+};
+void bind(const d1::input::Sample& in, Bindings& b, bool steps, bool begins, BoundInput& out) {
     out = {};
-    static d1::input::Sample in;
-    d1::input::sample(in);
     const bool alt = in.key[SDL_SCANCODE_LALT] || in.key[SDL_SCANCODE_RALT];  // Alt+Enter is the fullscreen toggle
     const bool pointer = g_pointer_mode.load(std::memory_order_relaxed);
     if (pointer) {
@@ -500,9 +505,7 @@ void bound_input(BoundInput& out) {
         }
         return 0;
     };
-    g_weapon = {};  // (a request nothing took, in a menu, is dropped)
-    static d1::input::HeldButton held[kActionCount];
-    static bool toggled[kActionCount] = {};
+    if (steps) g_weapon = {};  // (a request nothing took, in a menu, is dropped)
     const bool aim_toggle = __atomic_load_n(&d1::settings().aim_toggle, __ATOMIC_RELAXED);
     for (int a = 0; a < kActionCount; ++a) {
         bool on = false;
@@ -515,35 +518,54 @@ void bound_input(BoundInput& out) {
         case Kind::hold:
             if (aim_toggle && std::strcmp(act.name, "aim") == 0) {
                 // toggle aim: a press starts aiming, the next press stops (as does losing the mouse capture)
-                if (presses & 1) toggled[a] = !toggled[a];
-                if (!in.captured) toggled[a] = false;
-                if (toggled[a]) out.slots |= act.slots, out.any = true;
-            } else if (held[a].frame(on, presses)) {
+                if (presses & 1) b.toggled[a] = !b.toggled[a];
+                if (!in.captured) b.toggled[a] = false;
+                if (b.toggled[a]) out.slots |= act.slots, out.any = true;
+            } else if (b.held[a].step(on, presses, begins)) {
                 out.slots |= act.slots, out.any = true;
             }
             break;
         case Kind::tap:  // the game reads a short press of this button (reload is Square pressed briefly)
             // It acts when the button is let go, so a press of the key is a press of one frame: nothing waits for the key
             // to come up (holding the button has a key of its own).
-            if (held[a].frame(pressed, presses)) out.slots |= act.slots, out.any = true;
+            if (b.held[a].step(false, presses, begins)) out.slots |= act.slots, out.any = true;
             break;
         case Kind::move:
             if (on) (act.slots == kForward ? out.forward : out.left) += float(act.sign);
             break;
         case Kind::weapon:
-            if (pressed) g_weapon.index = int(act.slots);
+            if (pressed && steps) g_weapon.index = int(act.slots);
             break;
         case Kind::weapon_step:
-            g_weapon.step += act.sign * presses;
+            if (steps) g_weapon.step += act.sign * presses;
             break;
         case Kind::talk:
-            d1::voice_talk_key(on);
+            if (!steps) d1::voice_talk_key(on);
             break;
         }
     }
+}
+}  // namespace
+
+void bound_input(BoundInput& out) {
+    std::call_once(g_binds_once, load_binds_once);
+    static d1::input::Sample in;
+    static Bindings bindings;
+    d1::input::sample(in);
+    bind(in, bindings, false, true, out);
     const auto arrow = [&](uint32_t slot) { return out.slots & slot ? 1.0f : 0.0f; };
     g_right = std::clamp(arrow(kSlotRight) - arrow(kSlotLeft) - out.left, -1.0f, 1.0f);
     g_up = std::clamp(arrow(kSlotUp) - arrow(kSlotDown) + out.forward, -1.0f, 1.0f);
+}
+
+void step_input(int64_t until, bool begins, BoundInput& out, int32_t& dx, int32_t& dy) {
+    std::call_once(g_binds_once, load_binds_once);
+    static d1::input::Step step;
+    static Bindings bindings;
+    d1::input::read_until(until, step);
+    bind(step.keys, bindings, true, begins, out);
+    const bool look = g_window && step.keys.captured && !g_pointer_mode.load();  // (a menu's pointer doesn't turn the view)
+    dx = look ? int32_t(step.dx) : 0, dy = look ? int32_t(step.dy) : 0;
 }
 
 bool direction_keys(float& right, float& up) {
@@ -601,13 +623,6 @@ bool menu_pointer(float cursor_x, float cursor_y, float& x, float& y) {
     if (m == seen) return false;
     seen = m;
     x = g_pointer_x.load(), y = g_pointer_y.load();
-    return true;
-}
-
-bool take_mouse_motion(int32_t& dx, int32_t& dy) {
-    int64_t x = 0, y = 0;
-    if (!g_window || g_pointer_mode.load() || !d1::input::take_mouse_motion(x, y)) return false;
-    dx = int32_t(x), dy = int32_t(y);
     return true;
 }
 

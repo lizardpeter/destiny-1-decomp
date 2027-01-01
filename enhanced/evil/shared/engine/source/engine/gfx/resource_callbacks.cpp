@@ -8,6 +8,7 @@
 // keep the faithful leaves. The mip callback, the release and the residency test go to the native texture.
 #include "engine/gfx/resource_callbacks.h"
 
+#include "button_pictures.h"
 #include "device_lists.h"
 #include "engine/tag/tag_handle.h"
 
@@ -52,7 +53,7 @@ D1_ENHANCED(007d3160, gfx_resource_rebind_enhanced);
 
 // (a handle of -1 names no texture: the original resolves it anyway, B0220)
 D1_GAME_ABI bool texture_bind_enhanced(uint32_t handle, uint64_t address) {
-    native_texture_bound(handle == 0xFFFFFFFF ? nullptr : object_of(handle), handle, address, false);
+    native_texture_bound(handle == 0xFFFFFFFF ? nullptr : object_of(handle), handle, button_pictures::bound(handle, address), false);  // (P0241)
     return true;
 }
 D1_ENHANCED(007d4d40, texture_bind_enhanced);
@@ -137,6 +138,7 @@ D1_ENHANCED(007d4480, gfx_texture_set_resident_mips_enhanced);
 D1_GAME_ABI void texture_release_enhanced(uint32_t handle) {
     uint8_t* t = object_of(handle);
     if (t != nullptr && t[0x34] != 0 && native_texture_resident(t)) native_texture_mips(t, handle, 0, 0);
+    button_pictures::released(handle);
 }
 D1_ENHANCED(007d43e0, texture_release_enhanced);
 

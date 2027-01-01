@@ -41,6 +41,7 @@ d1::render::LateLatch g_mode;
 std::string g_report;
 }  // namespace
 namespace d1::render {
+int64_t input_now() { return 1; }
 bool pending_mouse_look(float& yaw, float& pitch) {
     g_asked = true;
     if (!g_pending) return false;

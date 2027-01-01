@@ -80,6 +80,10 @@ R void r7d43e0(uint32_t h) { log({72, h}); }
 // The enhanced leaves' native calls (logged 50-54). The texture's makes the change the T# setter's recorder
 // makes, so the memory compares with the faithful leaf's.
 namespace d1 {
+namespace button_pictures {
+uint64_t bound(uint32_t, uint64_t address) { return address; }
+void released(uint32_t) {}
+}
 void native_texture_bound(void* o, uint32_t h, uint64_t a, bool repoint) {
     log({50, rel(o), h, a, repoint});
     if (o) static_cast<uint8_t*>(o)[0x30] ^= 0x11;

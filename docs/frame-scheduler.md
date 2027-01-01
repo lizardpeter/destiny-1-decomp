@@ -20,9 +20,10 @@ the next frame one tick period after the last.
   shipped data (`018dcaa4` = 1, nothing writes it) makes the second one whole tick for every frame, whatever its length.
   See "Ticks and frames apart" below.
 - A frame that owes several ticks runs the game's stages once for each ("passes"; `00591d40` publishes each pass's time,
-  0x38 bytes at `026c6fd8`). Input and player control run in the first, the camera and drawing in the last.
+  0x38 bytes at `026c6fd8`). Input runs in the first, player control too in the original (in every one since P0240), the camera and
+  drawing in the last.
 - The game stage (`0074bb00`) runs input and player control (look, `0091ee90` -> `00744990` -> `0091b500`) once per frame,
-  with the frame's time when no tick is due, then the due ticks.
+  with the frame's time when no tick is due, then the due ticks. (Since P0240 once per tick.)
 - The camera is a stage of its own (`0074d110` -> `004cca40` -> the director `008ed0f0` -> the camera's
   update, `c_first_person_camera` `008e6980`), once per frame. It builds the view from player control's facing
   (`00920240`), not from the tick.
@@ -132,7 +133,9 @@ testing is too slow to have shown it.
   long, a quarter of it at 120.
 - `00929ef0` (`player_control_frame`), enhanced (P0138): player control runs every frame, but worked out its turning limits
   and fades with a tick's length (`00591b80`, in `0091ee90` and `00920b90`). While it runs, that length is the frame's.
-  The time it is handed is the whole frame's too (P0237): the engine's is the first pass's, and only that pass runs player control.
+- `0074bb00` (`tick_begin_stage`), enhanced (P0240): player control runs in every pass, each with its share of the frame's time, one
+  tick, and the keys and mouse motion of that time (docs/native-input.md). The original runs it in the first pass alone, so what it
+  did depended on the frame rate (P0237 had given that one pass the whole frame's time).
 - `004cca40`, enhanced (P0135): the cameras and view blends moved on by a tick in every frame; now by the frame's length.
 - `engine/frame/between_ticks.h` says how far behind the newest tick a frame is shown, for everything drawn between ticks.
 

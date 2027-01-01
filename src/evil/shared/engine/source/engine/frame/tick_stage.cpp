@@ -1,8 +1,11 @@
-// tick_end_stage (0074ce50), include/engine/frame/tick_stage.h. Verified by tests/replay/verify_tick_stage.py.
+// tick_begin_stage (0074bb00) and tick_end_stage (0074ce50), include/engine/frame/tick_stage.h. Verified by
+// tests/replay/verify_tick_stage.py.
 // The file path is a proposal (docs/source-tree.md); the names are made up (records/names.tsv).
 #include "engine/frame/tick_stage.h"
 
 #include <initializer_list>
+
+#include "engine/frame/frame_time.h"
 
 namespace d1::engine {
 namespace {
@@ -14,7 +17,7 @@ R call(uint64_t va, A... a) {
 bool rendering() { return call<bool>(0x007e9a10); }
 
 // The stand-in for the simulation's work of the tick: its state's address and flags.
-constexpr uint64_t kTick = 0x026c70e0;
+constexpr uint64_t kTick = 0x026c70e0, kTickInput = 0x026c8df0;
 uint32_t& tick_flags() { return image_global<uint32_t>(kTick + 4); }
 
 void run_tick_end(float effect_seconds, bool menu_objects) {
@@ -53,7 +56,97 @@ int32_t game_tick_event() {
     return event;
 }
 
+
+// A tick, once it has its input.
+void simulate() {
+    uint64_t section;
+    call(0x00327c40, &section, 1, 0);
+    call(0x00b9fd60, &image_global<uint8_t>(kTick));
+    call(0x00326f80, 0);
+    call(0x00327e50, &section);
+    call(0x00b9fdd0, &image_global<uint8_t>(kTick));
+    call(0x00b9fe40, &image_global<uint8_t>(kTick));
+}
+bool has_input() { return tick_flags() & 0x10; }
+
+// A world that stands still (paused, at no speed, or stopped) still takes what waits in its two queues.
+void still_world() {
+    if (!call<bool>(0x00591b30)) {
+        const float speed = call<float>(0x00591b60);
+        if (speed != 0.0f && !call<bool>(0x00592080)) return;  // (not a number: on)
+    }
+    void* const one = call<void*>(0x003006b0, 1);
+    void* const zero = call<void*>(0x003006b0, 0);
+    if (call<int32_t>(0x002ff6c0, one) <= 0 && call<int32_t>(0x002ff6c0, zero) <= 0) return;
+    call(0x00232b30, call<int32_t>(0x000fc4e0), 1);
+    call(0x00b9fc40, 0, &image_global<uint8_t>(kTick), &image_global<uint8_t>(kTickInput));
+    tick_flags() |= 0x10;
+    call(0x00232b50);
+    call(0x00b9fca0, &image_global<uint8_t>(kTick), &image_global<uint8_t>(kTickInput));
+    simulate();
+}
+
+// A world that follows another's (00906f70) runs the ticks it is behind.
+void catch_up() {
+    int32_t ticks = 0;
+    const uint8_t* const world = call<const uint8_t*>(0x00b9f380);
+    call(0x00bb67d0, world, &ticks);
+    const auto at = [&](int o) { return *reinterpret_cast<const int32_t*>(world + o); };
+    if (at(8) == 1 && at(0x44) != 0) return;
+    while (ticks > 0) {
+        call(0x00ba0060, &image_global<uint8_t>(kTick), &image_global<uint8_t>(kTickInput));
+        if (!has_input() || !call<bool>(0x00ba00e0, &image_global<uint8_t>(kTick))) return;
+        --ticks;
+        call(0x00ba00c0, &image_global<uint8_t>(kTick));
+        call(0x00b9fca0, &image_global<uint8_t>(kTick), &image_global<uint8_t>(kTickInput));
+        simulate();
+    }
+}
+
 }  // namespace
+
+void tick_begin_stage_with(void (*further_pass)()) {
+    call(0x00510e40);
+    ++*timeslice();
+    FrameTime& time = (&image_global<FrameTime>(0x026c6fd8))[int64_t(image_global<int32_t>(0x026c7048))];
+    *reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(&time) + 0x20) = call<uint64_t>(0x00068e80);  // sceKernelReadTsc
+    uint64_t scope;
+    call(0x00592650, &scope);
+    call(0x00242de0, 1, 2);
+    if (rendering()) call(0x008823d0);
+    if (time.first_pass) {
+        uint64_t section;
+        call(0x00327c40, &section, 0, 0);
+        call(0x00929a00);
+        call(0x000ad120);
+        call(0x009298c0);  // the input, and what goes by it
+        call(0x000ad140);
+        call(0x00ae8710);
+        call(0x00ae3a40);
+        call(0x00327e50, &section);
+    }
+    call(0x00b9f450);  // the world's controller
+    if (time.first_pass) {
+        if (call<bool>(0x00b9ff20)) {
+            call(0x000ad120);
+            call(0x00929ef0, time.elapsed, time.step, time.ticks);  // player_control_frame
+            call(0x000ad140);
+        }
+        call(0x0093ca20);
+    } else if (further_pass) {
+        further_pass();
+    }
+    const bool follows = call<bool>(0x00906f70);
+    if (call<bool>(0x00b9ff20)) follows ? catch_up() : still_world();
+    call(0x00242ea0, 1);
+    call(0x00592690, &scope);
+    if (!time.has_tick || !call<bool>(0x00b9ff20) || call<int32_t>(0x00b9f400) <= 0) return;
+    if (!call<bool>(0x00906f70)) time.ticked = 1;
+    else time.ticked = has_input() ? 0 : call<uint8_t>(0x00ba00e0, &image_global<uint8_t>(kTick));
+}
+
+D1_GAME_ABI void tick_begin_stage() { tick_begin_stage_with(nullptr); }
+D1_FAITHFUL(0074bb00, tick_begin_stage);
 
 void tick_end_stage_with(float effect_seconds, bool menu_objects) {
     uint64_t scope;  // (8 bytes each: what the calls below fill and take back)

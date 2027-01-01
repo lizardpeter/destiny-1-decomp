@@ -507,34 +507,43 @@ static void look_of(int32_t dx, int32_t dy, float& yaw, float& pitch) {
     yaw = float(-dx * turn);
     pitch = float((m.invert ? -dy : dy) * turn * m.vertical);
 }
-bool mouse_look(float& yaw, float& pitch) {
-    static int32_t test_dx = 0, test_dy = 0;  // D1_MOUSE_TEST=dx,dy (headless)
+namespace {
+int32_t test_dx = 0, test_dy = 0;  // D1_MOUSE_TEST=dx,dy (headless)
+bool test_moves() {
     static const bool test = [] {
         const char* t = getenv("D1_MOUSE_TEST");
         return t && std::sscanf(t, "%d,%d", &test_dx, &test_dy) == 2;
     }();
+    if (!test) return false;
+    const char* gs = game_state();  // in the world only: in menus it would take over from the scripted pad presses
+    return gs && !std::strcmp(gs, "activity:in_world");
+}
+}  // namespace
+bool mouse_moved() {
     int32_t dx = 0, dy = 0;
-    bool have = take_mouse_motion(dx, dy);
-    // Counts gathered while no frame read them (a loading screen) are stale: a gap over a second, unless the frames
-    // before it were about as slow. Motion during a hitch still turns the view.
-    static auto last = std::chrono::steady_clock::now();
-    static std::chrono::steady_clock::duration last_gap{};
-    const auto now = std::chrono::steady_clock::now();
-    const auto gap = now - last;
-    if (gap > std::chrono::seconds(1) && gap > 3 * last_gap) have = false;
-    last = now, last_gap = gap;
-    if (!have && test) {  // in the world only: in menus it would take over from the scripted pad presses
-        const char* gs = game_state();
-        if (gs && !std::strcmp(gs, "activity:in_world")) dx = test_dx, dy = test_dy, have = true;
+    return pending_mouse_motion(dx, dy) || test_moves();
+}
+void mouse_look(int32_t dx, int32_t dy, bool frame_begins, float& yaw, float& pitch) {
+    if (frame_begins) {
+        // Counts gathered while no frame read them (a loading screen) are stale: a gap over a second, unless the frames
+        // before it were about as slow. Motion during a hitch still turns the view.
+        static auto last = std::chrono::steady_clock::now();
+        static std::chrono::steady_clock::duration last_gap{};
+        const auto now = std::chrono::steady_clock::now();
+        const auto gap = now - last;
+        if (gap > std::chrono::seconds(1) && gap > 3 * last_gap) dx = dy = 0;
+        last = now, last_gap = gap;
+        if (!dx && !dy && test_moves()) dx = test_dx, dy = test_dy;
     }
-    if (!have || (dx == 0 && dy == 0)) return false;
+    yaw = pitch = 0.0f;
+    if (dx == 0 && dy == 0) return;
     look_of(dx, dy, yaw, pitch);
     static const bool trace = getenv("D1_TIMING_TRACE") != nullptr;
     if (trace) log("timing: look %d %d counts", dx, dy);
     static bool announced = false;
     if (!announced) { announced = true; log("input: mouse look active (%.3g sensitivity)", mouse_settings().sensitivity); }
-    return true;
 }
+int64_t input_now() { return d1::input::now_us(); }
 LateLatch late_latch() {
     const int wish = __atomic_load_n(&settings().late_latch, __ATOMIC_RELAXED);
     return wish == 0 ? LateLatch::Off : wish == 2 ? LateLatch::Gpu : LateLatch::Camera;

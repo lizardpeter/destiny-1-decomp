@@ -39,6 +39,10 @@ Shown shown() {
     std::lock_guard lock(g_mutex);
     return g_shown;
 }
+void shown_had(const float turn[2], int64_t until) {
+    std::lock_guard lock(g_mutex);
+    for (int i = 0; i < 2; ++i) g_shown.turn[i] = until < g_shown.at ? g_shown.turn[i] - turn[i] : 0.0f;
+}
 
 namespace {
 Latch g_latch;  // the last camera's
@@ -74,6 +78,7 @@ void late_look::facing(int32_t slot, float* direction, bool first_person) {
     if (look.live && look.slot == slot) {
         constexpr float kTurn = 6.2831853f, kAsAsked = 1e-3f, kSteepest = 1.55f;
         int32_t before[2];
+        shown.at = render::input_now();
         do {  // (the counts that aren't in the facing yet, and the totals they lead up to)
             render::mouse_totals(before[0], before[1]);
             if (!render::pending_mouse_look(late[0], late[1])) late[0] = late[1] = 0.0f;

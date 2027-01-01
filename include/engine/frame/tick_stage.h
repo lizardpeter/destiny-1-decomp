@@ -34,6 +34,12 @@ inline const FrameTime& frame_time_now() {
     return (&image_global<FrameTime>(0x026c6fd8))[int64_t(image_global<int32_t>(0x026c7048))];
 }
 
+// 0074bb00: begins a pass: in a frame's first one the input is read and the player controlled, in every one the world's
+// controller updated; then whether the tick runs.
+D1_GAME_ABI void tick_begin_stage();
+// The same, with what the passes after the first do where that one controls the player.
+void tick_begin_stage_with(void (*further_pass)());
+
 // 0074ce50: finishes the tick: objects, simulation, the effects and particles that go with it.
 D1_GAME_ABI void tick_end_stage();
 // The same, with the seconds its effects advance by, and whether the menus' 3D objects (00acd6e0) are gone through.

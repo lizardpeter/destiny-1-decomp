@@ -18,9 +18,10 @@ void set(const Look& look);
 void clear();  // no look this frame: a menu, a cinematic, the controller
 Look get();
 // The turn the last camera showed before the facing had it (yaw, pitch, before the scale), and the scale it was shown with.
-struct Shown { float turn[2] = {}, scale[2] = {1, 1}; };
+struct Shown { float turn[2] = {}, scale[2] = {1, 1}; int64_t at = 0; };  // (`at`: when it looked, render::input_now)
 void set_shown(const Shown& shown);
 Shown shown();
+void shown_had(const float turn[2], int64_t until);  // the facing has this much more of it, the mouse's motion up to then
 
 // What the renderer needs to turn the finished camera by what the mouse did since (P0147).
 struct Latch {

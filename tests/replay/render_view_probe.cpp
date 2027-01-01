@@ -105,6 +105,7 @@ uint32_t native_latch_scene(const nb::LatchFrame& f) { return g_frame = f, ++g_s
 namespace render {
 bool motion_blur() { return true; }
 LateLatch late_latch() { return g_gpu ? LateLatch::Gpu : LateLatch::Camera; }
+int64_t input_now() { return 1; }
 bool pending_mouse_look(float&, float&) { return false; }
 void mouse_totals(int32_t& x, int32_t& y) { x = y = 0; }
 void mouse_turn(float& yaw, float& pitch) { yaw = pitch = 0; }

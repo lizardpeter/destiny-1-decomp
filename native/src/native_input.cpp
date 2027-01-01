@@ -5,7 +5,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
+#include <mutex>
 
 #include "port.h"
 
@@ -15,13 +17,47 @@
 
 namespace d1::input {
 
+int64_t now_us() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 namespace {
+std::atomic<int64_t> g_dx{0}, g_dy{0};  // the motion in the log
+
+// The log behind read_until. Producers add to its end, the one reader takes from its front.
+struct Event {
+    enum What : uint8_t { key, button, wheel, motion } what;
+    bool down;
+    int16_t code;  // (wheel: notches, + up)
+    int32_t dx, dy;
+    int64_t us;
+};
+struct Log {
+    std::mutex mutex;
+    std::deque<Event> events;
+    bool key[kKeys] = {}, mouse[kMouseButtons] = {};  // as of what was read
+
+    void add(const Event& e) {
+        std::lock_guard lock(mutex);
+        // (an 8 kHz mouse: a quarter of a millisecond in one entry)
+        if (e.what == Event::motion && !events.empty() && events.back().what == Event::motion && e.us - events.back().us < 250) {
+            events.back().dx += e.dx, events.back().dy += e.dy;
+            return;
+        }
+        events.push_back(e);
+        if (events.size() > 16384) take(events.front()), events.pop_front();  // (nobody reads: a loading screen)
+    }
+    void take(const Event& e) {  // (read, or dropped)
+        if (e.what == Event::motion) g_dx.fetch_sub(e.dx, std::memory_order_relaxed), g_dy.fetch_sub(e.dy, std::memory_order_relaxed);
+        if (e.what == Event::key) key[e.code] = e.down;
+        if (e.what == Event::button) mouse[e.code] = e.down;
+    }
+} g_log;
 // Per key and mouse button: bit 0 down, bits 1-31 a count of presses (so a sample sees a press that was
 // released again before it).
 std::atomic<uint32_t> g_keys[kKeys];
 std::atomic<uint32_t> g_buttons[kMouseButtons];
 std::atomic<uint32_t> g_wheel_up{0}, g_wheel_down{0};
-std::atomic<int64_t> g_dx{0}, g_dy{0};
 std::atomic<bool> g_focused{false}, g_captured{false}, g_kbm_last{true};
 // Counts moved since the controller was last used: motion means the player went back to the mouse once it adds up
 // (an 8 kHz mouse reports a count or two at a time, so no single report says so).
@@ -31,8 +67,6 @@ constexpr int64_t kMouseUsedCounts = 60;
 // D1_INPUT_STATS=1: once every five seconds, the mouse reports received a second, the longest gap between two
 // while they were coming in, and how old the newest report was when a frame took the motion.
 const bool g_stats = std::getenv("D1_INPUT_STATS") != nullptr;
-using Clock = std::chrono::steady_clock;
-int64_t now_us() { return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count(); }
 std::atomic<uint64_t> g_reports{0};
 std::atomic<int64_t> g_last_report_us{0}, g_longest_gap_us{0};
 void motion_report() {
@@ -63,13 +97,14 @@ void frame_stats(bool moved) {
     since = now, reports0 = r, frames = moving = 0, age_sum = age_max = 0;
 }
 
-void set_state(std::atomic<uint32_t>& s, bool down) {
+void set_state(std::atomic<uint32_t>& s, bool down, Event::What what, int code) {
     uint32_t v = s.load(std::memory_order_relaxed);
     for (;;) {
         const bool was = v & 1;
         if (was == down) return;
         const uint32_t next = down ? ((v + 2) | 1) : (v & ~1u);
-        if (s.compare_exchange_weak(v, next, std::memory_order_release, std::memory_order_relaxed)) return;
+        if (s.compare_exchange_weak(v, next, std::memory_order_release, std::memory_order_relaxed))
+            return g_log.add({what, down, int16_t(code), 0, 0, now_us()});
     }
 }
 }  // namespace
@@ -77,20 +112,21 @@ void set_state(std::atomic<uint32_t>& s, bool down) {
 void key_event(int scancode, bool down) {
     if (scancode <= 0 || scancode >= kKeys) return;
     if (down && !g_focused.load(std::memory_order_relaxed)) return;
-    set_state(g_keys[scancode], down);
+    set_state(g_keys[scancode], down, Event::key, scancode);
     if (down) g_kbm_last.store(true, std::memory_order_relaxed);
 }
 
 void mouse_button_event(int button, bool down) {
     if (button <= 0 || button >= kMouseButtons) return;
     if (down && !g_captured.load(std::memory_order_relaxed)) return;
-    set_state(g_buttons[button], down);
+    set_state(g_buttons[button], down, Event::button, button);
     if (down) g_kbm_last.store(true, std::memory_order_relaxed);
 }
 
 void mouse_wheel(int notches) {
     if (!g_captured.load(std::memory_order_relaxed) || !notches) return;
     (notches > 0 ? g_wheel_up : g_wheel_down).fetch_add(uint32_t(notches > 0 ? notches : -notches), std::memory_order_relaxed);
+    g_log.add({Event::wheel, false, int16_t(notches), 0, 0, now_us()});
 }
 
 static std::atomic<uint32_t> g_total_x{0}, g_total_y{0};  // (one thread reports)
@@ -101,6 +137,7 @@ void mouse_motion(int64_t dx, int64_t dy) {
     motion_report();
     g_dx.fetch_add(dx, std::memory_order_relaxed);
     g_dy.fetch_add(dy, std::memory_order_relaxed);
+    g_log.add({Event::motion, false, 0, int32_t(dx), int32_t(dy), now_us()});
     const uint32_t x = g_total_x.load(std::memory_order_relaxed) + uint32_t(dx), y = g_total_y.load(std::memory_order_relaxed) + uint32_t(dy);
     g_total_x.store(x, std::memory_order_release), g_total_y.store(y, std::memory_order_release);
     if (!g_kbm_last.load(std::memory_order_relaxed)) {
@@ -131,13 +168,12 @@ bool AbsolutePointer::move(int32_t x, int32_t y, int width, int height, int64_t&
 
 void set_focus(bool focused, bool captured) {
     g_focused.store(focused, std::memory_order_relaxed);
-    if (captured != g_captured.exchange(captured, std::memory_order_relaxed)) g_dx = 0, g_dy = 0;
+    if (captured != g_captured.exchange(captured, std::memory_order_relaxed)) discard_motion();
     if (!focused) {  // nothing stays held while the game isn't looking
-        for (auto& k : g_keys) set_state(k, false);
-        for (auto& b : g_buttons) set_state(b, false);
+        for (int k = 0; k < kKeys; ++k) set_state(g_keys[k], false, Event::key, k);
     }
-    if (!captured)
-        for (auto& b : g_buttons) set_state(b, false);
+    if (!focused || !captured)
+        for (int b = 0; b < kMouseButtons; ++b) set_state(g_buttons[b], false, Event::button, b);
 }
 
 void sample(Sample& out) {
@@ -164,12 +200,26 @@ void sample(Sample& out) {
 }
 
 uint64_t mouse_reports() { return g_reports.load(std::memory_order_relaxed); }
-bool take_mouse_motion(int64_t& dx, int64_t& dy) {
-    if (!g_captured.load(std::memory_order_relaxed)) return false;
-    dx = g_dx.exchange(0, std::memory_order_relaxed);
-    dy = g_dy.exchange(0, std::memory_order_relaxed);
-    frame_stats(dx || dy);
-    return true;
+void read_until(int64_t us, Step& out) {
+    std::memset(&out, 0, sizeof out);
+    Sample& s = out.keys;
+    {
+        std::lock_guard lock(g_log.mutex);
+        for (; !g_log.events.empty() && g_log.events.front().us <= us; g_log.events.pop_front()) {
+            const Event& e = g_log.events.front();
+            g_log.take(e);
+            switch (e.what) {
+            case Event::key: s.key_presses[e.code] = uint8_t(s.key_presses[e.code] + e.down); break;
+            case Event::button: s.mouse_presses[e.code] = uint8_t(s.mouse_presses[e.code] + e.down); break;
+            case Event::wheel: (e.code > 0 ? s.wheel_up : s.wheel_down) += e.code > 0 ? e.code : -e.code; break;
+            case Event::motion: out.dx += e.dx, out.dy += e.dy; break;
+            }
+        }
+        for (int k = 0; k < kKeys; ++k) s.key[k] = g_log.key[k] || s.key_presses[k];
+        for (int b = 0; b < kMouseButtons; ++b) s.mouse[b] = g_log.mouse[b] || s.mouse_presses[b];
+    }
+    s.captured = g_captured.load(std::memory_order_relaxed);
+    frame_stats(out.dx || out.dy);
 }
 
 bool pending_mouse_motion(int64_t& dx, int64_t& dy) {
@@ -179,8 +229,9 @@ bool pending_mouse_motion(int64_t& dx, int64_t& dy) {
 }
 
 void discard_motion() {
-    g_dx.store(0, std::memory_order_relaxed);
-    g_dy.store(0, std::memory_order_relaxed);
+    std::lock_guard lock(g_log.mutex);
+    for (Event& e : g_log.events)
+        if (e.what == Event::motion) g_dx.fetch_sub(e.dx, std::memory_order_relaxed), g_dy.fetch_sub(e.dy, std::memory_order_relaxed), e.dx = e.dy = 0;
 }
 
 bool keyboard_mouse_last() { return g_kbm_last.load(std::memory_order_relaxed); }

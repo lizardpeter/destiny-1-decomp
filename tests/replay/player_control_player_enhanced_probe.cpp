@@ -17,6 +17,7 @@ namespace render {
 float mouse_zoom_exponent() { return g_exponent; }
 float mouse_ads_sensitivity() { return g_ads; }
 float field_of_view() { return 72.0f; }
+int64_t input_now() { return 1; }
 bool pending_mouse_look(float&, float&) { return false; }
 void mouse_totals(int32_t& x, int32_t& y) { x = y = 0; }
 void mouse_turn(float& yaw, float& pitch) { yaw = pitch = 0; }
@@ -25,6 +26,7 @@ float latch_wait() { return 0.02f; }
 }  // namespace render
 }  // namespace d1
 
+namespace d1::engine::control_steps { int64_t until() { return 0; } }
 extern "C" {
 void probe_exponent(float e) { d1::g_exponent = e; }
 void probe_own_rates(int on) { g_own_rates = on != 0; }

@@ -1,5 +1,6 @@
 """omaha/player_control/player_control_frame.cpp (00929ef0, 00591b80) against the original (native replay, replay.py), and
-the enhanced overrides (P0138: during player control the length of a tick is the frame's).
+the enhanced overrides (P0138: during player control the length of a tick is that of what it is run for; P0240: it is run
+for every pass of a frame, each with its share of the real time, one tick and its own input).
 
 Random times (some not a number), tick counts, players, views and cameras: the same calls with the same arguments, faithful
 and enhanced. In the enhanced one's call of 0091ee90, 00591b80 answers the seconds that call was given; anywhere else, and

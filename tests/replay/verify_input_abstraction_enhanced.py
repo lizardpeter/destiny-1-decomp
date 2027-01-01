@@ -23,6 +23,73 @@ CASES = 3000
 PLAYER0 = 0x0273efe0 - faithful.REGION
 
 
+
+def steps(lib, mem, rng):
+    """The steps of the player's controls (control_steps.h, P0240): each has its part of the frame's time and its own input; after it
+    the frame's is back, but for what the controls changed."""
+    lib.probe_until.restype = C.c_int64
+    lib.probe_now.argtypes = [C.c_int64]
+    During = C.CFUNCTYPE(None)
+    f32 = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]
+    R, N = faithful.REGION, faithful.SIZE
+    P = R + PLAYER0
+    now, before, last, ticked = 1000000, 0, None, True
+    checked = 0
+    mem[R:R + N] = bytes(N)
+    for case in range(3000):
+        begun = now = now + rng.randrange(2000, 60000)
+        lib.probe_now(now)
+        lib.probe_mouse(0, 0.0, 0.0, 2.0, 1.0)
+        frame_slots = rng.getrandbits(21)
+        lib.probe_bound(frame_slots, 1.0, 0.0, 1)
+        lib.probe_reads()
+        lib.recon_enhanced()
+        skipped = lib.probe_reads()
+        if last is None:
+            # no controls since the last frame: that frame's input is read all the same, for nobody
+            assert skipped == 1 and lib.probe_until() == before, (case, skipped, lib.probe_until(), before)
+            start, ticked = before, True
+        else:
+            assert skipped == 0, (case, skipped)
+            start = last
+        before = begun
+        if rng.random() < 0.15:  # a menu
+            last = None
+            continue
+        count = rng.choice((1, 1, 2, 3, 5))
+        for number in range(count):
+            now += rng.randrange(0, 3000)
+            lib.probe_now(now)
+            slots, left = rng.getrandbits(21), rng.choice((-1.0, 0.0, 1.0))
+            yaw, pitch = rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.2)
+            lib.probe_bound(slots, 0.0, left, 1)
+            lib.probe_mouse(1, yaw, pitch, 2.0, 1.0)
+            kept = bytes(mem[P:P + 0x300])
+            flag = rng.randrange(21)
+
+            def during():
+                s = bytes(mem[P:P + 0x300])
+                down = sum((struct.unpack_from("<f", s, k * 0x14 + 8)[0] == 1.0) << k for k in range(21))
+                a = struct.unpack_from("<8f", s, 0x2c0)
+                seen.append((down, a[1], a[2], a[4]))
+                mem[P + flag * 0x14 + 0x11] = 7  # (a byte the controls change)
+                struct.pack_into("<f", mem.view, P + 0x2c0, 0.25)
+
+            seen = []
+            ticks = count > 1 or rng.random() < 0.6
+            lib.probe_step(number, count, int(ticks), During(during))
+            assert seen == [(slots, left, f32(f32(yaw) / 2.0), f32(pitch))], (case, seen)
+            until = now if number + 1 == count else start + (begun - start) * (number + 1) // count
+            assert lib.probe_until() == until and bool(lib.probe_begins()) == ticked, (case, number, count, lib.probe_until(), until)
+            ticked = ticks
+            want = bytearray(kept)
+            want[flag * 0x14 + 0x11] = 7
+            assert bytes(mem[P:P + 0x300]) == bytes(want), (case, "the frame's input isn't back")
+            checked += 1
+        last = until
+    print(f"the controls' steps: {checked}, each with its own input and time", flush=True)
+
+
 def main(eboot):
     with replay.tempdir() as tmp:
         lib = replay.build("input_abstraction_enhanced_probe.cpp", tmp,
@@ -78,11 +145,10 @@ def main(eboot):
                 # two keys go no further than a stick: to the edge of its circle (P0239)
                 most = 1 / max(1.0, math.hypot(fwd, left))
                 assert all(math.isclose(x, w * most, rel_tol=1e-6) for x, w in zip(axes, (fwd, left))) and e[PLAYER0 + 0x2a0] == 1, (case, axes[:2])
-                f32 = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]
-                want_look = (f32(f32(yaw) / f32(speeds[0])), f32(f32(pitch) / f32(speeds[1]))) if mouse else (0.0, 0.0)
-                assert (axes[2], axes[4], axes[6]) == (want_look[0], want_look[1], want_look[1]), (case, axes, want_look)
+                assert (axes[2], axes[4], axes[6]) == (0.0, 0.0, 0.0), (case, axes)  # (the controls' steps have the look)
+            steps(lib, mem, rng)
             print(f"enhanced input_abstraction_update: {CASES} cases (no input identical to the original; "
-                  f"bound input sets exactly the bound buttons and axes, mouse look the per-frame look deltas)", flush=True)
+                  f"bound input sets exactly the bound buttons and axes)", flush=True)
 
 
 if __name__ == "__main__":
