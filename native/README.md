@@ -57,9 +57,8 @@ SDL2 window (`src/frontend_sdl.cpp`) and needs a Vulkan 1.4 driver.
 ```bash
 # llvm-mingw: https://github.com/mstorsjo/llvm-mingw (ucrt build); SDL2 mingw devel package
 # backend
-CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER=/opt/llvm-mingw/bin/x86_64-w64-mingw32-clang \
-RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo build --release --target x86_64-pc-windows-gnullvm --manifest-path backend/Cargo.toml
+# (from backend/: its .cargo/config.toml links it statically, and is not read from elsewhere)
+(cd backend && PATH=/opt/llvm-mingw/bin:$PATH cargo build --release --target x86_64-pc-windows-gnullvm)
 ```
 
 Both executables depend only on DLLs that ship with Windows (UCRT, Winsock, ...); SDL2
