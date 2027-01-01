@@ -72,6 +72,11 @@ def main(eboot, dx12=False):
                 raise AssertionError(f"mesh_draw case {bad - 1}: " + lib.probe_report().decode(errors="replace"))
             label = "DX12 material-aware comparison" if dx12 else "faithful and enhanced"
             print(f"mesh_draw: {CASES} meshes matched, {label} ({draws.value} draws)", flush=True)
+            joined = C.c_uint32()
+            calls = lib.probe_together(C.byref(joined))
+            if not calls:
+                raise AssertionError("no draws were handed over together")
+            print(f"{joined.value} of the enhanced one's draws handed over in {calls} calls", flush=True)
             integrated(lib, mem, originals)
             if dx12:
                 count = lib.probe_patch_draws()

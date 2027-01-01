@@ -1,7 +1,8 @@
 // Enhanced mesh_draw (00845f10), P0148, P0158, P0214. In Earth patrol a call looks at some 230 instances of parts and draws 22. The
 // original goes through them one by one and looks a mesh's data up as it needs it, most of it in memory no cache holds.
 // Here the flags are tested 32 at a time, what is left is listed, and what the next draws read is fetched while the ones
-// before them are made. The device calls are the original's, in its order.
+// before them are made. Draws in a row that differ only in their matrix are handed over together (P0236); the device calls are
+// otherwise the original's, in its order.
 #include "engine/gfx/mesh_draw.h"
 
 #include <immintrin.h>
@@ -186,6 +187,37 @@ D1_GAME_ABI uint64_t mesh_draw_enhanced(const Mesh* mesh, RenderContext* context
                     stencil_is = now.stencil;
                 }
                 if (!ready) continue;
+                const auto shown_as = [&] {
+                    if (shaders) {
+                        const bool hidden = (shaders[8] & 0xfe) == 4;
+                        if (!hidden) wanted = true;
+                        else if (!renderer[0x191f4]) wanted = false;
+                        prim = hidden ? 0x12 : 3;
+                    }
+                };
+                // The next draws that differ in nothing but their matrices: a mesh repeated is mostly a part for each.
+                int together = 1;
+                if (part->extra == INT32_MIN) shown_as();
+                if (scope && part->extra == INT32_MIN && wanted && device->flag_26
+#ifdef D1_DX12
+                    && !patch_tag
+#endif
+                )
+                    for (; i + together < n; ++together) {
+                        const Draw& next = draws[i + together];
+                        if (next.stream != now.stream || next.stencil != now.stencil || next.part->material != part->material || next.part->extra != INT32_MIN) break;
+                    }
+                if (together > 1) {
+                    const void* matrices[kList];
+                    for (int k = 0; k < together; ++k) matrices[k] = matrix_of(draws[i + k].part, draws[i + k].instance);
+                    i += together - 1;
+                    std::memcpy(transform, matrices[together - 1], 0x40);
+#ifdef D1_DX12
+                    prim = 3;
+#endif
+                    native_draw_indexed_matrices(uint64_t(device), prim, int32_t(bound->first), bound->count, transform_slot, matrices, uint32_t(together), 0);
+                    continue;
+                }
                 const uint8_t* const matrix = matrix_of(part, now.instance);
                 std::memcpy(transform, matrix, 0x40);
                 if (scope) std::memcpy(reinterpret_cast<void*>(native_alloc_constants(uint64_t(device), 2, transform_slot, 0x40)), matrix, 0x40);
@@ -196,12 +228,7 @@ D1_GAME_ABI uint64_t mesh_draw_enhanced(const Mesh* mesh, RenderContext* context
                     set_stream(device, e[2], 3, uint32_t(part->extra_stride) * now.instance + uint32_t(begin) + uint32_t(e[3]),
                                *reinterpret_cast<const uint32_t*>(tag_data(bound->vertices[0]) + 0x30));
                 }
-                if (shaders) {
-                    const bool hidden = (shaders[8] & 0xfe) == 4;
-                    if (!hidden) wanted = true;
-                    else if (!renderer[0x191f4]) wanted = false;
-                    prim = hidden ? 0x12 : 3;
-                }
+                shown_as();
 #ifdef D1_DX12
                 if (patch_tag) {
                     if (wanted && renderer[0x191f4] && device->flag_26)

@@ -146,7 +146,7 @@ int main(int argc, char** argv) try {
             if (size > 64u * 1024 * 1024 || program.attribs.size() > 32) throw std::runtime_error("oversized program");
             Program p;
             p.header = {key, uint32_t(size), program.tex_mask, program.samp_mask, program.cb_mask,
-                        uint8_t(vs), uint8_t(program.attribs.size()), vs ? program.param_exports : program.color_outputs};
+                        uint8_t(vs), uint8_t(program.attribs.size()), vs ? program.param_exports | (program.reads_matrices ? kReadsMatrices : 0) : program.color_outputs};
             for (const auto& a : program.attribs)
                 p.inputs.push_back({a.location, a.vb_slot, a.offset, a.dfmt, a.nfmt, a.components, a.index_vgpr});
             p.code.resize(size);

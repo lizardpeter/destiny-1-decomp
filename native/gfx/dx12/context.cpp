@@ -140,7 +140,7 @@ const Pipeline& Pipelines::resolve(const PipelineKey& key, const Layout& layout,
     if (ps) pixel = {ps->code.data(), ps->code.size()};
     auto pso = device.pipeline({vs.code.data(), vs.code.size()}, pixel,
                                {inputs.data(), n}, state, key.formats, gs, key.bias, key.assembly, stages);
-    return entries.emplace(key, Pipeline{std::move(pso), requirements, vertices, instances}).first->second;
+    return entries.emplace(key, Pipeline{std::move(pso), requirements, vertices, instances, (vs.header.outputs & kReadsMatrices) != 0}).first->second;
 }
 
 void Geometry::publish(Device& device, uint32_t& ref, uint64_t owner, const void* data, uint64_t bytes, bool index, UINT handle) {
@@ -334,9 +334,9 @@ void Context::set_fixed(const NativeFixedState& state) {
     if (std::memcmp(&next, &fixed, sizeof fixed)) selected = nullptr;
     fixed = state;
 }
-void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed,
-                   const void* vertices, UINT stride, UINT patch_tag) {
-    if (!enabled || !count || !instances) return;
+bool Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed,
+                   const void* vertices, UINT stride, UINT patch_tag, bool matrices) {
+    if (!enabled || !count || !instances) return true;
     if (!patch_tag && !vs) throw std::logic_error("incomplete DX12 draw bindings");
     const bool quads = primitive == 7;
     const bool rect = primitive == 6;
@@ -357,6 +357,7 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
         selected_assembly = mode;
     }
     const auto& pipeline = *selected;
+    if (matrices && !pipeline.reads_matrices) return false;  // (its instances can't be told apart: one draw each)
     bindings.require(pipeline.resources, used);
     // Inline vertices replace the streams only for this draw. Keep the
     // context's original mesh intact even when validation rejects a call.
@@ -419,6 +420,7 @@ void Context::draw(UINT primitive, UINT first, UINT count, UINT instances, bool 
     device.stencil_ref(cmd, fixed.stencil_ref);
     if (patch_tag) device.draw_patches(cmd, pipeline.pso.Get(), input, count, instances, first, indexed);
     else device.draw(cmd, pipeline.pso.Get(), input, count, instances, first, indexed, primitive);
+    return true;
 }
 }
 
@@ -689,6 +691,17 @@ void native_draw(uint64_t dev, uint32_t prim, uint32_t n, uint32_t instances, ui
 }
 void native_draw_indexed_patch(uint64_t dev, uint32_t technique, uint32_t first, uint32_t count) {
     Context::current(dev).draw_patches(technique, first, count, 1, true);
+}
+void native_draw_indexed_matrices(uint64_t dev, uint32_t prim, int32_t first, uint32_t count, uint32_t slot, const void* const* matrix, uint32_t n, uint64_t caller) {
+    auto& c = Context::current(dev);
+    if (first < 0) throw std::out_of_range("negative DX12 first index");
+    if (n > 1 && slot == gcn::kMatrixSlot) {
+        auto* out = static_cast<uint8_t*>(c.allocate(2, slot, n * 64));
+        for (uint32_t i = 0; i < n; ++i) std::memcpy(out + i * 64, matrix[i], 64);
+        if (c.draw(prim, UINT(first), count, n, true, nullptr, 0, 0, true)) return;
+    }
+    for (uint32_t i = 0; i < n; ++i)
+        std::memcpy(c.allocate(2, slot, 64), matrix[i], 64), native_draw_indexed(dev, prim, first, count, 1, caller);
 }
 void native_draw_indexed(uint64_t dev, uint32_t prim, int32_t first, uint32_t n, uint32_t instances, uint64_t) {
     if (first < 0) throw std::out_of_range("negative DX12 first index");

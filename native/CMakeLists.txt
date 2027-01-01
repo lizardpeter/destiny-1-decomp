@@ -367,6 +367,10 @@ add_executable(own-pixel-test tests/own_pixel_test.cpp gfx/recompile.cpp gfx/own
 target_include_directories(own-pixel-test PRIVATE gfx)
 add_test(NAME own-pixel COMMAND own-pixel-test)
 
+add_executable(one-matrix-test tests/one_matrix_test.cpp gfx/recompile.cpp gfx/own_programs.cpp gfx/spirv.cpp gfx/gcn_decode.cpp)
+target_include_directories(one-matrix-test PRIVATE gfx)
+add_test(NAME one-matrix COMMAND one-matrix-test)
+
 add_executable(render-targets-test tests/render_targets_test.cpp gfx/backend/render_targets.cpp)
 target_include_directories(render-targets-test PRIVATE gfx)
 add_test(NAME render-targets COMMAND render-targets-test)

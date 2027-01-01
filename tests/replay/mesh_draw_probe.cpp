@@ -132,9 +132,8 @@ R void r7e15d0(void* d, uint32_t prim, uint64_t z, uint32_t first, uint32_t coun
             if (patch && !g_renderer[0x191f4]) return;
         }
     } else if (prim != 0x12 && (bound_material[8] & 0xfe) == 4) note("missing patch draw;");
-    // The original indexed draw ignores these two mesh LOD arguments.
-    if (prim == 0x12) a = b = 0;
 #endif
+    a = b = 0;  // (the original indexed draw ignores these two mesh LOD arguments)
     note("draw %d %u %llu %u %u %u %u %u %08x;", DEV(d), prim, (unsigned long long)z, first, count, a, b, e, sum(g_transform, 64));
 }
 R void r7de460(void* d, uint32_t a, uint32_t b) { note("back %d %u %u;", DEV(d), a, b); }
@@ -161,9 +160,20 @@ uint64_t native_alloc_constants(uint64_t d, uint32_t stage, uint32_t slot, uint3
     note("constants %d %u %u %u;", DEV(d), stage, slot, bytes);
     return g_pending = true, uint64_t(g_constants);
 }
+// Draws handed over together (P0236): what each is by itself.
+uint32_t together_calls, together_draws;
+void native_draw_indexed_matrices(uint64_t d, uint32_t prim, int32_t first, uint32_t count, uint32_t slot, const void* const* matrix, uint32_t n, uint64_t) {
+    ++together_calls, together_draws += n;
+    for (uint32_t i = 0; i < n; ++i) {
+        std::memcpy(g_transform, matrix[i], 64);
+        std::memcpy(reinterpret_cast<void*>(native_alloc_constants(d, 2, slot, 64)), matrix[i], 64);
+        r7e15d0(reinterpret_cast<void*>(d), prim, 0, uint32_t(first), count, 0, 0, 0);
+    }
+}
 }  // namespace d1
 
 extern "C" {
+uint32_t probe_together(uint32_t* draws) { return *draws = d1::together_draws, d1::together_calls; }
 uint64_t probe_override(uint64_t va) {
     for (auto* f = d1::reconstructed_head(); f; f = f->next)
         if (f->va == va && f->enhanced) return uint64_t(f->fn);
@@ -265,6 +275,13 @@ uint64_t probe_run(uint64_t original, uint64_t seed, uint64_t cases, uint64_t* d
         for (int i = 0; i < 2048; ++i) flags[i] = uint8_t(below(4) < hidden ? 0x1f : (next() & 0xe0) | below(14));
         const uint32_t object = below(64) | below(8) << 13;
         const uint8_t occlusion = uint8_t(below(2));
+        // (off: 007e15d0 draws nothing; its calls are the same. DX12's patches look at it where they are drawn)
+        [[maybe_unused]] const bool draws_on = below(8) != 0;
+#ifdef D1_DX12
+        reinterpret_cast<GfxDevice*>(g_device)->flag_26 = true;
+#else
+        reinterpret_cast<GfxDevice*>(g_device)->flag_26 = draws_on;
+#endif
 
         const void* state = flags + 1;
         const void* visible = flags + 2;

@@ -1,5 +1,6 @@
 // The engine's draws: what its setters bound, worked out where it changed, and the call.
 #include "device.h"
+#include "../../gfx/recompile.h"
 
 namespace d1 {
 static uint32_t fixed_render_state(uint8_t prim, const d1::NativeFixedState& f) { return ng::render_state(d1::to_render_state(prim, f)); }
@@ -147,6 +148,23 @@ static uint64_t call_site(uint64_t caller) { return caller ? caller - nr::g_base
 
 static void draw_indexed(uint64_t dev, uint32_t prim, int32_t first, uint32_t count, uint32_t instances, uint64_t caller) {
     draw(dev, nr::primitive(prim), {.count = count, .instances = instances, .first = uint32_t(first), .indexed = true, .caller = call_site(caller)});
+}
+
+void native_draw_indexed_matrices(uint64_t device, uint32_t prim, int32_t first, uint32_t count, uint32_t slot, const void* const* matrix, uint32_t n,
+                                  uint64_t caller) {
+    DrawCallTimer t;
+    constexpr uint32_t kBytes = 64;
+    const auto give = [&](uint32_t from, uint32_t to) {
+        uint8_t* out = reinterpret_cast<uint8_t*>(native_alloc_constants(device, 2, slot, (to - from) * kBytes));
+        for (uint32_t i = from; i < to; ++i, out += kBytes) std::memcpy(out, matrix[i], kBytes);
+    };
+    if (n > 1 && slot == gcn::kMatrixSlot) {
+        bool together = true;
+        give(0, n);
+        draw(device, nr::primitive(prim), {.count = count, .first = uint32_t(first), .indexed = true, .caller = call_site(caller), .matrices = n, .together = &together});
+        if (together) return;
+    }
+    for (uint32_t i = 0; i < n; ++i) give(i, i + 1), draw_indexed(device, prim, first, count, 1, caller);
 }
 
 static void draw_vertices(uint64_t dev, uint8_t prim, uint32_t count, uint32_t instances, uint64_t caller) {

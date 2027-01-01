@@ -39,6 +39,9 @@ constexpr uint32_t kConstBufferSet = 1;          // descriptor set of the consta
 constexpr uint32_t kInputAttachmentSet = 2;      // descriptor set of the attachments read in place
 constexpr uint32_t kMaxLocalReadAttachments = 4; // colour attachments 0..3 can be read in place
 constexpr uint32_t kConstBufferBytes = 65536;    // the most a constant buffer binding covers
+// The vertex stage's constant buffer with an instance's matrix (the transform block's slot in the engine's scopes), 64 bytes.
+// A program that qualifies (Result::reads_matrices) reads instance i's at i * 64.
+constexpr uint8_t kMatrixSlot = 11;
 constexpr uint32_t kSlotWordsBytes = 128;        // push constants: 2 stages x 16 slots
 constexpr uint32_t kMaxBindlessViews = 16384;
 constexpr uint32_t kMaxBindlessSamplers = 1024;
@@ -123,6 +126,10 @@ struct Result {
     uint32_t ps_inputs = 0;             // pixel: mask of interpolated attributes read
     uint32_t ps_flat_inputs = 0;        // pixel: attributes read flat (v_interp_mov)
     uint32_t color_outputs = 0;         // pixel: MRT mask
+    // Vertex: draws of one instance each that differ in nothing but their matrix (kMatrixSlot) can be one draw, the matrices
+    // in a row. So for a program that reads that buffer at known places within the matrix only and whose output
+    // depends on its instance's number in no other way; one that isn't clear about it doesn't qualify.
+    bool reads_matrices = false;
     bool writes_depth = false, discards = false, uses_branches = false;
     uint16_t sampler_textures[16] = {};  // per sampler slot: the texture slots it samples (filter choice)
     // Texture slots every read of which is at this fragment's own pixel, so that reading the attachment the

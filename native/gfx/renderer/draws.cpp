@@ -188,9 +188,11 @@ inline bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall
         b.due |= kBindTextures;  // (the samplers' filtering follows the pipeline's shaders)
         r.t_pipe += r.since(t0);
     }
+    const Pipeline* const p = b.p;
+    const uint32_t instances = call.matrices ? call.matrices : std::max(1u, call.instances);
+    if (call.matrices && !p->vs->res.reads_matrices) return *call.together = false;
     emit(L, d);
     t0 = r.clock();
-    const Pipeline* const p = b.p;
     bool own = false;  // (a stream of the draw's own)
     for (uint32_t m = p->vertex_slots & (call.inline_data ? ~0u : ~b.vmask); m; m &= m - 1) {
         const uint32_t slot = __builtin_ctz(m);
@@ -265,8 +267,8 @@ inline bool Renderer::draw_call(ListRecording& L, const Bound& d, const DrawCall
         vkCmdBeginConditionalRenderingEXT(cmd, &cr);
         ++r.predicated;
     }
-    if (indexed) vkCmdDrawIndexed(cmd, count, std::max(1u, call.instances), first_index, vertex_offset, 0);
-    else vkCmdDraw(cmd, count, std::max(1u, call.instances), call.first, 0);
+    if (indexed) vkCmdDrawIndexed(cmd, count, instances, first_index, vertex_offset, 0);
+    else vkCmdDraw(cmd, count, instances, call.first, 0);
     if (predicated) vkCmdEndConditionalRenderingEXT(cmd);
     ++r.draws;
     if (R.pass_meta >= 0 && R.cur != UINT32_MAX) {

@@ -186,6 +186,7 @@ private:
     Id load_texture(uint8_t api);
     Id load_sampler(uint8_t api);
     void use_cb(uint8_t api);
+    bool one_matrix_each();
 
     // ---------------------------------------------------------------- translation
     void prologue();
@@ -379,6 +380,8 @@ Id Recompiler::cb_read(uint8_t slot, Id dword_idx, int64_t known) {
     if (known >= 0) {
         const uint32_t k = uint32_t(known) & (kConstBufferBytes / 4 - 1);
         vec = m_.c_u32(k >> 2), comp = m_.c_u32(k & 3);
+        if (r_.reads_matrices && (slot & 15) == kMatrixSlot)
+            vec = m_.op_r(OpIAdd, tu_, {m_.op_r(OpShiftLeftLogical, tu_, {i2u(ld(instance_index_, ti_)), m_.c_u32(2)}), vec});
     } else {
         vec = m_.op_r(OpShiftRightLogical, tu_, {dword_idx, m_.c_u32(2)});
         comp = m_.op_r(OpBitwiseAnd, tu_, {dword_idx, m_.c_u32(3)});
@@ -1853,6 +1856,37 @@ bool Recompiler::own_pixel_read(const Inst& use, size_t ui, Result::OwnPixel& ou
     return true;
 }
 
+// Result::reads_matrices. The instance's number is in v3 when the program begins, and in the vertex inputs that go by it.
+bool Recompiler::one_matrix_each() {
+    if (d_.stage != Stage::Vertex || point_stride_) return false;
+    const auto& I = prog_.insts;
+    bool reads = false;
+    bool number = true, sure = true;  // v3 may still hold it; every write so far is one that always happens
+    for (size_t k = 0; k < I.size(); ++k) {
+        const Inst& in = I[k];
+        if (in.enc == Enc::SMRD && in.opnum >= 8) {
+            const ResRef cb = resolve(in.sbase, k, kUsageImmConstBuffer);
+            if (!cb.ok) return false;
+            if ((cb.api & 15) != kMatrixSlot) continue;
+            if (!in.smrd_imm && in.smrd_offset != 255) return false;
+            if ((in.smrd_imm ? in.smrd_offset : in.literal / 4) + smrd_dwords(in.op) > 16) return false;
+            reads = true;
+        } else if (in.enc == Enc::MUBUF || in.enc == Enc::MTBUF) {
+            const ResRef cb = resolve(in.srsrc, k, kUsageImmConstBuffer);
+            if (!cb.ok || (cb.api & 15) == kMatrixSlot) return false;
+        }
+        if (!number) continue;
+        if (may_read_vgpr(in, 3)) return false;
+        if (is_branch(in.op) || classify(in, d_.stage) == Cls::Exec) sure = false;
+        if (sure && may_write_vgpr(in, 3)) number = false;
+    }
+    if (!reads || !d_.fetch) return false;
+    const Program fetch = decode(d_.fetch, d_.fetch_size);
+    for (const Inst& in : fetch.insts)
+        if ((in.enc == Enc::MTBUF || in.enc == Enc::MUBUF) && in.vaddr != 0) return false;
+    return true;
+}
+
 Id Recompiler::input_attachment(uint32_t j) {
     Id& v = input_vars_[j];
     if (!v) {
@@ -1872,6 +1906,7 @@ void Recompiler::run() {
     for (auto& p : prog_.problems) problem("decode: " + p);
     if (!prog_.ended) problem("program has no end");
     analyse_origins(prog_);
+    r_.reads_matrices = one_matrix_each();
 
     m_.capability(CapShader);
     const Id fn = m_.begin_function(tvoid_, m_.t_func(tvoid_));
@@ -2341,7 +2376,7 @@ struct In {
 };
 static_assert(std::is_trivially_copyable_v<Binding> && std::is_trivially_copyable_v<VertexAttrib>);
 static_assert(std::is_trivially_copyable_v<Result::OwnPixel>);
-constexpr uint32_t kResultFormat = 3;  // bump when Result changes
+constexpr uint32_t kResultFormat = 4;  // bump when Result changes
 }  // namespace
 
 std::vector<uint8_t> write_result(const Result& r) {
@@ -2350,7 +2385,7 @@ std::vector<uint8_t> write_result(const Result& r) {
     o.vec(r.spirv), o.vec(r.bindings), o.vec(r.attribs);
     o.pod(r.tex_mask), o.pod(r.samp_mask), o.pod(r.cb_mask), o.pod(r.param_exports), o.pod(r.ps_inputs);
     o.pod(r.ps_flat_inputs), o.pod(r.color_outputs);
-    o.pod(uint8_t(r.writes_depth | r.discards << 1 | r.uses_branches << 2));
+    o.pod(uint8_t(r.writes_depth | r.discards << 1 | r.uses_branches << 2 | r.reads_matrices << 3));
     o.pod(r.sampler_textures);
     o.pod(r.own_pixel_mask), o.pod(r.own_pixel), o.pod(r.tex_shapes), o.pod(r.tex_formats), o.pod(r.tex_maybe_2d), o.pod(r.uint_reads), o.pod(r.sint_reads);
     o.pod(uint32_t(r.problems.size()));
@@ -2368,7 +2403,7 @@ bool read_result(const uint8_t* p, size_t n, Result& r) {
     in.pod(r.ps_flat_inputs), in.pod(r.color_outputs);
     uint8_t flags = 0;
     in.pod(flags);
-    r.writes_depth = flags & 1, r.discards = flags & 2, r.uses_branches = flags & 4;
+    r.writes_depth = flags & 1, r.discards = flags & 2, r.uses_branches = flags & 4, r.reads_matrices = flags & 8;
     in.pod(r.sampler_textures);
     in.pod(r.own_pixel_mask), in.pod(r.own_pixel), in.pod(r.tex_shapes), in.pod(r.tex_formats), in.pod(r.tex_maybe_2d), in.pod(r.uint_reads), in.pod(r.sint_reads);
     uint32_t np = 0;

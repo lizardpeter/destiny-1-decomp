@@ -19,12 +19,14 @@ struct ProgramHeader {
     uint8_t stage, input_count;  // DXIL kind: pixel 0, vertex 1, geometry 2, hull 3, domain 4
     uint32_t outputs;
 };
+// In a vertex program's outputs: it takes its matrix by the instance's number (gcn::Result::reads_matrices).
+inline constexpr uint32_t kReadsMatrices = 1u << 31;
 struct Input {
     uint32_t location, element, offset;
     uint8_t format, number, components, index;
 };
 static_assert(std::endian::native == std::endian::little && sizeof(ProgramHeader) == 24 && sizeof(Input) == 16);
-inline constexpr std::array<char, 8> package_id{'D','1','D','X','I','L',2,0};
+inline constexpr std::array<char, 8> package_id{'D','1','D','X','I','L',3,0};
 
 inline void validate_container(std::span<const uint8_t> bytes, unsigned stage) {
     auto word = [&](size_t off) {
@@ -108,7 +110,7 @@ public:
         if (p.header.stage != unsigned(vertex)) throw std::invalid_argument("wrong DX12 shader stage");
         return p;
     }
-    const Program& rectangle(uint32_t outputs) const { return rectangles.at(outputs); }
+    const Program& rectangle(uint32_t outputs) const { return rectangles.at(outputs & ~kReadsMatrices); }
     size_t size() const { return entries.size(); }
 };
 }

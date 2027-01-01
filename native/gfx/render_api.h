@@ -90,6 +90,10 @@ struct DrawCall {
     const uint8_t* inline_data = nullptr;
     uint32_t inline_bytes = 0;
     uint64_t caller = 0;  // the engine's call site (diagnostics)
+    // That many draws of one instance each, their matrices in a row in the vertex stage's gcn::kMatrixSlot; false in
+    // `together` if the bound program can't draw them as one (nothing is drawn then).
+    uint32_t matrices = 0;
+    bool* together = nullptr;
 };
 
 // A window to present to (native handles; see vk::create_surface).

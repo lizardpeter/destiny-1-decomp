@@ -5,6 +5,7 @@
 
 namespace d1 {
 uint64_t native_alloc_constants(uint64_t, uint32_t, uint32_t, uint32_t) { __builtin_trap(); }
+void native_draw_indexed_matrices(uint64_t, uint32_t, int32_t, uint32_t, uint32_t, const void* const*, uint32_t, uint64_t) { __builtin_trap(); }
 }
 
 int main() {

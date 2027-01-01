@@ -83,3 +83,28 @@ P0173 rejects a negative or over-2,048 flag count before touching the device.
 Limiting only the copy left both filters reading the original count from the
 mesh (B0360). No such mesh has been observed in gameplay. The standalone
 test checks both affected passes and all valid flag counts.
+
+## Repeated meshes in one draw (P0236)
+
+The game draws each object of a repeated mesh by itself: the same buffers, material and state, and 64 bytes of constants with its
+matrix. In a patrol's frame 8,800 of 13,100 draws are of that kind, in rows of up to 41. The enhanced mesh draw hands such a row over
+in one call (`native_draw_indexed_matrices`), the matrices in a row. Mostly each object is a part of its own, so what the parts say is
+compared (stream, material, stencil, no stream of the object's own), not which part it is.
+
+The renderer makes it one draw of n instances if the vertex program allows it (`gcn::Result::reads_matrices`): it reads the matrix at
+known places within its 64 bytes, and its output depends on the instance's number in no other way, neither through v3 nor through a
+vertex input that goes by it. Such a program is converted to read instance i's matrix at i * 64. 400 of the vertex programs qualify,
+the busiest ones of a patrol among them. Any other program gets the draws one by one, as before.
+
+Earth patrol, one place, switched while running (an Intel VM with two cores, the GPU's work left out):
+
+| | One by one | Together |
+|---|---:|---:|
+| draws of a frame | 13,107 | 8,986 |
+| of them into the sun's shadow maps | 7,861 | 4,614 |
+| million triangles | 7.0 | 7.1 |
+| recording on the engine's threads | 11.3 ms | 9.7 ms |
+| frames a second | 82 | 89 |
+
+The picture is the same but for what moves. Not measured: a real driver, where a draw costs more. Direct3D 12 has the same path; its
+shader package must be made again for it (version 3), and it was not run.

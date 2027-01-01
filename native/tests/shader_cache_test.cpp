@@ -20,7 +20,7 @@ int main() {
     r.attribs = {{2, 1, 12, 0x0D, 7, 3, 4, 0}};
     r.tex_mask = 0x8009, r.samp_mask = 0x0003, r.cb_mask = 0x0102, r.param_exports = 0x1F, r.ps_inputs = 0xF0;
     r.ps_flat_inputs = 0x10, r.color_outputs = 0x3;
-    r.writes_depth = true, r.discards = false, r.uses_branches = true;
+    r.writes_depth = true, r.discards = false, r.uses_branches = true, r.reads_matrices = true;
     r.sampler_textures[0] = 0x1, r.sampler_textures[15] = 0x8000;
     r.own_pixel_mask = 0x0005, r.own_pixel[2] = {1, 3, {14, 15}};
     r.problems = {"first", "", "third problem"};
@@ -35,7 +35,7 @@ int main() {
     CHECK(o.tex_mask == r.tex_mask && o.samp_mask == r.samp_mask && o.cb_mask == r.cb_mask);
     CHECK(o.param_exports == r.param_exports && o.ps_inputs == r.ps_inputs && o.ps_flat_inputs == r.ps_flat_inputs);
     CHECK(o.color_outputs == r.color_outputs);
-    CHECK(o.writes_depth && !o.discards && o.uses_branches);
+    CHECK(o.writes_depth && !o.discards && o.uses_branches && o.reads_matrices);
     CHECK(std::memcmp(o.sampler_textures, r.sampler_textures, sizeof r.sampler_textures) == 0);
     CHECK(o.own_pixel_mask == r.own_pixel_mask && std::memcmp(o.own_pixel, r.own_pixel, sizeof r.own_pixel) == 0);
     CHECK(o.problems == r.problems);

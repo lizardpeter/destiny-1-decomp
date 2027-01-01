@@ -21,6 +21,7 @@ struct Pipeline {
     ComPtr<ID3D12PipelineState> pso;
     Requirements resources;
     UINT vertex_streams, instance_streams;
+    bool reads_matrices;  // (ProgramHeader)
 };
 class Pipelines {
     Device& device;
@@ -99,8 +100,9 @@ struct Context {
     void stream(UINT slot, const Buffer&, UINT offset, UINT vertices);
     void clear_indices() { mesh.indices = {}; mesh.index_data = nullptr; }
     void indices(const Buffer&, bool wide);
-    void draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed,
-              const void* vertices = nullptr, UINT stride = 0, UINT patch_tag = 0);
+    // matrices: the instances are draws of one each, a matrix for each in a row; false if the program can't draw them so.
+    bool draw(UINT primitive, UINT first, UINT count, UINT instances, bool indexed,
+              const void* vertices = nullptr, UINT stride = 0, UINT patch_tag = 0, bool matrices = false);
     void draw_patches(UINT tag, UINT first, UINT count, UINT instances, bool indexed) {
         if (!tag) throw std::invalid_argument("missing patch technique");
         draw(3, first, count, instances, indexed, nullptr, 0, tag);
