@@ -2804,6 +2804,10 @@ impl Run {
                 self.world.lock().unwrap().triggered.insert(k);
                 V::Nil
             }
+            ("player_monitor", "enter", Some(k)) if std::env::var_os("D1B_SCRIPT_CONSOLE").is_some() => {
+                self.world.lock().unwrap().entered.insert(k);
+                V::Nil
+            }
             // who went through before counts no more, not even for the next `reset`
             ("player_trigger", "forget", Some(k)) => {
                 let mut w = self.world.lock().unwrap();

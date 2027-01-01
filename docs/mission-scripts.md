@@ -336,7 +336,7 @@ Breach, 96 the graveyard, 104 the hangar. The walk from the highway to the Breac
 
 **The script console.** `D1B_SCRIPT_CONSOLE=<file>` (research): each line added to the file while a mission
 runs, `<encounter or phase>: <statement>`, runs there as if the script had it, and the log has what came of it: `abyss_crossing:
-sq_ogres.kill()`, `bridge_crossing: segment_seconds = 1`. `phase00: obj_s1_phase00_m1._player_trigger.enter()` is taken for a player who walked there; `root:
+sq_ogres.kill()`, `bridge_crossing: segment_seconds = 1`. `phase00: obj_s1_phase00_m1._player_trigger.enter()` is taken for a player who walked there (a `player_monitor` has it too); `root:
 c_lifetime_script_utilities.get_lifetime_sensor().move_party(152)` takes the party to another slice set.
 
 **The mode of a launch.** `D1_LAUNCH_ACTIVITY` used to hand the game a selection of zeros, so every activity ran in the mode of
@@ -492,10 +492,16 @@ folder's README says. What the host needed for them:
 | `announce_incident(hash)` | message 18 with that incident and a body of the head alone (`0x8080056F`: a number, kind 2, our id). The announcer speaks when that id is of the host the player is with (`0024a500`) | seen: the line's subtitle came |
 | `pay_patrol_mission` | reputation with the Vanguard (progression 193), Glimmer, experience; then `bounty_complete` with the mission's own incident about the player (`0x8080048C`) | the numbers are D1 Reimagined's; not seen in the game |
 
-**Seen in the game** (the Cosmodrome, 2026-12-31): the beacon at (-33, -759) with its marker, NEW MISSION and the announcer, then "Shock cores captured"
-with its counter; Fallen and Shanks around, two killed. **Not seen**: a core picked up, a mission finished and paid, and the other planets' beacons. Of the 29 squads the first two
-areas place, 3 have no task, all dropships; it was 19 in a run of 2026-12-28, whose log is
-not kept ("Stations"). The audit
+**Seen in the game** (2026-12-31, Linux, software rendering, a test program moving the player):
+
+| patrol | the beacon | the mission it gave | enemies |
+|---|---|---|---|
+| Cosmodrome | (-33, -759), with its marker | NEW MISSION, the announcer, "Shock cores captured" with its counter | Fallen and Shanks; 3 of the 29 squads the first two areas place have no task, all dropships (19 in a run of 2026-12-28, whose log is not kept) |
+| Moon | (-315, -357) | NEW MISSION "Patrol the Moon", then the Fallen's drops ("Temper cloth collected"): a Vandal killed, his drop picked up, 1 of 5 | all 13 squads of the first area came alive, each with its orders |
+| Venus | (-457, 106) | NEW MISSION "Patrol Venus", "Focusing lenses collected" 0% | none at the landing place, a private area. Started in the public area itself (`D1B_START_SLICE=160`): all 6 of its squads came alive, each with its orders. The way there on foot was not found by the test program |
+| Mars | (731, -422) | NEW MISSION "Patrol Mars", drops of Vex (none was met) | all 18 squads of the first area came alive; a Phalanx killed the player, one Cabal was killed. `sp_encounter_simple_crater_flat` has no task, as its objective has none |
+
+**Not seen**: a mission finished and paid. The audit
 (`a_patrols_beacons_give_every_kind_of_mission`) has all eight kinds given, done and paid on each of the four planets.
 The Plaguelands and the Dreadnaught have no such scripts.
 
@@ -806,7 +812,9 @@ the script console (below), not to shots.
 - **The Hellmouth.** Since 2026-12-31 the bridge is built as the original does it (D1 Reimagined's reading of a capture): its eight pieces are made at the
   start without power (the device's first channel: a piece without it is not seen), from the plate on they get it one after the other, 4 s
   apart, and then all go to position 1, which gives them a floor. Before, ours made a piece a second with its device at 1 and its power left alone
-  (B0389, B0422). The Abyss's and the Bridge's are built the same way. Not seen in the game yet. The jump killed the player ("Misadventure") until the phase's own kill
+  (B0389, B0422). Seen on 2026-12-31: plate and bridge lit, the eight
+  pieces in one line from (-65, 55) to (-12, 10), and the player walked over all of them (the script console took the plate as entered). The Abyss's and
+  the Bridge's are built the same way; those were not seen since. The jump killed the player ("Misadventure") until the phase's own kill
   volume was switched off with the bridge (`moon_raid_1_mission1.esp`, ours).
 - **The Abyss** loads during the fall, and the party lands by the torches. Its triggers bring Thrall; the ground around the
   plate, held, grows the bridge a piece at a time; over it the gate opens, and in the light behind it the next part begins.
