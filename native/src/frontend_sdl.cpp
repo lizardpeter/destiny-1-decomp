@@ -255,7 +255,6 @@ constexpr Action kActions[] = {
     {"pad_right", "", Kind::hold, kSlotRight, 0},
 };
 constexpr int kActionCount = int(sizeof kActions / sizeof kActions[0]);
-constexpr uint32_t kTapMs = 120;  // long enough for the game to see a press, short of a hold
 
 // An input: a keyboard scancode, a mouse button (1-5) or a wheel direction.
 struct Input {
@@ -502,8 +501,7 @@ void bound_input(BoundInput& out) {
         return 0;
     };
     g_weapon = {};  // (a request nothing took, in a menu, is dropped)
-    const uint32_t now = SDL_GetTicks();
-    static uint32_t tap_until[kActionCount] = {};
+    static d1::input::HeldButton held[kActionCount];
     static bool toggled[kActionCount] = {};
     const bool aim_toggle = __atomic_load_n(&d1::settings().aim_toggle, __ATOMIC_RELAXED);
     for (int a = 0; a < kActionCount; ++a) {
@@ -520,15 +518,14 @@ void bound_input(BoundInput& out) {
                 if (presses & 1) toggled[a] = !toggled[a];
                 if (!in.captured) toggled[a] = false;
                 if (toggled[a]) out.slots |= act.slots, out.any = true;
-            } else if (on) {
-                out.slots |= act.slots;
+            } else if (held[a].frame(on, presses)) {
+                out.slots |= act.slots, out.any = true;
             }
             break;
         case Kind::tap:  // the game reads a short press of this button (reload is Square pressed briefly)
-            // It lasts as long as the key is down, up to kTapMs, and a frame at least: a quick tap acts as soon as the
-            // key is up.
-            if (pressed) tap_until[a] = now + kTapMs;
-            if (pressed || (on && int32_t(tap_until[a] - now) > 0)) out.slots |= act.slots, out.any = true;
+            // It acts when the button is let go, so a press of the key is a press of one frame: nothing waits for the key
+            // to come up (holding the button has a key of its own).
+            if (held[a].frame(pressed, presses)) out.slots |= act.slots, out.any = true;
             break;
         case Kind::move:
             if (on) (act.slots == kForward ? out.forward : out.left) += float(act.sign);

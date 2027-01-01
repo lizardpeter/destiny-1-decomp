@@ -337,6 +337,24 @@ jumping, sliding, crouching and aiming, it is off by less than 0.01 degrees a fr
 `00920b90` also limits how fast the turn may change (the unit's look tag, +0xe0 to +0xe8). These are 0, no limit, in every state
 above; other states (the Sparrow, turrets, the super) were not looked at.
 
+## Keys against the game, measured (P0239)
+
+Earth patrol (Linux, software rendering, 22 to 33 frames a second), keys pressed by a script:
+
+| | Before | Now |
+|---|---:|---:|
+| W, units a second | 6.4 | 6.5 |
+| W and A | 8.4 | 5.4 to 5.9 |
+| W, A and sprint | not measured | 9.3 (W and sprint 9.4) |
+| presses the game saw of 200, one every 45 ms | 41 | 122 and 137 (a press and a release take a frame each) |
+
+How fast the unit starts and stops is the same at 30 and 120 ticks a second, within what frames this uneven can show. A tap
+(`Kind::tap`: reload, the map, the character screen) is a press of one frame, whatever the key does: the game acts when its button
+comes up, so a reload used to begin with the key's release, 120 ms after the press at most. Seen in the game: a reload with R held
+for two seconds (the button was down for 38 ms), and the Ghost with the map's key.
+
+Not covered: a release shorter than a tick (8.3 ms) at more than 120 frames a second can still be joined away by `009146a0`.
+
 ## Sensitivity
 
 d1-native.cfg, read again when the window gets the focus back:

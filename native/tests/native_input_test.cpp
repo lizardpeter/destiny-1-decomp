@@ -6,7 +6,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
+#include <string>
 #include <thread>
+#include <utility>
 
 namespace d1 {
 void log(const char*, ...) {}
@@ -15,7 +18,24 @@ using namespace d1::input;
 
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "native_input_test.cpp:%d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 
+// What a button held by a key does, frame by frame (HeldButton): every press seen as one, holds unbroken.
+static void held_button() {
+    const auto run = [](std::initializer_list<std::pair<bool, int>> frames) {
+        HeldButton b;
+        std::string seen;
+        for (auto [down, presses] : frames) seen += b.frame(down, presses) ? '#' : '.';
+        return seen;
+    };
+    CHECK(run({{false, 0}, {true, 1}, {true, 0}, {true, 0}, {false, 0}}) == ".###.");             // a hold
+    CHECK(run({{true, 1}, {false, 0}, {true, 1}, {false, 0}}) == "#.#.");                         // taps within a frame
+    CHECK(run({{true, 1}, {true, 1}, {true, 0}, {true, 0}, {false, 0}}) == "#.##.");              // let go and pressed again
+    CHECK(run({{true, 1}, {true, 1}, {false, 0}, {false, 0}}) == "#.#.");                         // ... and let go at once
+    CHECK(run({{true, 1}, {true, 3}, {false, 0}, {false, 0}, {false, 0}}) == "#.#..");            // no more than one waits
+    CHECK(run({{true, 1}, {true, 1}, {true, 1}, {true, 1}}) == "#.#.");                          // faster than frames can show
+}
+
 int main() {
+    held_button();
     static Sample s;
     int64_t dx = 0, dy = 0;
 

@@ -9,6 +9,7 @@
 // Bungie's keyboard section had it: the counts in radians become this frame's look deltas (axes 2 and 4, in
 // units of the player's turn speeds), which player control (0091b500) turns back into the look action.
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 #include "engine/input/input_abstraction_update.h"
@@ -35,8 +36,12 @@ void update_from_bindings(const render::BoundInput& in, bool mouse, float yaw, f
     std::memset(pl.ramp_time, 0, sizeof(pl.ramp_time) + sizeof(pl.ramp_sign));
     a[3] = 0.0f, a[5] = 0.0f;
     a[6] = a[4], a[7] = a[5];
-    a[0] = in.forward;  // +1 forward (the original's W minus S)
-    a[1] = in.left;     // +1 left (A minus D)
+    // +1 forward (the original's W minus S), +1 left (A minus D). Two keys push no further than a stick can, to the edge of
+    // its circle: with 1 and 1 the unit ran a third faster aslant than straight on (P0239).
+    const float length = std::sqrt(in.forward * in.forward + in.left * in.left);
+    const float most = length > 1.0f ? 1.0f / length : 1.0f;
+    a[0] = in.forward * most;
+    a[1] = in.left * most;
 
     const uint32_t slots = in.slots;
     // How long each button has been held (milliseconds, as the pad reports it) and for how many frames.

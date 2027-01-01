@@ -10,6 +10,7 @@
   are the radians divided by the turn speeds 00928590 reports.
 """
 import ctypes as C
+import math
 import random
 import struct
 import sys
@@ -74,7 +75,9 @@ def main(eboot):
                     on = bool(want >> k & 1)
                     assert analog == (1.0 if on else 0.0) and (e[b + 2] != 0) == on, (case, k, on, analog, e[b + 2])
                 axes = struct.unpack_from("<8f", e, PLAYER0 + 0x2c0)
-                assert axes[0] == fwd and axes[1] == left and e[PLAYER0 + 0x2a0] == 1, (case, axes[:2])
+                # two keys go no further than a stick: to the edge of its circle (P0239)
+                most = 1 / max(1.0, math.hypot(fwd, left))
+                assert all(math.isclose(x, w * most, rel_tol=1e-6) for x, w in zip(axes, (fwd, left))) and e[PLAYER0 + 0x2a0] == 1, (case, axes[:2])
                 f32 = lambda v: struct.unpack("<f", struct.pack("<f", v))[0]
                 want_look = (f32(f32(yaw) / f32(speeds[0])), f32(f32(pitch) / f32(speeds[1]))) if mouse else (0.0, 0.0)
                 assert (axes[2], axes[4], axes[6]) == (want_look[0], want_look[1], want_look[1]), (case, axes, want_look)

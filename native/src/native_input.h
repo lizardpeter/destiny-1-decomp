@@ -49,6 +49,17 @@ struct Sample {
     bool captured;
 };
 void sample(Sample& out);
+// A button held by keys, as the frames see it. A key let go and pressed again between two samples is down in both: the
+// button is up for the frame in between all the same, so the press counts, a frame later (P0239). At most one waits.
+struct HeldButton {
+    bool on = false, again = false;
+    bool frame(bool down, int presses) {
+        if (on && presses > 0) return again = true, on = false;
+        const bool now = down || again;
+        again = false;
+        return on = now;
+    }
+};
 // Motion reports from the mouse so far.
 uint64_t mouse_reports();
 // Mouse motion since the last call (device counts), and whether the mouse is captured.
