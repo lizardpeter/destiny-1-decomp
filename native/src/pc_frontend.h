@@ -17,6 +17,9 @@ struct BoundInput {
     bool any;
 };
 void bound_input(BoundInput& out);
+// Which way the move keys and the arrow keys (the bindings of the d-pad's buttons) point in that input frame, each -1 to
+// 1: for pages the console changes with the left stick. False when none is held.
+bool direction_keys(float& right, float& up);
 
 bool window_active();
 // The window's game controller (SDL's game-controller mapping) for the PC controller device

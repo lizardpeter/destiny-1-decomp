@@ -263,6 +263,7 @@ struct Input {
     int code;
 };
 std::vector<Input> g_binds[kActionCount];
+float g_right = 0.0f, g_up = 0.0f;  // direction_keys, of this input frame
 WeaponRequest g_weapon;  // this input frame's (written and read by the game stage)
 
 bool parse_input(std::string name, Input& out) {
@@ -543,6 +544,14 @@ void bound_input(BoundInput& out) {
             break;
         }
     }
+    const auto arrow = [&](uint32_t slot) { return out.slots & slot ? 1.0f : 0.0f; };
+    g_right = std::clamp(arrow(kSlotRight) - arrow(kSlotLeft) - out.left, -1.0f, 1.0f);
+    g_up = std::clamp(arrow(kSlotUp) - arrow(kSlotDown) + out.forward, -1.0f, 1.0f);
+}
+
+bool direction_keys(float& right, float& up) {
+    right = g_right, up = g_up;
+    return right != 0.0f || up != 0.0f;
 }
 
 bool window_active() {

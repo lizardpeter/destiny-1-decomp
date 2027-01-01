@@ -401,6 +401,15 @@ Earlier notes on it, as mapped before the reconstruction:
 3. Menu cursor (done, P0022).
 4. Per-frame camera from the latest input, with the frame scheduler (plan piece 4).
 
+## The screen bounds page (P0250)
+
+SET SCREEN BOUNDS (the first start's setup, and in the settings) is a widget of its own. Its handler (`00ab0680`) changes the bounds by
+the left stick's UI events alone (type 0xf, ids 0x1f and 0x20, which `ui_input_translate` makes of the abstraction's sticks), by the
+widget's speed for each event; the confirming button stores them. The bindings drive player 0 without writing the sticks (P0019), and
+the arrow keys are the d-pad's buttons, which the page doesn't ask for: so no key did anything there (B0391). The enhanced update of the
+widget (`00ab05c0`, once a frame) asks the frontend which way the move keys and the arrow keys point (`render::direction_keys`) and
+changes the bounds itself: no stick is made up.
+
 ## Menu cursor (P0022)
 
 How the console's cursor works (found with hardware watchpoints on player 0's stick fields and on a stick

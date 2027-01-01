@@ -336,7 +336,8 @@ Breach, 96 the graveyard, 104 the hangar. The walk from the highway to the Breac
 
 **The script console.** `D1B_SCRIPT_CONSOLE=<file>` (research): each line added to the file while a mission
 runs, `<encounter or phase>: <statement>`, runs there as if the script had it, and the log has what came of it: `abyss_crossing:
-sq_ogres.kill()`, `bridge_crossing: segment_seconds = 1`.
+sq_ogres.kill()`, `bridge_crossing: segment_seconds = 1`. `phase00: obj_s1_phase00_m1._player_trigger.enter()` is taken for a player who walked there; `root:
+c_lifetime_script_utilities.get_lifetime_sensor().move_party(152)` takes the party to another slice set.
 
 **The mode of a launch.** `D1_LAUNCH_ACTIVITY` used to hand the game a selection of zeros, so every activity ran in the mode of
 activity 0 ("social") and without its own mode's rules. It now fills the selection with the type's own defaults (`000e6730`),
@@ -493,7 +494,8 @@ folder's README says. What the host needed for them:
 
 **Seen in the game** (the Cosmodrome, 2026-12-31): the beacon at (-33, -759) with its marker, NEW MISSION and the announcer, then "Shock cores captured"
 with its counter; Fallen and Shanks around, two killed. **Not seen**: a core picked up, a mission finished and paid, and the other planets' beacons. Of the 29 squads the first two
-areas place, 3 have no task, all dropships; it was 19 ("Stations"). The audit
+areas place, 3 have no task, all dropships; it was 19 in a run of 2026-12-28, whose log is
+not kept ("Stations"). The audit
 (`a_patrols_beacons_give_every_kind_of_mission`) has all eight kinds given, done and paid on each of the four planets.
 The Plaguelands and the Dreadnaught have no such scripts.
 
@@ -512,6 +514,18 @@ Run from the hangar (`D1B_START_SLICE=104`) to the rewards screen on 2026-12-23,
 - **The table** is the scoreboard row (kind 15, `0x808008D0`, `backend/src/scoreboard.rs`), sent before the lifetime goes to results.
   Precision kills stay 0: the client's kill incidents name none. The Guardian's level shows 0 and both reward places
   are empty.
+
+### The Devils' Lair, driven to its end in the game
+
+2026-12-31, Linux, software rendering with drawing off, activity 78. A driver on the script console stood in for the player: each player trigger was
+taken as entered, the party was moved between the slice sets 152, 16 and 168, and each squad was killed about 8 s after the client had
+reported it. So this shows the script, the spawns and the end, not a fight and not the way there.
+
+- All phases (00 to 07) came in order. Every squad the script waits on was reported by the client: the Walker (`sq_tank`), the three
+  waves at the refinery, the guards, Sepiks Prime (`sq_bossbattle_boss01`). Only `sq_fallen_shanks01` never was; nothing waits on it.
+- The refinery's console was not used: the scan began by the script's own limit of 180 s.
+- After Sepiks: "activity 78 completed; rewards granted", the lifetime went to 6, 30 s later to 7, and ACTIVITY REWARDS came up.
+- Not checked: the way on foot, whether the doors and laser webs let a player through, the fights by shooting.
 
 ### The starter rifle (`backend/src/loot.rs`)
 
