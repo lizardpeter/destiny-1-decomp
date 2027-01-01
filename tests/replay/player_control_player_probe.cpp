@@ -127,8 +127,14 @@ R d1::engine::InputAbstractionPlayer* r928560(uint32_t p) {
     return &d1::engine::input_abstraction_player(int(p & 3));
 }
 R uint32_t r591b30() { log({26}); return uint32_t(mix(35) % 4 == 0); }
+bool g_own_rates = false;
 R void r928670(float dt, void* look, const float* sp, int32_t z, float* rate) {
     log({27, fb(dt), rel(look), fb(sp[0]), uint32_t(z)});
+    if (g_own_rates) {  // (the function's own arithmetic for a mouse)
+        const float* ax = static_cast<const d1::engine::InputAbstractionPlayer*>(look)->axes;
+        rate[0] = dt > 0.0001f ? ax[2] / dt * sp[0] : 0.0f, rate[1] = dt > 0.0001f ? ax[4] / dt * sp[1] : 0.0f;
+        return;
+    }
     rate[0] = rf(36, 0, 0, -6.0f, 6.0f), rate[1] = rf(37, 0, 0, -6.0f, 6.0f);
 }
 struct F2 { float v[2]; };

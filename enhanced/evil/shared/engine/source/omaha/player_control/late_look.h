@@ -11,11 +11,16 @@ struct Look {
     float before[2] = {};    // the facing (yaw, pitch) before this frame's look
     float turn[2] = {};      // what the look asked for (yaw, pitch, radians)
     float scale[2] = {1, 1}; // the look's own scale for the mouse (the zoom slowdown)
+    float owed[2] = {};      // a turn (yaw, pitch, before the scale) no frame had room for yet: the next one's (P0238)
     float rate = 0;          // how fast the view is being turned, radians a second (either axis, whichever is faster)
 };
 void set(const Look& look);
 void clear();  // no look this frame: a menu, a cinematic, the controller
 Look get();
+// The turn the last camera showed before the facing had it (yaw, pitch, before the scale), and the scale it was shown with.
+struct Shown { float turn[2] = {}, scale[2] = {1, 1}; };
+void set_shown(const Shown& shown);
+Shown shown();
 
 // What the renderer needs to turn the finished camera by what the mouse did since (P0147).
 struct Latch {

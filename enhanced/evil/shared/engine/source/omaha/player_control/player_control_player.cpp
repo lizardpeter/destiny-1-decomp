@@ -10,6 +10,8 @@
 // - the zoom slowdown raised to mouse_zoom_scale (1, the default, is the game's own slowdown).
 // - no slowing by movement: the console turns slower the faster the unit runs, right for a stick; a mouse lost up to
 //   60% of its motion in a sprint, and the late look (P0083), which didn't know, turned the view too far and back (P0233).
+// - the mouse's turn is a turn, not a speed: the engine divides it by the frame's length and multiplies it back, and leaves
+//   it out in a frame of (nearly) no length. Such a frame keeps it for the next one (P0238, B0406).
 // And P0005: a field of view changed in the settings panel is seen at once (refresh_zoom).
 // Everything else is the faithful code (include/omaha/player_control/player_control_player.h).
 #include <emmintrin.h>
@@ -90,6 +92,18 @@ D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32
                                                        InputAbstractionPlayer* state, uint8_t* control, float* action) {
     late_look::Look late;  // P0083: for the camera's late mouse look
     late.slot = slot;
+    // P0238: (00928670 and 00920b90 turn nothing in a frame this short)
+    static float owed[2];  // in units of the turn speeds, like the axes
+    const bool mouse = state->look_per_frame && player == 0;
+    const float given[2] = {state->axes[2], state->axes[4]};
+    const bool too_short = mouse && !(dt > 0.0001f);
+    if (too_short) {
+        owed[0] += given[0], owed[1] += given[1];
+        state->axes[2] = state->axes[4] = 0.0f;
+    } else {
+        if (mouse) state->axes[2] += owed[0], state->axes[4] += owed[1];
+        owed[0] = owed[1] = 0.0f;
+    }
     std::memcpy(late.before, control + 0x18, sizeof late.before);
     const int32_t id0 = fn<D1_GAME_ABI int32_t(int32_t)>(0x009230f0)(slot);
     LookFrame f;
@@ -118,6 +132,7 @@ D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32
         const bool locked = (image_global<uint8_t*>(0x0273eb28)[0xc] & 1) || fn<D1_GAME_ABI bool()>(0x00591b30)();
         if (locked) {
             action[5] = 0.0f, action[6] = 0.0f;
+            owed[0] = owed[1] = 0.0f;  // (no look: the motion is nobody's)
             action[11] = 0.0f;
         } else {
             float rate[2];
@@ -130,8 +145,16 @@ D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32
                 limit_rates(slot, player, rate);
             }
             apply_kick(dt, slot, player, f);
-            if (look->look_per_frame) mouse_zoom_rates(pc, rate, late.scale);  // P0020
-            else zoom_rates(pc, rate);
+            if (look->look_per_frame) {
+                mouse_zoom_rates(pc, rate, late.scale);  // P0020
+                // P0238: motion the last camera showed keeps the scale it was shown with: aiming begins or ends here at once
+                // (the scale halves), and the view went back by half of it.
+                const late_look::Shown shown = late_look::shown();
+                for (int i = 0; mouse && !too_short && i < 2; ++i)
+                    if (shown.turn[i] != 0.0f && shown.scale[i] != late.scale[i]) rate[i] += shown.turn[i] * (shown.scale[i] - late.scale[i]) / dt;
+            } else {
+                zoom_rates(pc, rate);
+            }
             alignas(16) uint8_t basis_out[16];
             fn<D1_GAME_ABI void(float, float, int32_t, void*)>(0x00914460)(control_float(pc, 0x1c), control_float(pc, 0x18), id, basis_out);
             __m128 basis = fn<D1_GAME_ABI __m128(const void*)>(0x00090ae0)(basis_out);
@@ -158,9 +181,11 @@ D1_GAME_ABI void player_control_update_player_enhanced(float dt, float f2, int32
             action[6] = rate[1] * dt;
             action[11] = look->axes[5];
             late.live = look->look_per_frame;
+            if (too_short) late.owed[0] = owed[0] * own_speeds[0], late.owed[1] = owed[1] * own_speeds[1];
         }
         platform_turn(pc, action);
     }
+    if (mouse) state->axes[2] = given[0], state->axes[4] = given[1];
     recoil_bookkeeping(control, action);
     state->axes[0] = action[0];
     state->axes[1] = action[1];

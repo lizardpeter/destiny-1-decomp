@@ -324,6 +324,19 @@ In the same run the 3 and 1 keys and the wheel switched to the heavy weapon and 
 `mouse_look` dropped the motion of any frame more than a second after the last (meant for loading screens), so a
 long hitch lost it; now only a gap much longer than the frames before it counts as one.
 
+## The view against the mouse, frame by frame (P0237, P0238)
+
+Measured in Earth patrol (Linux, software rendering, 50 frames and 120 ticks a second) with a 1000 Hz test mouse: each frame's view
+(the facing and what the camera adds) against the mouse's count at that moment times the sensitivity. Standing, walking, sprinting,
+jumping, sliding, crouching and aiming, it is off by less than 0.01 degrees a frame. What was wrong before:
+- Frames the world's clock gave no time lost their motion, and the view went back by what the camera had shown of it (B0406). The
+  motion is the next frame's now, and the clock slows down where it stopped.
+- Player control got less than half of the time at this rate (B0405): the camera's kick, its recovery and the view's fades.
+- Aiming changes the scale at once (by half for the weapon tried); motion shown before keeps the old one.
+
+`00920b90` also limits how fast the turn may change (the unit's look tag, +0xe0 to +0xe8). These are 0, no limit, in every state
+above; other states (the Sparrow, turrets, the super) were not looked at.
+
 ## Sensitivity
 
 d1-native.cfg, read again when the window gets the focus back:

@@ -19,6 +19,7 @@ namespace late_look {
 namespace {
 std::mutex g_mutex;  // (the look and the camera are stages of their own)
 Look g_look;
+Shown g_shown;
 }  // namespace
 void set(const Look& look) {
     std::lock_guard lock(g_mutex);
@@ -28,6 +29,15 @@ void clear() { set({}); }
 Look get() {
     std::lock_guard lock(g_mutex);
     return g_look;
+}
+
+void set_shown(const Shown& shown) {
+    std::lock_guard lock(g_mutex);
+    g_shown = shown;
+}
+Shown shown() {
+    std::lock_guard lock(g_mutex);
+    return g_shown;
 }
 
 namespace {
@@ -60,6 +70,7 @@ void late_look::facing(int32_t slot, float* direction, bool first_person) {
     const late_look::Look look = late_look::get();
     float late[2] = {0.0f, 0.0f};
     Latch latch;
+    late_look::Shown shown;
     if (look.live && look.slot == slot) {
         constexpr float kTurn = 6.2831853f, kAsAsked = 1e-3f, kSteepest = 1.55f;
         int32_t before[2];
@@ -68,6 +79,7 @@ void late_look::facing(int32_t slot, float* direction, bool first_person) {
             if (!render::pending_mouse_look(late[0], late[1])) late[0] = late[1] = 0.0f;
             render::mouse_totals(latch.counts[0], latch.counts[1]);
         } while (before[0] != latch.counts[0] || before[1] != latch.counts[1]);
+        for (int i = 0; i < 2; ++i) late[i] += look.owed[i];  // (P0238: not in the facing yet either)
         float turn[2];
         render::mouse_turn(turn[0], turn[1]);
         latch.live = first_person && render::late_latch() == render::LateLatch::Gpu;
@@ -83,13 +95,14 @@ void late_look::facing(int32_t slot, float* direction, bool first_person) {
             if (!(std::fabs(off) < kAsAsked)) continue;
             latch.turn[i] = turn[i] * look.scale[i], latch.low[i] = -latch.most, latch.high[i] = latch.most;
             const float turned = facing[i] + late[i] * look.scale[i];
-            if (i == 0) facing[0] = turned;
-            else if (std::fabs(turned) < kSteepest) facing[1] = turned;
+            if (i == 1 && !(std::fabs(turned) < kSteepest)) continue;
+            facing[i] = turned, shown.turn[i] = late[i], shown.scale[i] = look.scale[i];
         }
         latch.low[1] = std::min(0.0f, std::max(latch.low[1], -kSteepest - facing[1]));
         latch.high[1] = std::max(0.0f, std::min(latch.high[1], kSteepest - facing[1]));
     }
     game_function<D1_GAME_ABI void(float, float, int32_t, float*)>(0x00914460)(facing[1], facing[0], player, direction);
+    late_look::set_shown(shown);
     if (!first_person) return;
     std::copy(direction, direction + 3, latch.forward);
     latch.made = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();

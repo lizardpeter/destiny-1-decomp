@@ -90,16 +90,24 @@ public:
     }
     // The world's time in the frame that starts now.
     double at(double start) {
+        const double since = std::max(0.0, start - last_);
+        last_ = start;
         double step = step_ + (start - time_ - step_) * kPull;
         // Nothing finished yet, or further off than the unevenness of starts: a hitch, a load, a change of rate.
-        if (step_ == 0 || step < 0 || std::max(start - time_ - step_, time_ + step_ - start) > kOff * step_) step = std::max(0.0, start - time_);
+        if (step_ == 0 || step < 0 || std::max(start - time_ - step_, time_ + step_ - start) > kOff * step_) {
+            step = start - time_;
+            // Ahead of the clock, as after a few quick starts: the world goes at half speed until the clock is there. It stood
+            // still for a frame, or for as long as the hitch before had been (B0406).
+            const double slow = 0.5 * std::min(step_, since);
+            if (step < slow) step = slow;
+        }
         return time_ += step;
     }
 
 private:
     static constexpr double kPull = 0.05, kOff = 1.5;
     Window<9> steps_;
-    double step_ = 0, time_ = 0;
+    double step_ = 0, time_ = 0, last_ = 0;
 };
 
 }  // namespace d1::frame_latency

@@ -99,7 +99,8 @@ How far the world moves in a frame used to be the time between two frames' *star
 are shown evenly (a start waits for whatever is behind), so the world moved by unequal steps between evenly shown pictures:
 judder, worst while moving (B0394). `WorldClock` (`frame_pace.h`) gives each frame the world time at which it will be seen:
 the last one's plus the usual time between finished frames, drawn 5% a frame towards the real clock, and set to it when they
-are more than one and a half frames apart (a hitch, a loading screen). `main_loop` gets the difference to the clock from its
+are more than one and a half frames apart (a hitch, a loading screen). When it is ahead by that much it goes at half speed instead
+of standing still (B0406). `main_loop` gets the difference to the clock from its
 `starting` hook; without one it behaves as the original.
 
 In a model of the test (17 ms frames with a player's log's variation) a step was off by 11 to 26% of a frame, 60% with the
@@ -131,6 +132,7 @@ testing is too slow to have shown it.
   long, a quarter of it at 120.
 - `00929ef0` (`player_control_frame`), enhanced (P0138): player control runs every frame, but worked out its turning limits
   and fades with a tick's length (`00591b80`, in `0091ee90` and `00920b90`). While it runs, that length is the frame's.
+  The time it is handed is the whole frame's too (P0237): the engine's is the first pass's, and only that pass runs player control.
 - `004cca40`, enhanced (P0135): the cameras and view blends moved on by a tick in every frame; now by the frame's length.
 - `engine/frame/between_ticks.h` says how far behind the newest tick a frame is shown, for everything drawn between ticks.
 

@@ -115,6 +115,24 @@ static Steps steps(double jitter, double hitch) {
     return {std::sqrt(s.by_start), std::sqrt(s.by_clock)};
 }
 
+// The world never stands still while frames start, and comes back to the clock: after slow frames turn quick, and for quick starts
+// between even ones.
+static void never_still() {
+    d1::frame_latency::WorldClock clock;
+    double now = 0, world = 0, last = 0, started = 0;
+    const auto frame = [&](double start, double finished, const char* what) {
+        now = start, clock.finished(finished), world = clock.at(now);
+        if (started && world - last < 0.3 * std::min(finished, now - started)) std::printf("FAILED: the world stands still (%s)\n", what), std::exit(1);
+        last = world, started = now;
+    };
+    for (int i = 0; i < 30; ++i) frame(now + 300, 300, "slow frames");
+    for (int i = 0; i < 300; ++i) frame(now + 12, 12, "quick ones after slow ones");
+    if (std::fabs(world - now) > 20) std::puts("FAILED: the world leaves the clock after slow frames"), std::exit(1);
+    for (int i = 0; i < 3000; ++i) frame(now + (i % 40 > 36 ? 5 : 20), 20, "quick starts");
+    if (std::fabs(world - now) > 40) std::puts("FAILED: the world leaves the clock with quick starts"), std::exit(1);
+    std::puts("the world goes on in every frame");
+}
+
 static void check(const char* name, Result off, Result on, double most_slower, double least_gain, int most) {
     std::printf("%-28s %6.2f -> %6.2f ms a frame (%+.1f%%), delay %6.2f -> %6.2f ms, 1 in 100 %6.2f -> %6.2f, at once %d -> %d\n", name, off.interval, on.interval,
                 (on.interval / off.interval - 1) * 100, off.delay, on.delay, off.worst, on.worst, off.most, on.most);
@@ -147,6 +165,7 @@ static void booting() {
 }
 
 int main() {
+    never_still();
     booting();
     for (const auto& [jitter, hitch, most] : {std::array{0.0, 0.0, 0.5}, std::array{0.1, 0.0, 1.5}, std::array{0.2, 0.0, 2.7}, std::array{0.1, 60.0, 6.0}}) {
         const Steps s = steps(jitter, hitch);

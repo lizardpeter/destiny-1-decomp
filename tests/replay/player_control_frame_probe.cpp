@@ -6,6 +6,7 @@
 #include <string>
 
 #include "engine/frame/game_time.h"
+#include "engine/frame/tick_stage.h"
 #include "omaha/player_control/player_control_frame.h"
 
 namespace d1::omaha {
@@ -60,11 +61,15 @@ uint64_t probe_run(uint64_t original, uint64_t original_length, uint64_t cases, 
         g_speed = below(4) ? real(0, 2) : below(4) ? 0.0f : nan;
         g_time.tick_seconds = real(0.002f, 0.05f);
         image_global<float>(0x02741080) = below(20) == 0 ? nan : real(0, 0.15f);
+        // the engine's own argument is its first pass's time; the enhanced one takes the frame's (P0237)
+        image_global<int32_t>(0x026c7048) = int32_t(c & 1);
+        (&image_global<engine::FrameTime>(0x026c6fd8))[c & 1].seconds = seconds, (&image_global<engine::FrameTime>(0x026c6fd8))[~c & 1].seconds = -7;
+        const float pass = below(2) ? seconds : real(0, 0.01f);
         std::string log[3];
         for (int side = 0; side < 3; ++side) {
             g_log.clear();
             g_length = side == 2 ? +[] { return tick_length_enhanced(); } : nullptr;
-            (side == 0 ? reinterpret_cast<Frame*>(original) : side == 1 ? &player_control_frame : &player_control_frame_enhanced)(elapsed, seconds, ticks);
+            (side == 0 ? reinterpret_cast<Frame*>(original) : side == 1 ? &player_control_frame : &player_control_frame_enhanced)(elapsed, side == 2 ? pass : seconds, ticks);
             log[side] = g_log;
         }
         if (log[1] != log[0] || log[2] != log[0]) return g_report = log[0] + "---\n" + log[1] + "---\n" + log[2], c + 1;

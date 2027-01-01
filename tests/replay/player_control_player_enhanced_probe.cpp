@@ -2,6 +2,7 @@
 // the faithful sections and the faithful test's callee recorders, and the mouse zoom exponent set by the test.
 #include "player_control_player_probe.cpp"
 #include "pc_frontend.h"
+#include "../../enhanced/evil/shared/engine/source/omaha/player_control/late_look.h"
 
 namespace d1 {
 namespace omaha {
@@ -26,6 +27,10 @@ float latch_wait() { return 0.02f; }
 
 extern "C" {
 void probe_exponent(float e) { d1::g_exponent = e; }
+void probe_own_rates(int on) { g_own_rates = on != 0; }
+void probe_shown(float yaw, float pitch, float scale) {
+    d1::omaha::late_look::set_shown({{yaw, pitch}, {scale, scale}});
+}
 void probe_ads(float a) { d1::g_ads = a; }
 // The original with its aim friction made neutral (scales 0: the rates are kept as they are).
 void probe_no_friction() { std::memset(g_tuning + 0x1c0, 0, 8); }

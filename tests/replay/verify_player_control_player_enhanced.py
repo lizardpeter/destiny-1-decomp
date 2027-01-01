@@ -35,6 +35,7 @@ def main(eboot):
         lib.probe_case.argtypes = [C.c_uint64]
         lib.probe_exponent.argtypes = [C.c_float]
         lib.probe_ads.argtypes = [C.c_float]
+        lib.probe_shown.argtypes = [C.c_float] * 3
         lib.probe_slowing.argtypes = [C.c_float]
         lib.probe_zoom_values.argtypes = [C.c_void_p]
         sig = [C.c_float, C.c_float, C.c_int32, C.c_uint32, C.c_void_p, C.c_void_p, C.c_void_p]
@@ -141,6 +142,45 @@ def main(eboot):
                     else:
                         assert ae[i] == ao[i] or (math.isnan(ae[i]) and math.isnan(ao[i])), where + ("action", i, ao[i], ae[i])
                 counts["zoom exponent"] += scaled
+            # P0238: a mouse's turn in frames of no length is the next frame's, all of it, and nothing of it is left after that
+            short = scaled = 0
+            lib.probe_own_rates(1)
+            for case in range(400):
+                seed, slot, state_p = rng.getrandbits(64), rng.randrange(4), faithful.PLAYERS
+                turns = [(rng.uniform(-0.1, 0.1), rng.uniform(-0.05, 0.05)) for _ in range(rng.randrange(2, 5))]
+                def frame(dt, turn):
+                    mem[A:A + AS] = bytes(AS)
+                    mem[state_p + 0x2a0] = 1
+                    struct.pack_into("<f", mem.view, state_p + 0x2c8, turn[0])
+                    struct.pack_into("<f", mem.view, state_p + 0x2d0, turn[1])
+                    lib.probe_case(seed)
+                    lib.probe_sway(0), lib.probe_exponent(1.0), lib.probe_ads(1.0), lib.probe_slowing(1.0), lib.probe_platforms(0)
+                    lib.recon_enhanced(dt, 0.0, slot, 0, mem.addr + state_p, lib.pcg() + 0x20 + slot * 0x1a0, pm + ACTION)
+                    left = struct.unpack_from("<f", mem.view, state_p + 0x2c8)[0], struct.unpack_from("<f", mem.view, state_p + 0x2d0)[0]
+                    assert left == struct.unpack("<2f", struct.pack("<2f", *turn)), (case, "the axes", left, turn)
+                    return action[5], action[6]
+                still = frame(1 / 60, (0.0, 0.0))
+                whole = frame(1 / 60, (sum(t[0] for t in turns), sum(t[1] for t in turns)))
+                if not all(math.isfinite(x) for x in still + whole):  # (random turn speeds)
+                    continue
+                for t in turns[:-1]:
+                    frame(rng.choice((0.0, 1e-6, 1e-4)), t)
+                kept = frame(1 / 60, turns[-1])
+                after = frame(1 / 60, (0.0, 0.0))
+                assert all(math.isclose(k, w, rel_tol=1e-4, abs_tol=1e-6) for k, w in zip(kept, whole)), (case, "kept", kept, whole)
+                assert after == still, (case, "left over", after, still)
+                short += whole != still
+                # motion the last camera showed at another scale keeps that one
+                lib.probe_shown(turns[0][0], turns[0][1], 3.0)
+                shown, lib_still = frame(1 / 60, (0.0, 0.0)), still
+                lib.probe_shown(0.0, 0.0, 1.0)
+                if whole != still:
+                    own = [(w - s) / (sum(t[i] for t in turns) * v) for i, (w, s, v) in enumerate(zip(whole, still, (2.0943952, 1.0471976)))]
+                    want = [s + turns[0][i] * (3.0 - own[i]) for i, s in enumerate(lib_still)]
+                    assert all(math.isclose(x, w, rel_tol=1e-3, abs_tol=1e-5) for x, w in zip(shown, want)), (case, "shown", shown, want)
+                    scaled += 1
+            assert short > 50, short
+            print(f"a mouse's turn in frames of no length: {short} came with the next frame", flush=True)
             print(f"enhanced player_control_update_player: {CASES} cases ({counts['stick']} stick look identical to the "
                   f"original; {counts['per-frame']} per-frame look identical but for the aim friction, "
                   f"{counts['zoom exponent']} of them with the zoom exponent)", flush=True)
